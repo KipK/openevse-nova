@@ -20,24 +20,29 @@
 ## Decisions
 
 - **D1. One lock per transfer**, not per poll: a transfer lasts a few ms, a poll far longer. The reader is idle on the bus between two transfers. `firmware/esp32/src/reader_bus.rs` holds the lock; the driver's I2C is wrapped, so `badge-reader` does not change.
-- **D2. Bounded for the others.** `quiet()` waits at most 200 ms: more than a transfer on a stuck line (50 ms) with the bus cleared before and after it (50 ms each). Past it the caller goes on.
+- **D2. Bounded for the others.** `quiet()` waits at most 250 ms: more than a transfer on a stuck line (100 ms) with the bus cleared before and after it (50 ms each). Past it the caller goes on.
 - **D3. The restart** takes the lock after the log flush and keeps it through the last check and the reset. Not across the flush: a store under way needs it for its own writes. If it goes back to waiting, it gives the lock back.
 - **D4. Flash writes and erases** take it after the control turn, for the one call. Reads do not: they last under 1 ms.
 - **D5. PIN hashing** takes it for one step and gives it back before each yield, so the reader goes on between two steps.
 - **D7. End a cut transfer at start** (`badge_reader::end_transfer`), on the pins, before the I2C controller takes them. SDA released, clock until nine released bits in a row (a reader that sent has found no acknowledge) or a low bit right after eight released ones (the acknowledge of a reader that receives), then a STOP. Harmless on an idle bus, under 1 ms.
 - **D6. Line levels**, read once when the failure is logged, after the bus was cleared: a line still low is held by the reader.
+- **D10. A transfer may last 100 ms**, 50 before: esp-hal answers a timeout with the early STOP above, so a healthy reader must never reach it, even when something else keeps core 0 busy.
+- **D8. Fewer transfers** (owner, 2026-12-30): 500 ms between two polls; 30 ms before each read instead of a look at the status byte every 5 ms, since each read starts with that byte anyway. A reply is given up after 7 reads (210 ms, 200 ms before). This lowers the odds of a cut; D1 to D7 remove its known causes.
+- **D9. A badge counts as removed** after 4 empty polls spanning 1400 ms: with 500 ms between polls the former rule (3 polls, 1000 ms) would count a held badge twice after 3 missed reads. A held badge now needs 4 missed reads in a row to count twice, 5 before. A badge taken away is seen removed after about 2 s, a little more with a late or failed poll.
 
 ## Failure modes
 
 | Failure | Effect |
 |---|---|
-| Transfer never ends | restart, each flash call and each hashing step 200 ms later, then as before |
+| Transfer never ends | restart, each flash call and each hashing step 250 ms later, then as before |
 | Reader absent (NACK) | transfers end at once, no wait |
 | Many erases (update) | polls slower; far below the 10 s after which the reader counts as failed |
 | Panic, watchdog | the transfer is cut, then ended by D7 at the next start |
+| Reset while Nova holds SDA low | may be a STOP in the middle of a byte before D7 can act: not covered; requested restarts are (D3) |
+| Core 0 busy for more than 100 ms outside the three places | timeout, early STOP by esp-hal, reader maybe blocked until a power cut |
 | SCL already held low | logged at start, 5 ms lost, only a power cut helps |
 
 ## Alternatives rejected
 
-- Fewer polls, as the former firmware: lowers the odds only, and a badge would answer later.
+- The pace of the former firmware (one look per second, its result read at the next one): a badge would take more than 1 s to answer.
 - Stopping the reader during an update: a badge could not stop a charge meanwhile.

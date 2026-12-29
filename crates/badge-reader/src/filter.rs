@@ -3,9 +3,10 @@
 use crate::BadgeNumber;
 
 /// Empty polls in a row that make the field clear, at least.
-pub const CLEAR_EMPTY_POLLS: u32 = 3;
-/// Time those polls span, at least.
-pub const CLEAR_SPAN_MS: u64 = 1000;
+pub const CLEAR_EMPTY_POLLS: u32 = 4;
+/// Time those polls span, at least: a little less than three times the 500 ms between two polls. A
+/// badge taken away is seen removed after about 2 s; the guides say 3 s.
+pub const CLEAR_SPAN_MS: u64 = 1400;
 /// Without a completed poll for longer than this, the reader has failed (design D7).
 pub const FAILED_AFTER_MS: u64 = 10_000;
 

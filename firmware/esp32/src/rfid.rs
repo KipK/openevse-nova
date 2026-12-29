@@ -23,9 +23,9 @@ use log::{info, warn};
 use crate::rfid_path;
 use crate::shared::{rfid_polled, rfid_tap};
 
-/// Between the starts of two polls, at most this unless a poll takes longer: at 500 ms three missed
-/// reads would re-arm a held badge.
-const POLL_MS: u64 = 250;
+/// Between the starts of two polls, unless one takes longer. Goes with `badge_reader::CLEAR_SPAN_MS`:
+/// slower without it, a few missed reads would count a held badge twice.
+const POLL_MS: u64 = 500;
 /// After a bus error, whose recovery may block its caller.
 const RETRY_MS: u64 = 5_000;
 
@@ -210,10 +210,12 @@ mod pn532 {
         if end_transfer(&mut lines).is_err() {
             warn!("rfid: the clock line of the reader is held low");
         }
-        // Without a software timeout a transfer of esp-hal has none.
+        // Without a software timeout a transfer of esp-hal has none. Far above the 6 ms of the longest
+        // one: esp-hal clears the bus after it with a STOP that may fall in the middle of a byte, so
+        // it must only come for a stuck line. `reader_bus` counts on it.
         let config = Config::default()
             .with_frequency(Rate::from_khz(100))
-            .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(50)));
+            .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(100)));
         match I2c::new(hardware.i2c, config) {
             Ok(i2c) => {
                 let i2c = i2c.with_sda(hardware.sda).with_scl(hardware.scl);

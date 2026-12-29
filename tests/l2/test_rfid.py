@@ -90,7 +90,7 @@ def test_scenario_a_stuck_line_is_reported_failed_and_a_badge_left_there_starts_
         stuck_ms = _line_ms(unit, "hooks: reader Failed", 0)
         failed_after = _line_ms(unit, FAILED_LINE, stuck_ms) - stuck_ms
         # The spec's 10 to 11 s count from the last completed poll, which is before the hook's line, by up to the
-        # 250 ms between polls: counted from the line, the figure can only be that much shorter.
+        # 500 ms between polls: counted from the line, the figure can only be that much shorter.
         print(f"the reader reported failed {failed_after} ms after the line got stuck")
         assert 9_400 <= failed_after <= 11_000, failed_after
         lag_us = stats(unit)["flash"]["core0_lag_worst_us"]

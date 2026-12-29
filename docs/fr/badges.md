@@ -14,7 +14,7 @@ Le badge seul suffit pour démarrer, arrêter et reprendre la charge, même sans
 | Arrêter | Je présente le même badge |
 | Reprendre | Je le présente encore |
 
-Éloignez le badge du lecteur entre deux présentations, au moins une seconde. Un badge laissé sur le lecteur ne compte qu’une fois.
+Tenez le badge devant le lecteur environ une seconde. Entre deux présentations, éloignez-le au moins trois secondes. Un badge laissé sur le lecteur ne compte qu’une fois.
 
 Exemple : le soir, Anna branche sa voiture en mode **Programmé** et présente son badge. La charge commence toute seule à 22:00. Si elle change d’avis à 21:00, elle présente de nouveau son badge et rien ne démarre.
 

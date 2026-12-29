@@ -15,10 +15,10 @@ fn b() -> BadgeNumber {
 
 const EMPTY: Polled = Ok(None);
 
-/// A filter that has seen a clear field, ending at 1000 ms.
+/// A filter that has seen a clear field, ending at 1500 ms.
 fn clear() -> PresentationFilter {
     let mut filter = PresentationFilter::new();
-    for at in [0, 500, 1000] {
+    for at in [0, 500, 1000, 1500] {
         assert_eq!(filter.observe(&EMPTY, at), None);
     }
     filter
@@ -28,7 +28,7 @@ fn clear() -> PresentationFilter {
 fn scenario_repeated_polls() {
     let mut filter = clear();
     let presented = (1..=10)
-        .filter_map(|i| filter.observe(&Ok::<_, ()>(Some(a())), 1000 + i * 200))
+        .filter_map(|i| filter.observe(&Ok::<_, ()>(Some(a())), 1500 + i * 500))
         .count();
     assert_eq!(presented, 1);
 }
@@ -36,11 +36,11 @@ fn scenario_repeated_polls() {
 #[test]
 fn scenario_missed_reads() {
     let mut filter = clear();
-    assert!(filter.observe::<()>(&Ok(Some(a())), 1200).is_some());
-    for i in 0..300 {
+    assert!(filter.observe::<()>(&Ok(Some(a())), 2000).is_some());
+    for i in 0..120 {
         let held = i % 3 == 0;
         let poll: Polled = Ok(held.then(a));
-        assert_eq!(filter.observe(&poll, 1400 + i * 200), None);
+        assert_eq!(filter.observe(&poll, 2500 + i * 500), None);
     }
 }
 
@@ -48,23 +48,23 @@ fn scenario_missed_reads() {
 fn nothing_counts_at_boot_before_a_clear_field() {
     let mut filter = PresentationFilter::new();
     assert_eq!(filter.observe::<()>(&Ok(Some(a())), 0), None);
-    for at in [200, 400, 1200] {
+    for at in [500, 1000, 1500, 2000] {
         filter.observe(&EMPTY, at);
     }
-    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 1400), Some(a()));
+    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 2500), Some(a()));
 }
 
 #[test]
-fn removal_needs_three_polls_and_1000_ms() {
+fn removal_needs_four_polls_and_1400_ms() {
     for (polls, presented) in [
-        (&[2000, 2500, 2999][..], None),
-        (&[2000, 2500, 3000], Some(a())),
-        (&[2000, 3000], None),
-        (&[2000, 9000], None),
-        (&[2000, 2001, 2002, 2003], None),
+        (&[2500, 3000, 3500, 3899][..], None),
+        (&[2500, 3000, 3500, 3900], Some(a())),
+        (&[2500, 3500, 4500], None),
+        (&[2500, 9000], None),
+        (&[2500, 2501, 2502, 2503, 2504], None),
     ] {
         let mut filter = clear();
-        assert!(filter.observe::<()>(&Ok(Some(a())), 1500).is_some());
+        assert!(filter.observe::<()>(&Ok(Some(a())), 2000).is_some());
         for at in polls {
             filter.observe(&EMPTY, *at);
         }
@@ -75,29 +75,31 @@ fn removal_needs_three_polls_and_1000_ms() {
 #[test]
 fn a_failed_poll_restarts_the_count() {
     let mut filter = clear();
-    assert!(filter.observe::<()>(&Ok(Some(a())), 1500).is_some());
-    filter.observe(&EMPTY, 2000);
-    filter.observe(&EMPTY, 2500);
-    filter.observe(&Err(()), 3000);
-    filter.observe(&EMPTY, 3500);
-    filter.observe(&EMPTY, 4000);
-    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 4100), None);
+    assert!(filter.observe::<()>(&Ok(Some(a())), 2000).is_some());
+    for at in [2500, 3000, 3500] {
+        filter.observe(&EMPTY, at);
+    }
+    filter.observe(&Err(()), 4000);
+    for at in [4500, 5000, 5500] {
+        filter.observe(&EMPTY, at);
+    }
+    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 6000), None);
 }
 
 #[test]
 fn another_number_before_a_clear_field_has_no_effect() {
     let mut filter = clear();
-    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 1200), Some(a()));
-    assert_eq!(filter.observe::<()>(&Ok(Some(b())), 1400), None);
-    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 1600), None);
+    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 2000), Some(a()));
+    assert_eq!(filter.observe::<()>(&Ok(Some(b())), 2500), None);
+    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 3000), None);
 }
 
 #[test]
 fn a_short_failure_keeps_a_clear_field_and_a_failed_reader_does_not() {
-    for (back_ms, presented) in [(6000, Some(a())), (11_000, Some(a())), (11_001, None)] {
+    for (back_ms, presented) in [(7000, Some(a())), (11_500, Some(a())), (11_501, None)] {
         let mut filter = clear();
-        filter.observe(&Err(()), 1200);
-        filter.observe(&Err(()), 6200);
+        filter.observe(&Err(()), 2000);
+        filter.observe(&Err(()), 6500);
         assert_eq!(filter.observe::<()>(&Ok(Some(a())), back_ms), presented);
     }
 }
@@ -105,15 +107,15 @@ fn a_short_failure_keeps_a_clear_field_and_a_failed_reader_does_not() {
 #[test]
 fn a_clear_field_is_needed_again_after_a_failed_reader() {
     let mut filter = clear();
-    filter.observe(&Err(()), 1200);
-    for at in [20_000, 20_500, 21_000] {
+    filter.observe(&Err(()), 2000);
+    for at in [20_000, 20_500, 21_000, 21_500] {
         filter.observe(&EMPTY, at);
     }
-    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 21_200), Some(a()));
+    assert_eq!(filter.observe::<()>(&Ok(Some(a())), 22_000), Some(a()));
 }
 
 proptest! {
-    /// A badge never counts twice without at least 3 empty polls spanning 1000 ms between.
+    /// A badge never counts twice without at least 4 empty polls spanning 1400 ms between.
     #[test]
     fn never_twice_without_a_removal(
         polls in prop::collection::vec((0u8..4, 0u64..1500), 0..200),
@@ -132,7 +134,7 @@ proptest! {
             let presented = filter.observe(&poll, now);
             if poll == EMPTY {
                 run.push(now);
-                removed |= run.len() >= 3 && now - run[0] >= 1000;
+                removed |= run.len() >= 4 && now - run[0] >= 1400;
             } else {
                 run.clear();
             }

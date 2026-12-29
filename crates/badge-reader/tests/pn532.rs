@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 
 use badge_reader::{
     BadgeNumber, BadgeReader, FrameError, Pn532, Pn532Error, PresentationFilter, ADDRESS,
-    READY_CHECKS, READY_INTERVAL_MS, WRITE_TRIES,
+    READY_CHECKS, READY_INTERVAL_MS, WRITE_RETRY_MS, WRITE_TRIES,
 };
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::i2c::{Error, ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation};
@@ -69,7 +69,7 @@ struct Chip {
     /// Replaces the frame of the reply to this command code.
     raw_reply: Option<(u8, Vec<u8>)>,
     raw_ack: Option<Vec<u8>>,
-    /// Looks at the status byte that find the reader busy, per frame.
+    /// Reads that find the reader busy, per frame.
     busy: u32,
     refuses_while_busy: bool,
     /// Transfer number, counted from 0, that fails with a timeout.
@@ -261,11 +261,11 @@ fn sets_up_once_and_switches_the_field_off_after_each_search() {
             std::mem::take(&mut chip.bytes),
         )
     };
-    assert_eq!((transfers, bytes), (25, 203));
+    assert_eq!((transfers, bytes), (15, 193));
     poll(&mut driver).unwrap();
     let chip = fake.0.borrow();
     assert_eq!(chip.commands, [0x4A, 0x32]);
-    assert_eq!((chip.transfers, chip.bytes), (10, 113));
+    assert_eq!((chip.transfers, chip.bytes), (6, 109));
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn no_reader_at_all_fails_the_poll_after_a_bounded_number_of_writes() {
     assert_eq!(chip.transfers, WRITE_TRIES as usize);
     assert_eq!(
         chip.waited_ms,
-        u64::from((WRITE_TRIES - 1) * READY_INTERVAL_MS)
+        u64::from((WRITE_TRIES - 1) * WRITE_RETRY_MS)
     );
 }
 
@@ -388,8 +388,8 @@ fn a_write_refused_right_after_an_exchange_is_tried_again() {
 
 #[test]
 fn every_failed_transfer_ends_the_poll_and_the_next_one_sets_up_again() {
-    // Up to the switching off of the field, the last five transfers.
-    for at in 0..20 {
+    // Up to the switching off of the field, the last three transfers.
+    for at in 0..12 {
         let (fake, mut driver) = reader(card(&UID4, &[]));
         fake.0.borrow_mut().fail_at = Some(at);
         assert_eq!(poll(&mut driver), Err(Pn532Error::Bus(BusError::Timeout)));
@@ -403,7 +403,7 @@ fn every_failed_transfer_ends_the_poll_and_the_next_one_sets_up_again() {
 /// A badge that was read is a presentation, maybe a stop: not lost with the field off command.
 #[test]
 fn a_badge_read_is_given_when_the_field_stays_on() {
-    for at in 20..25 {
+    for at in 12..15 {
         let (fake, mut driver) = reader(card(&UID4, &[]));
         fake.0.borrow_mut().fail_at = Some(at);
         assert_eq!(poll(&mut driver), Ok(number(&UID4)), "transfer {at}");
@@ -497,13 +497,13 @@ fn scenario_reader_returns() {
         if at == 20 {
             fake.0.borrow_mut().powered_off = false;
         }
-        now += if at < 20 { 5000 } else { 200 };
+        now += if at < 20 { 5000 } else { 500 };
         presented += u32::from(filter.observe(&poll(&mut driver), now).is_some());
     }
     assert_eq!(presented, 0);
     fake.0.borrow_mut().target = vec![0];
     for _ in 0..10 {
-        now += 200;
+        now += 500;
         filter.observe(&poll(&mut driver), now);
     }
     fake.0.borrow_mut().target = card(&UID4, &[]);

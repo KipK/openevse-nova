@@ -16,7 +16,9 @@ mod pn532;
 pub use bus::{end_transfer, BusLines, ClockHeld};
 pub use filter::{PresentationFilter, CLEAR_EMPTY_POLLS, CLEAR_SPAN_MS, FAILED_AFTER_MS};
 pub use frame::FrameError;
-pub use pn532::{Pn532, Pn532Error, ADDRESS, READY_CHECKS, READY_INTERVAL_MS, WRITE_TRIES};
+pub use pn532::{
+    Pn532, Pn532Error, ADDRESS, READY_CHECKS, READY_INTERVAL_MS, WRITE_RETRY_MS, WRITE_TRIES,
+};
 
 /// Longest ISO 14443-A number.
 pub const MAX_NUMBER_BYTES: usize = 10;

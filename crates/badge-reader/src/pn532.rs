@@ -1,8 +1,9 @@
 //! PN532 on I2C (NXP UM0701-02, <https://www.nxp.com/docs/en/user-guide/141520.pdf>).
 //!
-//! An exchange is: write the command frame, wait until ready, read the ACK, wait until ready,
-//! read the reply (§6.2.4). Every read starts with a status byte whose bit 0 says ready. Before
-//! that, a read may also be refused. The bus is free between transfers.
+//! An exchange is: write the command frame, wait, read the ACK, wait, read the reply (§6.2.4).
+//! Every read starts with a status byte whose bit 0 says ready; before that, it may also be refused.
+//! The status is not asked for on its own: with a wait long enough for the usual case, an exchange
+//! is three transfers, and fewer transfers are fewer that a reset can cut (`bus`).
 //!
 //! No transfer is wrapped in a timeout nor dropped midway: the bus of the caller bounds each one.
 //! The first failed transfer ends the poll (but for the refused address of a command, tried
@@ -18,11 +19,13 @@ use crate::{BadgeNumber, BadgeReader};
 
 /// Seven-bit I2C address (§6.2.4).
 pub const ADDRESS: u8 = 0x24;
-/// Wait before each look at the status byte.
-pub const READY_INTERVAL_MS: u32 = 5;
-/// Looks at the status byte before a reply is given up.
-pub const READY_CHECKS: u32 = 40;
-/// Writes of a command before an address left unacknowledged is a failure, [`READY_INTERVAL_MS`]
+/// Wait before each read.
+pub const READY_INTERVAL_MS: u32 = 30;
+/// Reads before a reply is given up.
+pub const READY_CHECKS: u32 = 7;
+/// Between two writes of a command.
+pub const WRITE_RETRY_MS: u32 = 5;
+/// Writes of a command before an address left unacknowledged is a failure, [`WRITE_RETRY_MS`]
 /// apart: the reader may refuse it right after an exchange (§6.2.4), and commands follow each other.
 pub const WRITE_TRIES: u32 = 4;
 
@@ -122,22 +125,14 @@ impl<I: I2c, D: DelayNs> Pn532<I, D> {
         let mut out = [0; MAX_COMMAND + frame::OVERHEAD];
         self.write(frame::encode(command, &mut out)).await?;
 
-        self.wait_ready().await?;
         let ack = &mut read[..1 + frame::ACK.len()];
-        self.i2c.read(ADDRESS, ack).await.map_err(Pn532Error::Bus)?;
-        if ack[0] & 1 == 0 || ack[1..] != frame::ACK {
+        self.read_ready(ack).await?;
+        if ack[1..] != frame::ACK {
             return Err(Pn532Error::Ack);
         }
 
-        self.wait_ready().await?;
         let reply = &mut read[..1 + frame::OVERHEAD + max_data];
-        self.i2c
-            .read(ADDRESS, reply)
-            .await
-            .map_err(Pn532Error::Bus)?;
-        if reply[0] & 1 == 0 {
-            return Err(Pn532Error::NotReady);
-        }
+        self.read_ready(reply).await?;
         frame::parse(&reply[1..], command[0]).map_err(Pn532Error::Frame)
     }
 
@@ -152,16 +147,16 @@ impl<I: I2c, D: DelayNs> Pn532<I, D> {
                 Err(error) => return Err(Pn532Error::Bus(error)),
             }
             tries += 1;
-            self.delay.delay_ms(READY_INTERVAL_MS).await;
+            self.delay.delay_ms(WRITE_RETRY_MS).await;
         }
     }
 
-    async fn wait_ready(&mut self) -> Result<(), Pn532Error<I::Error>> {
+    /// Reads the status byte and the frame after it, once the reader has one.
+    async fn read_ready(&mut self, out: &mut [u8]) -> Result<(), Pn532Error<I::Error>> {
         for _ in 0..READY_CHECKS {
             self.delay.delay_ms(READY_INTERVAL_MS).await;
-            let mut status = [0];
-            match self.i2c.read(ADDRESS, &mut status).await {
-                Ok(()) if status[0] & 1 != 0 => return Ok(()),
+            match self.i2c.read(ADDRESS, out).await {
+                Ok(()) if out[0] & 1 != 0 => return Ok(()),
                 Ok(()) => {}
                 // Refused: not ready either, and it costs no timeout.
                 Err(error) if matches!(error.kind(), ErrorKind::NoAcknowledge(_)) => {}

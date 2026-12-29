@@ -24,8 +24,8 @@ FAILED_LINE, ANSWERS_LINE = "rfid: the reader failed", "rfid: the reader answers
 RESUME = "/api/v1/commands/resume"
 ACCESS = "/api/v1/installer/rfid"
 REMOVE, SCAN, CANCEL = f"{ACCESS}/remove", f"{ACCESS}/scan", f"{ACCESS}/cancel"
-# Long enough for three empty polls spanning 1 s (design D7), with the 250 ms between polls.
-CLEAR_MS = 1500
+# Long enough for four empty polls, 500 ms apart (`badge-reader`, `filter.rs`).
+CLEAR_MS = 2500
 # The controller's off time before Nova enables it again (charge-control D11), and a margin.
 MIN_OFF_MS = 31_000
 

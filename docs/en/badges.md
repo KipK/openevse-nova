@@ -14,7 +14,7 @@ The badge alone is enough to start, stop and resume charging, even without Wi-Fi
 | Stop | Present the same badge |
 | Resume | Present it again |
 
-Take the badge away from the reader between two presentations, for at least one second. A badge left on the reader counts only once.
+Hold the badge at the reader for about one second. Between two presentations, take it away for at least three seconds. A badge left on the reader counts only once.
 
 Example: in the evening Anna plugs in her car in **Scheduled** mode and presents her badge. Charging starts by itself at 22:00. If she changes her mind at 21:00, she presents her badge again and nothing starts.
 

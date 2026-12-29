@@ -12,7 +12,7 @@ import time
 import pytest
 
 from console_support import api, emu_log, login, relay_len, sim, state
-from rfid_support import (ACCESS, ADDITION_LINE, BADGE_A, BADGE_B, CANCEL, NAMES, NEW, REMOVE, SCAN, UNKNOWN,
+from rfid_support import (ACCESS, ADDITION_LINE, BADGE_A, BADGE_B, CANCEL, CLEAR_MS, NAMES, NEW, REMOVE, SCAN, UNKNOWN,
                           UNKNOWN_LINE, access,
                           assert_console_private, assert_no_identity, assert_nothing_starts, charge, console_lines,
                           document, guest_ms, guest_sleep, installer, present, public_state, reader, rfid_unit, stop,
@@ -172,7 +172,7 @@ def test_scenario_an_unknown_badge_shows_and_wakes(request):
         wait_until(last_screen("Tap badge"), timeout_s=20, what="the prompt after the addition", step_s=0.2)
 
         reader(unit)
-        guest_sleep(unit, 1500)
+        guest_sleep(unit, CLEAR_MS)
         since = guest_ms(unit)
         reader(unit, UNKNOWN)
         wait_access(unit, "unknown_badge", 5)
@@ -197,14 +197,14 @@ def test_scenario_an_unknown_badge_shows_and_wakes(request):
         assert access(unit) == "waiting" and state(unit)["status"]["kind"] != "charging"
 
         # A known badge within the 5 s of an unknown one: the unknown one is forgotten at once, so ending the
-        # permission just after does not show it again.
+        # permission just after does not show it again. The badge's removal ends it: a third tap would come too late.
         present(unit, UNKNOWN)
         refused_at = console_lines(unit, UNKNOWN_LINE)[-1][0]
         wait_access(unit, "unknown_badge", 5)
         present(unit, BADGE_A)
         wait_access(unit, "granted", 5)
         wait_until(lambda: "Unknown badge" not in screens()[-1][1], timeout_s=5, what="another line", step_s=0.1)
-        present(unit, BADGE_A)
+        assert installer(unit, "POST", REMOVE, {"name": NAMES[0]})[0] == 200
         wait_access(unit, "waiting", 10)
         assert guest_ms(unit) - refused_at < 5000, "judged after the unknown badge's own 5 s: nothing tested"
 
@@ -219,7 +219,7 @@ def test_scenario_an_unknown_badge_shows_and_wakes(request):
                    what="the LEDs at rest, access free", step_s=0.5)
         since = guest_ms(unit)
         present(unit, UNKNOWN)
-        present(unit, BADGE_A)
+        present(unit, BADGE_B)
         guest_sleep(unit, 3000)
         assert not woken(), woken()
         assert_console_private(unit, (*NAMES, "Cy"))

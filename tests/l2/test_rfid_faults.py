@@ -12,7 +12,7 @@ import threading
 import pytest
 
 from console_support import api, emu_log, plug_and_charge, relay_len, sim, state
-from rfid_support import (BADGE_A, BADGE_B, KNOWN_LINE, MIN_OFF_MS, NAMES, REMOVE, UNKNOWN_LINE, access,
+from rfid_support import (BADGE_A, BADGE_B, CLEAR_MS, KNOWN_LINE, MIN_OFF_MS, NAMES, REMOVE, UNKNOWN_LINE, access,
                           assert_nothing_starts, charge, cmds, document, guest_sleep, installer, kind, present, reader,
                           ready_again, rfid_unit, wait_access, wait_banner, wait_stopped)
 from test_http import wait_until
@@ -129,7 +129,7 @@ def test_scenario_an_edit_that_races_a_tap(request):
         status, doc = api(unit, "POST", "/debug/config-delay", {"ms": 5000})
         assert status == 200, (status, doc)
         reader(unit)
-        guest_sleep(unit, 1500)
+        guest_sleep(unit, CLEAR_MS)
         start, presented, log_from = relay_len(unit), emu_log(unit).count(KNOWN_LINE), len(emu_log(unit))
         answer: list = []
         removal = threading.Thread(target=lambda: answer.append(installer(unit, "POST", REMOVE, {"name": NAMES[0]})))
