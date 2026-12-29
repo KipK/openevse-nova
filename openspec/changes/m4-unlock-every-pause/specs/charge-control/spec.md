@@ -26,7 +26,7 @@ Nova SHALL end a pause (by `$FE`, or by an `$SB` that ends the pause) only in a 
 - **THEN** `$SB` is not sent before the dwell has passed
 
 ### Requirement: External stops are respected
-A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of this controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (design D5). A first 0xFE reading with no known previous state (start without a hint, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it, nor send an `$SB` that ends it, until a resume decision. A reboot SHALL NOT clear it; a later active state SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of this controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (design D5). A first 0xFE reading with no known previous state (start without a hint, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Until a resume decision Nova SHALL send no `$FE` and no `$SB` that ends it. A reboot SHALL NOT clear it; a later active state SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
