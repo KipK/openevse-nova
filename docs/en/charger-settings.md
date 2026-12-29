@@ -15,7 +15,7 @@ They are under **Settings** > **Electrical installation**. Example: a 20 A circu
 | Setting | What it protects | In the example |
 |---|---|---|
 | **Maximum current of the circuit** | the wiring and the breaker: Nova never asks for more. This is the one to change if the circuit changes | 20 |
-| **Controller maximum** | the circuit while Nova does not control the charger, for example just after a restart | 20 or less |
+| **Controller maximum** | the circuit at all times, also while Nova does not control the charger, for example just after a restart | 20 or less |
 | **Hardware maximum** | the charger itself | 32 |
 
 - The slider of the circuit stops at the hardware maximum: the charger cannot give more. That of the controller stops at the lower of the two. To raise it, raise the circuit's first, if the wiring and the breaker allow it.

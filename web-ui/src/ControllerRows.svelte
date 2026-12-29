@@ -121,10 +121,14 @@
       <!-- The bounds of the API. A hardware maximum never set starts at the lowest, and is saved only once moved. -->
       {@const currents = hardware ? wholeAmps(installerMax ?? 6000, 79000)
         : wholeAmps(6000, Math.min(installerMax ?? 80000, controller.highest))}
-      {@const chosen = Number(draft[name] ?? (hardware ? currents[0] : value))}
+      {@const highest = currents[currents.length - 1]}
+      <!-- The circuit was lowered since: the slider stands at its end, ready to be saved. -->
+      {@const above = !hardware && Number(value) > highest}
+      {@const chosen = Math.min(Number(draft[name] ?? (hardware ? currents[0] : value)), highest)}
       {@render amount(label(name), currents, 1000, chosen, amps, next => draft[name] = next, disabled)}
       <p>{t(hardware ? 'ctl.hardware_hint' : 'ctl.circuit_hint')}</p>
-      {@render save(name, chosen, name in draft, hardware)}
+      {#if above}<p>{t('ctl.stored', { current: amps(Number(value)) })}</p>{/if}
+      {@render save(name, chosen, above || name in draft, hardware)}
     {:else}
       <p>{label(name)} : <strong>{value == null ? t('charge.missing') : amps(Number(value))}</strong></p>
       {#if !hardware && !change}<p>{t('ctl.fixed')}</p>{/if}

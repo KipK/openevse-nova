@@ -195,14 +195,16 @@ it.each([[32000, 2, 32], [80000, 2, 80], [null, 1, 24]])(
   });
 
 // scenario_controller_above
-it('shows a controller maximum above its bound as it is, and comes back within it', async () => {
+it('offers its bound for a controller maximum above it, and sends nothing before Save', async () => {
   await start({ page: 'electrical', limits: { installer_max_ma: 16000 }, script: answer(controller, json(200, settings({ max_current_ma: { value: 16000 } }))) });
-  expect(shownAt('Controller maximum')).toBe('32 A');
+  expect(shownAt('Controller maximum')).toBe('16 A');
+  expect(has('Currently 32 A in the controller.')).toBe(true);
   expect(button('Increase: Controller maximum').disabled).toBe(true);
-  expect(button('Save – Controller maximum').disabled).toBe(true);
-  await click(button('Decrease: Controller maximum'));
+  expect(puts()).toEqual([]);
   await click(button('Save – Controller maximum'));
   expect(puts()).toEqual([{ max_current_ma: 16000 }]);
+  expect(has('Currently 32 A in the controller.')).toBe(false);
+  expect(button('Save – Controller maximum').disabled).toBe(true);
 });
 
 it('offers the hardware maximum only when it can be set, and confirms it', async () => {
@@ -595,7 +597,7 @@ it('reads a counter that is null just after a sync again', async () => {
 it('says what each maximum is for', async () => {
   await start({ page: 'electrical' });
   expect(slider('Maximum current of the circuit')).toBeTruthy();
-  expect(has('Used by the charger when Nova does not control it.')).toBe(true);
+  expect(has('The charge never goes above this current, even without Nova.')).toBe(true);
   expect(has('The slider stops at the current of the circuit.')).toBe(true);
 });
 

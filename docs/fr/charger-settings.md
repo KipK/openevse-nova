@@ -15,7 +15,7 @@ Ils sont dans **Réglages** > **Installation électrique**. Exemple : un circuit
 | Réglage | Ce qu’il protège | Dans l’exemple |
 |---|---|---|
 | **Courant maximal du circuit** | les câbles et le disjoncteur : Nova ne demande jamais plus. C’est celui à changer si le circuit change | 20 |
-| **Courant maximal du contrôleur** | le circuit quand Nova ne pilote pas la borne, par exemple juste après un redémarrage | 20 ou moins |
+| **Courant maximal du contrôleur** | le circuit à tout moment, même quand Nova ne pilote pas la borne, par exemple juste après un redémarrage | 20 ou moins |
 | **Courant maximal du matériel** | la borne elle-même | 32 |
 
 - Le curseur du circuit s’arrête au maximum du matériel : la borne ne peut pas donner plus. Celui du contrôleur s’arrête au plus petit des deux. Pour l’augmenter, augmentez d’abord celui du circuit, si le câblage et le disjoncteur le permettent.
