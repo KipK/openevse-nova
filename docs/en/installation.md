@@ -2,9 +2,15 @@
 
 # Set up and maintain your charger
 
-Start here once Nova is installed. [First setup](#first-setup) · [Updates](#update-the-firmware) · [Lost password](#you-lost-the-installer-password)
+[Before you install](#before-you-install-nova) · [First setup](#first-setup) · [Updates](#update-the-firmware) · [Lost password](#you-lost-the-installer-password)
 
 > A qualified electrician does the electrical installation. The **maximum current** set in Nova must match the circuit: too high can overheat the wiring.
+
+## Before you install Nova
+
+Your charger holds two programs: Nova, and the one of the **controller**, the board that handles the electrical safety. Nova needs a controller of **version 8.2.3 or later**. If yours is older, have it updated first: Nova cannot do it. Once Nova runs, the version is under **Controller firmware** in **Settings** > **Charger status**.
+
+If an older charger starts charging by itself with a timer set on its own display, turn that timer off. Use Nova's [schedule](scheduled-charging.md) instead.
 
 ## First setup
 

@@ -110,7 +110,7 @@ Pour changer la luminosité et le délai avant le repos, ouvrez **Réglages** > 
 
 ## L’écran de la borne
 
-Si votre borne a un écran à deux lignes, Nova peut y écrire, en français ou en anglais. Il faut un contrôleur en version 8.2 ou plus récente : voyez **Version du contrôleur** dans **Réglages** > **État de la borne**.
+Si votre borne a un écran à deux lignes, Nova peut y écrire, en français ou en anglais. Il faut un contrôleur en version 8.2.3 ou plus récente : voyez **Version du contrôleur** dans **Réglages** > **État de la borne**.
 
 Ouvrez **Réglages** > **Voyant et écran**, choisissez **Nova, en français** sous **Texte de l’écran**, puis **Enregistrer** juste en dessous. **La borne elle-même** lui rend l’écran.
 

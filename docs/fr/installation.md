@@ -2,9 +2,15 @@
 
 # Configurer et entretenir la borne
 
-Ce guide commence une fois Nova installé. [Première configuration](#première-configuration) · [Mise à jour](#mettre-à-jour-le-firmware) · [Mot de passe perdu](#mot-de-passe-installateur-perdu)
+[Avant d’installer Nova](#avant-dinstaller-nova) · [Première configuration](#première-configuration) · [Mise à jour](#mettre-à-jour-le-firmware) · [Mot de passe perdu](#mot-de-passe-installateur-perdu)
 
 > L’installation électrique est faite par un électricien qualifié. Le **courant maximal** réglé dans Nova doit correspondre au circuit : trop haut, il peut faire chauffer les câbles.
+
+## Avant d’installer Nova
+
+Votre borne contient deux programmes : Nova, et celui du **contrôleur**, la carte qui gère la sécurité électrique. Nova a besoin d’un contrôleur en **version 8.2.3 ou plus récente**. Si le vôtre est plus ancien, faites-le d’abord mettre à jour : Nova ne peut pas le faire. Une fois Nova en marche, la version est indiquée à **Version du contrôleur** dans **Réglages** > **État de la borne**.
+
+Si une ancienne borne lance la charge toute seule avec une minuterie réglée sur son propre écran, désactivez cette minuterie. Utilisez plutôt la [programmation](scheduled-charging.md) de Nova.
 
 ## Première configuration
 

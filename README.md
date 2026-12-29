@@ -177,8 +177,13 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | WiFi module | Official `openevse_wifi_v1` boards: classic ESP32, 4 MB and 16 MB flash, every chip revision (v1.x included) |
 | Network | Wi-Fi (station, with access-point fallback). No Ethernet |
 | Display | 16×2 character LCD driven by the controller (TFT: post-v1) |
-| Controller firmware | v8.2 and v9.0 (RAPI 5.2.1 / 6.0.0) |
+| Controller firmware | **8.2.3 or later**: v8.2.3 and v9.0 (RAPI 5.2.1 / 6.0.0) |
 | Flash layout | Same partition tables as the upstream WiFi firmware, so you can switch firmware over the air in both directions |
+
+**Update the controller first if its firmware is older than 8.2.3.** Nova is not tested with older versions.
+Versions up to 8.2.1 also lack the boot lock, which keeps a controller that has just restarted from charging before Nova
+is ready. Nova cannot update the controller: see the
+[`open_evse`](https://github.com/OpenEVSE/open_evse) project.
 
 ESP32-S3 builds exist for the emulator used in CI. They are not a hardware target.
 
