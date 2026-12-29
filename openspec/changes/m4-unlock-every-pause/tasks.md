@@ -5,15 +5,15 @@
 
 ## 1. Core
 
-- [ ] 1.1 Judge of the tests (`charger_support`) set to I1 and I2: an unexplained sleep is a user pause of the harness; an unlock is allowed during any pause, never with a gate that keeps the lock or a foreign button, and the user pause and the mode are the same after it, but after an unseen reset (`crossed_a_reset`, R1, for that one `$SB`). The present checks of the current, the console frame and the timer stay. Models of `charger_health` and `charger_voltage_differential` corrected. Check: with 1.3, the random tests pass at default size, with their coverage counts [L1]
-- [ ] 1.2 Tests first, one per new or changed scenario, the three cases of D1 and Normal chosen before the first reading included; each present test that names the external stop is judged one by one, and none loses its check of the `$FE`. Check: the new ones fail on the present code [L1]
-- [ ] 1.3 `run_state.rs`: D1 and D2, `external_stop` and `resume_ends_stop` removed. `mod.rs`: D3, `PausedBy::External` and the code named in D2 removed, `press_stays_paused` judged on the user pause. Check: `cargo test -p evse-core -p rapi`; each condition of D3, and the hold of D1, taken out in turn makes a test fail [L1]
+- [x] 1.1 Judge of the tests (`charger_support`) set to I1 and I2: an unexplained sleep is a user pause of the harness; an unlock is allowed during any pause, never with a gate that keeps the lock or a foreign button, and the user pause and the mode are the same after it, but after an unseen reset (`crossed_a_reset`, R1, for that one `$SB`). The present checks of the current, the console frame and the timer stay. Models of `charger_health` and `charger_voltage_differential` corrected. Check: with 1.3, the random tests pass at default size, with their coverage counts [L1] Result (2026-12-29): the judge reads the fake controller's own record; the random tests pass at default size, coverage minimums measured again. One opening is excused, the accepted limit R4b
+- [x] 1.2 Tests first, one per new or changed scenario, the three cases of D1 and Normal chosen before the first reading included; each present test that names the external stop is judged one by one, and none loses its check of the `$FE`. Check: the new ones fail on the present code [L1] Result (2026-12-29): the first 11 tests of `charger_every_pause.rs` all failed on the old code; those added later were not run on it, the mutations of 1.3 cover them
+- [x] 1.3 `run_state.rs`: D1 and D2, `external_stop` and `resume_ends_stop` removed. `mod.rs`: D3, `PausedBy::External` and the code named in D2 removed, `press_stays_paused` judged on the user pause. Check: `cargo test -p evse-core -p rapi`; each condition of D3, and the hold of D1, taken out in turn makes a test fail [L1] Result (2026-12-29): 4381 tests pass over evse-core, api, rapi and config; each condition of D3 and each case of D1 taken out makes a test fail
 
 ## 2. Around the core
 
-- [ ] 2.1 `screen.rs`, `api` (`paused_by`, `charge_enabled`), the API description. Check: `cargo test -p evse-core -p nova-api` or the crates touched [L1]
-- [ ] 2.2 Web UI: the value and its two texts removed, the neutral text of a user pause (English and French). Check: the tests of the pages touched, `npm run check`, build, `tools/ui-size.sh` [L1]
-- [ ] 2.3 Guides in English and French: any "paused by the controller" or "paused by the user"; the sentence on the controller's own timer and the minimum version 8.2.3 are written (`206445da`). Check: `tools/check.sh help`
+- [x] 2.1 `screen.rs`, `api` (`paused_by`, `charge_enabled`), the API description. Check: `cargo test -p evse-core -p nova-api` or the crates touched [L1] Result (2026-12-29): the api tests pass; `Paused` has a cause and no author any more, the values of `paused_by` in the API and MQTT are the same but for `external`
+- [x] 2.2 Web UI: the value and its two texts removed, the neutral text of a user pause (English and French). Check: the tests of the pages touched, `npm run check`, build, `tools/ui-size.sh` [L1] Result (2026-12-29): 1219 page tests pass, `npm run check` clean; UI 127,065 B, 13 B less than `main`
+- [x] 2.3 Guides in English and French: any "paused by the controller" or "paused by the user"; the sentence on the controller's own timer and the minimum version 8.2.3 are written (`206445da`). Check: `tools/check.sh help` Result (2026-12-29): the check passes
 
 ## 3. Emulated chain
 
@@ -22,7 +22,7 @@
 
 ## 4. End
 
-- [ ] 4.1 One code review by a read-only `senior-dev` and one by the `safety-reviewer`. Check: no open high or medium finding.
+- [x] 4.1 One code review by a read-only `senior-dev` and one by the `safety-reviewer`. Check: no open high or medium finding. Result (2026-12-29): no high finding. One medium, the minimum off time after a first reading of 0x00: not corrected, decided by the owner (R4b). The low ones are corrected
 - [ ] 4.2 `tools/check.sh` on the final tree, `release esp32` size reported. Check: every job passes [L1, L2]
 
 ## 5. Hardware
