@@ -82,8 +82,8 @@ impl Link {
                     // arrive in wire order: shown again after it was seen released, the
                     // controller rebooted with its `$AT 00` and `$AB` lost (e.g. on a cut
                     // line). As for a boot report: the previous boot's `$FS`/`$FE` no longer
-                    // applies (spec "External stops are respected": the latest `$FS` of the
-                    // current controller boot), and no `$SB` until the reboot is handled
+                    // applies (spec "A sleep that Nova cannot explain is a user pause": a `$FS` of
+                    // this controller boot), and no `$SB` until the reboot is handled
                     // (`charger_invariants` seed 61026e16).
                     self.snapshot.run_command = None;
                     self.boot.boot_reported = true;

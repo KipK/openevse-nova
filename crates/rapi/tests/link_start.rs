@@ -257,7 +257,7 @@ fn scenario_controller_sleeps_by_itself_under_a_run_target() {
     assert_eq!(h.ctl.state, 0xFE);
 }
 
-/// Regression (found by the `charge-control` scenario "User resumes an external stop"):
+/// Regression (found by the `charge-control` scenario "User resumes after a sleep that Nova cannot explain"):
 /// the controller was running when this generation's run target arrived, then slept by
 /// itself; a later `Wake` target must send `$FE` ("while the controller sleeps"). Before
 /// the fix the generation's `run_applied = Run` blocked it until the next resync.
