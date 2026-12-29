@@ -594,6 +594,16 @@ it('reads a counter that is null just after a sync again', async () => {
   expect(has('14')).toBe(true);
 });
 
+// scenario_nova_and_controller_apart
+it('keeps the settings of Nova apart from those of the controller', async () => {
+  await start({ page: 'electrical' });
+  const nova = within(screen.getByRole('region', { name: 'Nova settings' }));
+  const module = within(screen.getByRole('region', { name: 'Controller settings (EVSE module)' }));
+  expect(nova.getByRole('slider', { name: 'Maximum current of the circuit' })).toBeTruthy();
+  expect(nova.queryByRole('slider', { name: 'Controller maximum' })).toBeNull();
+  expect(module.getByRole('slider', { name: 'Controller maximum' })).toBeTruthy();
+});
+
 it('says what each maximum is for', async () => {
   await start({ page: 'electrical' });
   expect(slider('Maximum current of the circuit')).toBeTruthy();

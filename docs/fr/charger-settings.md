@@ -10,7 +10,7 @@ Chaque réglage est enregistré seul, et la page affiche ensuite la valeur relue
 
 ## Les trois courants maximaux
 
-Ils sont dans **Réglages** > **Installation électrique**. Exemple : un circuit de 20 A et une borne de 32 A.
+Ils sont dans **Réglages** > **Installation électrique** : le premier dans **Réglages de Nova**, les deux autres dans **Réglages du contrôleur (module EVSE)**. Exemple : un circuit de 20 A et une borne de 32 A.
 
 | Réglage | Ce qu’il protège | Dans l’exemple |
 |---|---|---|

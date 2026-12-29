@@ -10,7 +10,7 @@ Each setting is saved by itself, and the page then shows the value read back fro
 
 ## The three maximum currents
 
-They are under **Settings** > **Electrical installation**. Example: a 20 A circuit and a 32 A charger.
+They are under **Settings** > **Electrical installation**: the first under **Nova settings**, the other two under **Controller settings (EVSE module)**. Example: a 20 A circuit and a 32 A charger.
 
 | Setting | What it protects | In the example |
 |---|---|---|

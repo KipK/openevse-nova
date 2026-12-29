@@ -26,3 +26,12 @@ The maximum current of the circuit, the controller maximum and the hardware maxi
 #### Scenario: First commissioning
 - **WHEN** no installer maximum was ever stored
 - **THEN** the slider of the circuit stands at 6 A, and nothing is sent before commissioning is confirmed
+
+## ADDED Requirements
+
+### Requirement: Electrical installation keeps Nova and the controller apart
+Electrical installation SHALL group its settings under two headings, those of Nova first, then those of the controller, each with one sentence that says where they are kept.
+
+#### Scenario: Nova and controller apart
+- **WHEN** the installer opens Electrical installation
+- **THEN** the maximum of the circuit, the nominal voltage and the restart of Nova are under Nova, and the controller maximum, the hardware maximum, the voltage level and the cable detection under the controller

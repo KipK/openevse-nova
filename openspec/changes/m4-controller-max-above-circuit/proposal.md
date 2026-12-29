@@ -6,6 +6,7 @@ With the controller and the circuit both at 16 A, lowering the circuit to 10 A l
 
 - A controller maximum above its bound: the slider and its figure stand at the bound, Save is enabled, and an amber notice above it says in large "The controller is still at 16 A. Save to lower it to 10 A." The first version, a plain line, was too discreet: the owner thought that the controller had followed (test charger, 2026-12-29).
 - The sentence of the setting becomes "The charge never goes above this current, even without Nova."
+- Electrical installation groups its settings under two headings, "Nova settings" and "Controller settings (EVSE module)": nothing told which of the two a maximum belongs to (owner, 2026-12-29).
 
 ## Out of scope
 
@@ -15,7 +16,7 @@ With the controller and the circuit both at 16 A, lowering the circuit to 10 A l
 
 ### Modified Capabilities
 
-- `web-ui`: the slider of the controller maximum.
+- `web-ui`: the slider of the controller maximum, the two groups of Electrical installation.
 
 ## Safety impact
 
