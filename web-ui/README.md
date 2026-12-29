@@ -67,6 +67,7 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
   `packStyles` in `vite.config.ts` embeds the stylesheet once in `app.js` and removes the CSS link and file (D1).
   Keep scratch components outside `src/` to reproduce the same scope numbers.
 - `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
+  The build ships the keys once: `packFrench` in `vite.config.ts` bundles the French texts in the order of the English keys.
 - `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help (change `m2-online-help`). A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists

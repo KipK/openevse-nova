@@ -7,8 +7,8 @@ mod link_support;
 use charger_support::week::{at, night};
 use charger_support::{by_nova, config, normal, EXTERNAL};
 use evse_core::charger::{
-    ChargeStatus, Charger, Command, LimitValue, Mode, PauseCause, Rejected, StartHint, VehicleWake,
-    WakeOptions,
+    BadgeTap, ChargeStatus, Charger, Command, LimitValue, Mode, PauseCause, Rejected, RfidInput,
+    RfidPolicy, StartHint, TapEffect, VehicleWake, WakeOptions,
 };
 use evse_core::constraints::Gate;
 use evse_core::measurement::{Quantity, RawReading};
@@ -50,10 +50,17 @@ const LIMIT_9_KW: Shedding = Shedding {
     ..Shedding::DISABLED
 };
 
-fn charger(mode: Mode, options: WakeOptions) -> Charger {
+/// Nova just started, with free access.
+fn booted(mode: Mode) -> Charger {
     let mut settings = normal(16_000);
     settings.mode = mode;
     let mut ch = Charger::new(config(), settings);
+    ch.restore_rfid(RfidPolicy::FREE);
+    ch
+}
+
+fn charger(mode: Mode, options: WakeOptions) -> Charger {
+    let mut ch = booted(mode);
     ch.set_wake_options(options);
     ch.set_schedule(night());
     ch.set_wall_clock(0, at(0, 19, 0));
@@ -178,7 +185,7 @@ impl Rig {
 
     /// Nova restarts in mode Normal, the controller goes on.
     fn restart_nova(&mut self) {
-        let mut ch = Charger::new(config(), normal(16_000));
+        let mut ch = booted(Mode::Normal);
         ch.set_wake_options(BOTH);
         self.ch = ch;
     }
@@ -198,6 +205,26 @@ impl Rig {
     fn command(&mut self, cmd: Command) {
         self.ch.command(self.now, cmd).unwrap();
         self.turn();
+    }
+
+    /// A badge is needed from now on; `tap`: one is presented.
+    fn access(&mut self, tap: bool) -> Option<TapEffect> {
+        let input = RfidInput {
+            policy: RfidPolicy {
+                required: true,
+                required_rev: 1,
+                ..RfidPolicy::FREE
+            },
+            polled_at_ms: Some(self.now),
+            revoked: 0,
+            tap: tap.then_some(BadgeTap {
+                slot: 0,
+                at_ms: self.now,
+            }),
+        };
+        let effect = self.ch.observe_rfid(self.now, &input);
+        self.turn();
+        effect
     }
 
     fn times(&self, frame: &str) -> Vec<u64> {
@@ -806,6 +833,7 @@ fn scenario_load_shedding_before_or_during_the_short_charge() {
 
     let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
     r.house(LIGHT_W);
+    r.run(20_000);
     r.pilot(3);
     r.run(36_000);
     assert_eq!(r.ctl.state, 3);
@@ -819,6 +847,81 @@ fn scenario_load_shedding_before_or_during_the_short_charge() {
     assert_eq!((r.ctl.state, r.times("FE").len()), (3, 2));
     r.run(30_000);
     assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 2));
+}
+
+/// `m4-rfid`: without a permission the plug-in starts nothing, and a tap gives the short charge.
+#[test]
+fn scenario_badge_needed_for_the_short_charge() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.access(false);
+    r.pilot(3);
+    r.run(60_000);
+    assert!(r.times("FE").is_empty());
+    assert_eq!(r.access(true), Some(TapEffect::Started));
+    r.run(2_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
+    r.run(32_000);
+    assert!(r.ch.state(r.now).closed.iter().eq([Gate::Schedule]));
+    r.run(120_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 1));
+
+    // Presented too late: the permission is there, and the slot decides.
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.access(false);
+    r.pilot(3);
+    r.run(185_000);
+    assert_eq!(r.access(true), Some(TapEffect::Started));
+    r.run(60_000);
+    assert!(r.times("FE").is_empty());
+}
+
+#[test]
+fn scenario_stopped_by_badge_during_the_short_charge() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.access(false);
+    r.pilot(3);
+    r.run(10_000);
+    r.access(true);
+    r.run(5_000);
+    assert_eq!(r.ctl.state, 3);
+    assert_eq!(r.access(true), Some(TapEffect::Stopped));
+    assert_eq!(r.ctl.state, 0xfe);
+    // The next tap waits for the slot like any other.
+    assert_eq!(r.access(true), Some(TapEffect::Started));
+    r.run(100_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 1));
+}
+
+#[test]
+fn scenario_stopped_by_badge_during_a_switch_off() {
+    for pause_lost in [false, true] {
+        let mut r = Rig::new(Mode::Scheduled, 2, BOTH);
+        r.access(false);
+        r.ch.set_wall_clock(r.now, at(0, 22, 0));
+        r.run(31_000);
+        assert!(r.times("FE").is_empty());
+        r.access(true);
+        r.run(95_000);
+        assert_eq!((r.ctl.state, r.wake()), (0xff, Some(VehicleWake::Waking)));
+        if pause_lost {
+            // Paused by the user, with the relay open: a tap is a start, in 0xFF as in 0xFE.
+            r.ctl.override_next("FS", Override::Mute);
+            r.command(Command::Pause);
+            assert_eq!(r.ctl.state, 0xff);
+            assert_eq!(r.access(true), Some(TapEffect::Started));
+            r.run(40_000);
+            assert_eq!((r.ctl.state, r.times("FE").len()), (2, 2));
+        } else {
+            assert_eq!(r.access(true), Some(TapEffect::Stopped));
+            assert_eq!((r.ctl.state, r.wake()), (0xfe, None));
+            r.run(60_000);
+            assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 1));
+            r.access(true);
+            r.run(2_000);
+            assert_eq!((r.ctl.state, r.times("FE").len()), (2, 2));
+        }
+        assert_eq!(r.times("FD").len(), 1);
+    }
 }
 
 /// The decision in force keeps the 8 A, also while a start in progress outlives the 180 s.
@@ -893,7 +996,8 @@ fn short_charge_that_the_sun_takes_over() {
     r.run(40_000);
     assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
     let pauses = r.times("FS").len();
-    r.run(60_000);
+    // 30 s of short charge, then the 60 s of steady sun before a rise.
+    r.run(110_000);
     assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 9));
     assert_eq!((r.times("FE").len(), r.times("FS").len()), (1, pauses));
 }
@@ -935,6 +1039,8 @@ fn op() -> impl Strategy<Value = Op> {
 #[derive(Default)]
 struct ShortOracle {
     plugged_ms: Option<u64>,
+    /// The car left then. Nova knows it after two readings, and may start in the meantime.
+    left_ms: Option<u64>,
     charged_ms: u64,
     off: bool,
     paused: bool,
@@ -954,6 +1060,12 @@ impl ShortOracle {
                 continue;
             }
             let plugged_ms = self.plugged_ms.expect("a start without a vehicle");
+            assert!(
+                self.left_ms
+                    .is_none_or(|left_ms| *at_ms <= left_ms + 12_000),
+                "start at {at_ms}, left at {:?}",
+                self.left_ms
+            );
             assert!(
                 *at_ms <= plugged_ms + 195_000,
                 "start at {at_ms}, plugged at {plugged_ms}"
@@ -1003,25 +1115,26 @@ proptest! {
             match op {
                 Op::Plug(state) => {
                     if state == 1 {
-                        o.plugged_ms = None;
+                        o.left_ms = o.left_ms.or(Some(r.now));
                         o.charged_ms = 0;
-                    } else if o.plugged_ms.is_none() {
-                        o.plugged_ms = Some(r.now);
+                    } else if o.plugged_ms.is_none() || o.left_ms.is_some() {
+                        (o.plugged_ms, o.left_ms) = (Some(r.now), None);
                     }
                     r.pilot(state);
                 }
                 Op::Pause => o.paused |= accepted(&mut r, Command::Pause) && !o.off,
                 Op::Resume | Op::Boost => {
-                    let before = (o.paused, o.stopped);
+                    // A refused command changes nothing.
+                    let before = (o.paused, o.stopped, o.boost_until_ms);
                     (o.paused, o.stopped) = (false, false);
-                    if matches!(op, Op::Boost) {
+                    let cmd = if matches!(op, Op::Boost) {
                         o.boost_until_ms = u64::MAX;
-                        if !accepted(&mut r, Command::Boost { duration_s: None }) {
-                            (o.paused, o.stopped) = before;
-                            o.boost_until_ms = o.boost_until_ms.min(r.now + 20_000);
-                        }
-                    } else if !accepted(&mut r, Command::Resume) {
-                        (o.paused, o.stopped) = before;
+                        Command::Boost { duration_s: None }
+                    } else {
+                        Command::Resume
+                    };
+                    if !accepted(&mut r, cmd) {
+                        (o.paused, o.stopped, o.boost_until_ms) = before;
                     }
                 }
                 Op::Off => {
@@ -1096,7 +1209,7 @@ proptest! {
     fn crash_during_a_try_never_resumes_by_itself(delay in 0..6_000u64, hint in any::<bool>(), enabled in any::<bool>()) {
         let mut r = Rig::switching();
         r.run(delay);
-        let mut ch = Charger::new(config(), normal(16_000));
+        let mut ch = booted(Mode::Normal);
         if hint {
             ch = ch.with_start_hint(StartHint::OwnPause, r.now);
         }

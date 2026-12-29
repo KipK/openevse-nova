@@ -120,24 +120,24 @@ describe('6.1 Charge layout', () => {
 describe('6.2 D5 main action rows', () => {
   it('scenario_during_the_switch_off', async () => {
     await start('vehicle_waking');
-    expect(screen.getByText('Nova is trying to wake the car.')).toBeTruthy();
+    expect(screen.getByText('Waking the car…')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Charging paused' })).toBeTruthy();
     fake.http.on('POST', path('pause'), accepted());
     await fireEvent.click(button('Pause'));
     await advance(0);
     expect(fake.http.sent('POST', path('pause'))).toHaveLength(1);
     await send('paused_user_pause');
-    expect(screen.queryByText('Nova is trying to wake the car.')).toBeNull();
+    expect(screen.queryByText('Waking the car…')).toBeNull();
     expect(button('Resume').disabled).toBe(false);
   });
 
   it('scenario_given_up', async () => {
     await start('vehicle_no_answer');
     expect(screen.getByRole('heading', { name: 'Vehicle connected' })).toBeTruthy();
-    expect(screen.getByText('The car isn’t asking for current. It may be fully charged, asleep or waiting for its own timer.')).toBeTruthy();
+    expect(screen.getByText('The car asks for no current: it may be full, asleep or on its own timer.')).toBeTruthy();
     expect(document.querySelector('.status-card.fault')).toBeNull();
     await send('charging');
-    expect(screen.queryByText(/asking for current/)).toBeNull();
+    expect(screen.queryByText(/asks for no current/)).toBeNull();
   });
 
   it('mode Off while charging shows noninteractive Stopping…', async () => {

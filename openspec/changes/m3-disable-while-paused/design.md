@@ -4,7 +4,7 @@ Today Nova never sends `$FD`, except from the debug console, and leaves state 0x
 
 This is the third version. The first kept the charger disabled for the whole pause. The second, reviewed on 2026-12-28, switched it off for 5 s before every restart. On 2026-12-28 the owner chose to act only after a failed start, with fixed durations, added the short charge, and lifted the wait for a vehicle: users test after the release.
 
-**Base texts.** `rapi-link` and `charge-control` are modified from the specs of today. So are one requirement each of `solar-divert`, `charge-schedule` and `boost`. Neither `m4-session-history` nor `m4-rfid` touches any of them.
+**Base texts.** `rapi-link` and `charge-control` are modified from the specs of today. So are one requirement each of `solar-divert`, `charge-schedule` and `boost`. Neither `m4-session-history` nor `m4-rfid` touches any of them. `m4-rfid` was archived first: its gate and its taps are folded in here (D6, D7).
 
 Reviewed on 2026-12-28 by an `architect` that had not written it; then by the `safety-reviewer`; the findings of both are folded in.
 
@@ -112,16 +112,17 @@ If the first state read after a start of Nova is 0xFF and the option is on, it i
 
 A `$FD` typed on the console later is not Nova's and stays.
 
-In `evse-core`, the 0xFF of a try, and only that one, counts as asleep wherever 0xFE does: the current asked, the button, `resume_check`, Off then Normal, `paused_by`, the status, and a local wake in `run_state.rs`. The current asked is 0 until the `$FE` of the try is sent, whatever the start policy: otherwise load shedding counts a charge that does not run and lowers its cap too late.
+In `evse-core`, the 0xFF of a try, and only that one, counts as asleep wherever 0xFE does: the current asked, the button, a badge, `resume_check`, Off then Normal, `paused_by`, the status, and a local wake in `run_state.rs`. The current asked is 0 until the `$FE` of the try is sent, whatever the start policy: otherwise load shedding counts a charge that does not run and lowers its cap too late.
 
 ### D7 The short charge is one more answer to "who decides"
-At a counted plug-in (F21), with the option on and the decision "wait", or "sun" with a closed gate for lack of it, the schedule and the sun do not decide for a while: as in a Boost, without being one. It is part of the present decision itself (`decision_now`), so a resume during it is judged by it, and it is its own value there: the 8 A follow the decision in force, also while a start in progress keeps it past the 180 s. A schedule or solar charging turned off is no wait: nothing starts. It ends after 30 s of readings 0x03, at 180 s after the plug-in (up to 15 s later if a start is in progress, as for a slot), or when a Boost starts, a mode is chosen, the user pauses, or the vehicle leaves.
+At a counted plug-in (F21), with the option on and the decision "wait", or "sun" with a closed gate for lack of it, the schedule and the sun do not decide for a while: as in a Boost, without being one. It is part of the present decision itself (`decision_now`), so a resume during it is judged by it, and it is its own value there: the 8 A follow the decision in force, also while a start in progress keeps it past the 180 s. A schedule or solar charging turned off is no wait: nothing starts. It ends after 30 s of readings 0x03, at 180 s after the plug-in (up to 15 s later if a start is in progress, as for a slot), or when a Boost starts, a mode is chosen, the user pauses, a badge stops the charge, or the vehicle leaves.
 
 - The start is Nova's ordinary automatic resume: no user pause, no external stop, gates open for the dwell of 30 s, minimum off time. So the vehicle charges about 30 s after the plug-in. No new way to a `$FE`.
 - The current asked is the lower of the permitted current and 8 A: upstream's choice, since some old Zoes start at no less than about 7 A. It bounds the target, below every cap; it is not a new cap source.
 - The end is the end of a slot: `$FS` at once, or the sun without its hold (F22). A pause by Nova, so the vehicle has not "finished".
 - 180 s leave room for the dwell and a slow start. A vehicle that does not start in that time is left waiting: no try is made for a short charge.
 - About 20 Wh on one phase, 50 Wh on three. The random delay of a slot does not apply.
+- A badge that is required holds it like any other gate: a tap within the 180 s starts it, later the permission waits for the slot or the sun.
 - It is once per plug-in. R8 says that a door undoes it: nothing tells Nova.
 
 Both options together are the sequence of R6.
@@ -153,6 +154,7 @@ Both options are about the car, so they go on the Vehicle page and follow its pr
 | switch-off | installer command | refused, presence unknown. A restart of the controller is accepted: see its row |
 | switch-off | resume by the user, press on a button that Nova owns | accepted, nothing changes: it is already resuming |
 | switch-off | press on a button that the controller owns | it wakes: the charge starts at the current set before |
+| switch-off | badge stop, permission lost | the gate closes: `$FS`, an ordinary pause; the next tap is a start |
 | switch-off | cap lowered | `$SC` before `$FE`, as today (F7) |
 | switch-off | link down | stays off, relay open; after the resync, D5 |
 | switch-off | control turn stalled, target stale | no `$FE`; the watchdog, then the row below |

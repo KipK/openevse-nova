@@ -151,6 +151,10 @@ While the controller is disabled by Nova and the target is no longer a resume, N
 - **WHEN** the user pauses 2 s after `$FD`
 - **THEN** `$FS` is sent, the controller sleeps, no `$FE` is sent, and the status is a user pause
 
+#### Scenario: Stopped by badge during a switch-off
+- **WHEN** the badge that gave the permission is presented 2 s after `$FD`
+- **THEN** `$FS` is sent, no `$FE` follows, and the next tap starts the charge
+
 #### Scenario: Update started
 - **WHEN** a firmware update takes its hold 2 s after `$FD`
 - **THEN** `$FS` is sent, and the update goes on only as with any other pause
@@ -233,7 +237,7 @@ With the short charge on, for 180 s from a plug-in Nova SHALL pass over a wait f
 - **THEN** no short charge starts
 
 ### Requirement: The short charge passes over nothing else
-The short charge SHALL NOT start or go on in mode Off, during a user pause or an external stop, or with any gate closed other than for the sun or the schedule. A Boost, a mode chosen by the user, a user pause or an unplug SHALL end it. It SHALL happen once per plug-in. During it the sun does not decide, as during a Boost: the requirements on solar starts SHALL NOT apply.
+The short charge SHALL NOT start or go on in mode Off, during a user pause or an external stop, or with any gate closed other than for the sun or the schedule. A Boost, a mode chosen by the user, a user pause, a stop by badge or an unplug SHALL end it. It SHALL happen once per plug-in. During it the sun does not decide, as during a Boost: the requirements on solar starts SHALL NOT apply.
 
 #### Scenario: Load shedding
 - **WHEN** the load shedding cap is 0 mA and a vehicle is plugged in before a slot
@@ -246,6 +250,14 @@ The short charge SHALL NOT start or go on in mode Off, during a user pause or an
 #### Scenario: User pause
 - **WHEN** a user pause is in force and a vehicle is plugged in
 - **THEN** no `$FE` is sent
+
+#### Scenario: Badge needed
+- **WHEN** a badge is required, a vehicle is plugged in before a slot, and a known badge is presented 60 s later
+- **THEN** no `$FE` is sent before the badge, and the short charge starts with it
+
+#### Scenario: Stopped by badge
+- **WHEN** the badge is presented during the short charge, then again
+- **THEN** `$FS` is sent, and the vehicle waits for its slot
 
 #### Scenario: Any sequence
 - **WHEN** any sequence of plug-ins, commands, readings and faults is run with the option on

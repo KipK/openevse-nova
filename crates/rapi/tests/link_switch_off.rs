@@ -124,6 +124,7 @@ fn scenario_stalled_turn_or_late_reply_requires_another_read() {
             h.receive(&reply);
         }
         let from = h.sent.len();
+        switch_off(&mut h);
         h.advance(1000);
         assert!(h.bodies_from(from).contains(&"GS"));
         assert!(times(&h, "FD").is_empty());

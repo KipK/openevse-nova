@@ -280,6 +280,13 @@ impl Turn {
         }
     }
 
+    /// Pick up changes before commands and transmissions, including after a UART await.
+    fn follow_wake_options(&mut self) {
+        if let Some(options) = WAKE_OPTIONS.lock(Cell::take) {
+            self.charger.set_wake_options(options);
+        }
+    }
+
     /// What the charger is given before every input call, in this order and with no `.await` up to
     /// that call:
     /// - the wake options (`m3-disable-while-paused` D9);

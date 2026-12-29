@@ -202,7 +202,7 @@ mod tests {
     /// The table of design D1, row by row, for every value of the facts.
     #[test]
     fn who_decides() {
-        let mut met = [0; 3];
+        let mut met = [0; 4];
         for bits in 0u8..32 {
             let bit = |n: u8| bits >> n & 1 == 1;
             let boost = bit(0);
@@ -224,7 +224,8 @@ mod tests {
             assert_eq!(decide(Mode::Scheduled, boost, s), scheduled, "{s:?}");
             met[scheduled as usize] += 1;
         }
-        assert_eq!(met, [18, 3, 11]);
+        // Never `Short`: that one is the charger's.
+        assert_eq!(met, [18, 0, 3, 11]);
     }
 
     fn slotted() -> Slotted {
