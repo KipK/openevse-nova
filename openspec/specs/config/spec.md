@@ -7,7 +7,7 @@ Keeps Nova's user settings, installer settings, system settings and credentials 
 ## Requirements
 
 ### Requirement: Settings survive a restart
-Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings SHALL be stored whenever they differ in value from the last stored settings, latest value first: a change to Off within 1000 ms (except "Storage latency when heap is low"), Normal to Scheduled or Solar and Scheduled to Solar within 1000 ms, any other change of mode within 1000 ms but at most once per 10000 ms, a limit or schedule change within 30000 ms.
+Nova SHALL store user settings, installer settings, system settings and credentials as separate records and restore them at start. User settings that differ in value from the stored ones SHALL be stored, latest first: a change to Off within 1000 ms (except "Storage latency when heap is low"), Normal to Scheduled or Solar and Scheduled to Solar within 1000 ms, any other change of mode within 1000 ms but at most once per 10000 ms, restarts aside, a limit or schedule change within 30000 ms.
 
 #### Scenario: Limit restored after restart
 - **WHEN** the user sets a permanent limit of 10000 mA, 30000 ms pass, and Nova restarts

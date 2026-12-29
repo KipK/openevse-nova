@@ -332,6 +332,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] All HTTP routes in one readable table, each row naming the access it asks for; checked by host tests and the whole emulator suite
 - [x] After a restart or an update during its own pause, Nova resumes the charge by itself on controllers without a front button too; checked on a test charger
 - [x] A restart asked by the user waits up to 10 s, instead of 2 s, for what is still to be saved, so slow flash loses nothing; checked in the emulator, and on a test charger with a setting
+- [x] A current limit, a schedule or a session limit changed just before a restart or an update is kept; checked in the emulator with a restart, and on a test charger with the current
 - [x] The code that locks shared data is in the image once instead of at every use (13 KB less); saves checked on a test charger, the fine timing not measured
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
 - [x] Nova alone decides when the charger pauses: it releases the controller's start lock during every pause, without starting a charge, and a controller found asleep for no known reason stays paused until someone asks for the charge; checked in the emulator, and on a test charger without a vehicle
