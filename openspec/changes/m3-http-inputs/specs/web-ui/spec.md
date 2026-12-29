@@ -104,7 +104,7 @@ A row SHALL always say its unit, and the voltage and the received power limit th
 - **THEN** the grid power row is marked as used by both
 
 ### Requirement: The received power limit row says when it applies
-The row "Power limit received" SHALL say, for MQTT only, that the value must be sent retained. Its help SHALL say that it can only lower the power limit of load shedding, that a save or a restart forgets it, and that the limit of the Load shedding section applies until a value arrives.
+The row "Power limit received" SHALL say that the value must be sent retained, unless its source is HTTP. Its help SHALL say that it can only lower the power limit of load shedding, that a save or a restart forgets it, and that the limit of the Load shedding section applies until a value arrives.
 
 #### Scenario: Limit forgotten by a save
 - **WHEN** a limit of 4000 W was received live, the configured limit is 9000 W, and the installer saves either section
@@ -143,7 +143,7 @@ Each row SHALL show its latest value, or why it is refused, with its age, or tha
 
 #### Scenario: Broker not connected
 - **WHEN** a row uses MQTT and `mqtt_state` is `backoff`
-- **THEN** the page says that no new value for that row arrives because Nova is not connected to the broker, with a link to MQTT
+- **THEN** the page says that no new value arrives over MQTT because Nova is not connected to the broker, with a link to MQTT
 
 ### Requirement: Saving MQTT or measurement settings warns while load shedding is on
 While load shedding is on, the MQTT section and the Measurements section SHALL each warn, before saving, that charging pauses or drops to 6 A until two new meter values arrive, which can take more than a minute, and that it stays so without any one of the inputs that load shedding needs.
@@ -235,11 +235,23 @@ While a vehicle is connected and the state of charge is available, or else the r
 ## ADDED Requirements
 
 ### Requirement: HTTP input guidance
-Measurements and Vehicle SHALL show the endpoint, field name, unit and latest value or error with age for an HTTP selection. They SHALL explain where to issue the token and that null means unavailable. They SHALL ask for a topic only for MQTT. The retained option SHALL apply to MQTT only. Both languages SHALL distinguish a silent HTTP sender from a disconnected broker.
+Measurements and Vehicle SHALL show the endpoint, field name, unit and latest value or error with age for an HTTP selection. They SHALL explain where to issue the token and that null means unavailable. They SHALL ask for a topic only for MQTT. The retained option SHALL be marked as MQTT only. Both languages SHALL distinguish a silent HTTP sender from a disconnected broker.
 
 #### Scenario: An HTTP meter without MQTT
 - **WHEN** only HTTP supplies grid power and a report explicitly marks it unavailable
 - **THEN** the row says the sender reported no value, shows the age and never asks to enable MQTT or supply a topic
+
+#### Scenario: MQTT chosen without a topic
+- **WHEN** the installer chooses MQTT for a row, leaves its topic empty and saves
+- **THEN** the row is stored without a source and is shown as disabled
+
+#### Scenario: From MQTT to HTTP
+- **WHEN** the installer changes a row from MQTT to HTTP and saves
+- **THEN** its topic is removed and no longer shown
+
+#### Scenario: Saved without MQTT
+- **WHEN** a save concerns HTTP sources only
+- **THEN** the page does not say that Nova reconnects, and says that the values arrive with the next report
 
 #### Scenario: Range changes
 - **WHEN** the installer chooses HTTP and miles for range

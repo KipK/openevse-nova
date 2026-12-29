@@ -92,7 +92,7 @@ Keep `ReadingCells` as the only producer of readings together with its dispatch 
 
 Keep public state and event schemas and MQTT output names. Drive vehicle field presence, limit availability, MQTT publication and Home Assistant discovery from selected quantities instead of nonempty topic strings. Update `api/mqtt.md` accordingly. Keep discovery opt-in. The existing Measurements and Vehicle rows select the source, retain unsaved edits and show the applicable field or topic, units, raw age and errors. Access alone issues or revokes the token. Avoid fetching protected token status from an open page. Explain setup, reset effects and recovery in English and French.
 
-The gzip budget of the UI is 131,072 B and 4,007 B remained on 2026-12-30 (`tools/ui-size.sh`). The badge pages alone took about 2,300 B. Task 0.4 estimates this change before any product code, and reuses the shared pieces of the UI.
+The gzip budget of the UI is 131,072 B and 4,007 B remained on 2026-12-30 (`tools/ui-size.sh`). The badge pages alone took about 2,300 B. A prototype of this change costs 2,200 B (sources 615, HTTP guidance 399, token on Access 1,186), about 2,450 B with the help buttons: some 1,550 B stay free (task 0.4).
 
 ## Risks / Trade-offs
 
