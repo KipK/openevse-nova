@@ -55,11 +55,11 @@ Une réinitialisation demande toujours le mot de passe.
 
 ## Mettre à jour le firmware
 
-Le firmware, c’est Nova lui-même. Il vous faut le nouveau fichier, terminé par `.bin`, prévu pour votre borne. **N’installez que des fichiers Nova.** Un autre firmware peut ignorer le courant maximal réglé.
+Le firmware, c’est Nova lui-même. Il vous faut le nouveau fichier, terminé par `.bin`, prévu pour votre borne. **N’installez que des fichiers Nova provenant d’une source de confiance.** Nova contrôle le fichier mais ne vérifie pas la signature de l’éditeur. Un autre firmware peut ignorer le courant maximal réglé.
 
 1. Si la voiture charge, appuyez sur **Mettre en pause**.
-2. Ouvrez **Réglages** > **Firmware** et déverrouillez.
-3. Choisissez le fichier sous **Image du firmware**, et saisissez le mot de passe installateur. Une page ouverte ne demande ni l’un ni l’autre.
+2. Ouvrez **Réglages** > **Firmware**. Déverrouillez la page si elle est protégée.
+3. Choisissez le fichier sous **Image du firmware**. Si la page est protégée, saisissez à nouveau le mot de passe installateur.
 4. Appuyez sur **Vérifier l’installation**, puis sur **Installer le firmware**.
 5. Attendez que Nova redémarre. Ne coupez pas le courant.
 

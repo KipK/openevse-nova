@@ -55,11 +55,11 @@ A factory reset always asks for the password.
 
 ## Update the firmware
 
-The firmware is Nova itself. You need the new firmware file, ending in `.bin`, made for your charger. **Install Nova files only.** Other firmware may ignore your maximum current.
+The firmware is Nova itself. You need the new firmware file, ending in `.bin`, made for your charger. **Install Nova files only, from a source you trust.** Nova checks the file but does not verify the publisher’s signature. Other firmware may ignore your maximum current.
 
 1. If the car is charging, press **Pause**.
-2. Open **Settings** > **Firmware** and unlock.
-3. Choose the file under **Firmware image**, and type the installer password. An open page asks for neither.
+2. Open **Settings** > **Firmware**. Unlock the page if it is protected.
+3. Choose the file under **Firmware image**. If the page is protected, enter the installer password again.
 4. Press **Review installation**, then **Install firmware**.
 5. Wait for Nova to restart. Do not cut the power.
 

@@ -7,7 +7,7 @@ A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 [esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
 ESP-IDF, no FreeRTOS and no Arduino layer underneath, just Rust from the first line of `main`.
 
-> **Status: early development (M0, M1 and M2 done, milestone M3 in progress). Not usable for charging yet: validation with a real vehicle is still to come.**
+> **Status: early development (M0–M2 complete, M3–M5 in progress). Not usable for charging yet: validation with a real vehicle is still to come.**
 > Nothing here should be flashed on a charger in daily use.
 >
 > This is an independent community project. It is not affiliated with or endorsed by
@@ -260,6 +260,9 @@ Every behaviour claim in this project states how it was checked:
 An item is ticked once it is done and verified at least on host tests (L1). Details live in
 `openspec/changes/`.
 
+Once HTTP inputs are integrated, the next two changes can proceed in parallel. **P1** covers physical recovery and settings backup and restore. **P2** covers the
+security review and long-run tests on the combined firmware.
+
 **M0: foundations**
 - [x] RAPI codec, golden frames from the controller source, test relay
 - [x] Emulated chain (firmware in esp-emu ↔ relay ↔ controller simulator) in CI
@@ -274,7 +277,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Configuration storage in flash, power-cut safe
 - [x] Network: Wi-Fi with access-point fallback, DHCP, mDNS, time sync
 - [x] HTTP server: API routes, command path, installer authentication and PIN, installer settings
-- [x] WebSocket, factory reset and restart, watchdog, OTA
+- [x] WebSocket, factory reset and restart, watchdog, local OTA updates with automatic rollback ([bench results](openspec/changes/archive/2026-12-14-m1-ota/tasks.md))
 - [x] Mobile-first web UI (French and English)
 - [x] Developer console: live RAPI log and bounded controller commands
 - [x] First-run setup: captive portal, Wi-Fi join without a restart, redirect to the new address
@@ -302,7 +305,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Settings stored field by field in flash, so that a new optional setting needs no conversion; checked on a dev board and on a test charger
 - [x] Vehicle data over MQTT (battery level, range, time left, the car's own limit), with a charge limit in state of charge or in range, km or miles ([guide](docs/en/vehicle.md)); checked with values sent by hand on a charger without a vehicle, not yet with a real vehicle
 - [x] Vehicles that fall asleep while they wait (optional): Nova briefly switches the signal to the car off when a charge does not start, and can charge for 30 s at plug-in; both off by default ([guide](docs/en/vehicle.md#charging-does-not-resume)); the short charge checked with a real vehicle on a test charger, the wake only with a simulated car
-- [ ] Meter input over the HTTP API
+- [ ] Meter and vehicle inputs over the HTTP API (`m3-http-inputs`)
 - [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it
 
 **M4: hardware UX and access**
@@ -311,7 +314,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] Status light: the colour LEDs of the Wi-Fi board show the state, dimmed after a while without a change ([guide](docs/en/user-guide.md)); seen on a test charger without a vehicle
 - [x] The charger's two-line screen: Nova can write the state, its figures and the address of the web page on it, in English or French, with the colours of the light, dark at rest or always lit; off by default ([guide](docs/en/user-guide.md#the-chargers-screen)); seen on a test charger without a vehicle
 - [x] Charging reserved to people with a badge (RFID, PN532 reader): a badge starts and stops the charge, also without a network; the start without a badge, from the page or MQTT, is an option; off by default ([guide](docs/en/badges.md)); checked on a test charger without a vehicle, not yet with a real vehicle
-- [ ] Buttons
+- [ ] Wi-Fi board button for a temporary access point and a confirmed factory reset (`m4-physical-recovery`)
 - [x] Installer session kept when the page is reloaded, and a padlock in the header to end it from any page
 - [x] Smaller web UI: compact styles, and the size of every UI change reported
 - [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it
@@ -339,9 +342,14 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] The code that locks shared data is in the image once instead of at every use (13 KB less); saves checked on a test charger, the fine timing not measured
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
 - [x] Nova alone decides when the charger pauses: it releases the controller's start lock during every pause, without starting a charge, and a controller found asleep for no known reason stays paused until someone asks for the charge; checked in the emulator, and on a test charger without a vehicle
-- [ ] Signed OTA with rollback, security review, long-run tests
+- [ ] Installer backup and restore of portable settings in JSON, excluding secrets (`m5-config-backup-restore`)
+- [ ] Security review of the integrated firmware and its interfaces (`m5-security-review`)
+- [ ] Long-run tests of charge control, reconnection, memory and flash wear (`m5-long-run-stability`)
 - [ ] User and installer documentation, migration guide from upstream
 - [ ] Validation with a real vehicle on the owner's chargers (`v1-real-charger-validation`; comms-loss checks first)
+
+Nova v1 checks the uploaded image and can roll back a failed update. It does not verify a publisher
+signature. Only install files from a trusted source. See the [update guide](docs/en/installation.md#update-the-firmware).
 
 After v1: TLS, OCPP 1.6J, TFT displays. Further out: Ethernet, and an open Rust Wi-Fi driver if one
 matures.
