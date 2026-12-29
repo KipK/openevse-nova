@@ -53,6 +53,12 @@ impl Link {
         self.observed_state() == Some(STATE_SLEEPING) || self.snapshot.own_disabled
     }
 
+    /// The controller is off, or sleeps again, and no `$FE` may leave before the time of the
+    /// switch-off has passed, whatever the target did meanwhile.
+    pub fn switch_off_runs(&self, now_ms: u64) -> bool {
+        self.asleep() && now_ms < self.switch_off.until_ms
+    }
+
     pub(super) fn disable_sent(&mut self, duration: SwitchOff) {
         self.switch_off.ours = true;
         self.switch_off.checked = true;
@@ -86,6 +92,8 @@ impl Link {
         }
         self.in_flight = None;
         self.next_seq = f.seq;
+        // Asked for the outcome of a `$FD` that does not leave: the next `$GS` is spaced and counted.
+        self.status_now = false;
         // `ours` can stay: the reading showed 0xFE, so no earlier `$FD` is left to run.
         self.snapshot.switching_off = false;
         self.switch_off.checked = false;

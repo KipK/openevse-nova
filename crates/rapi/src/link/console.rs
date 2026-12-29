@@ -509,7 +509,12 @@ impl Link {
         };
         let effect = self.console_effect(cmd);
         let run_state = is_run_state(cmd);
+        let sleep = *cmd == ConsoleCommand::Sleep;
         let prev_disable = (*cmd == ConsoleCommand::Disable).then(|| self.console_disable_sent());
+        if sleep {
+            // The 0xFE read next is its effect, not a `$FD` that was lost: the time still runs.
+            self.snapshot.switching_off = false;
+        }
         let prev_run_sent_ms = self.console.last_run_sent_ms;
         if run_state {
             self.console.last_run_sent_ms = Some(self.now_ms);

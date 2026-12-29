@@ -732,6 +732,7 @@ impl Charger {
                     Mode::Normal | Mode::Solar | Mode::Scheduled
                         if from_off && self.off_to_normal_resumes() =>
                     {
+                        self.wake.user_resume();
                         self.decide_resume(false)
                     }
                     Mode::Normal | Mode::Solar | Mode::Scheduled if from_off => {
@@ -779,8 +780,11 @@ impl Charger {
                         return Err(refused);
                     }
                 };
-                self.wake.user_resume();
                 self.button_resume_undo = None;
+                // Not one that an automation repeats, during the pause of a try for instance.
+                if grants || self.run.user_pause() || self.run.external_stop {
+                    self.wake.user_resume();
+                }
                 if grants {
                     self.rfid.grant(Holder::Remote, now, true);
                 }
@@ -801,7 +805,9 @@ impl Charger {
                 self.button_resume_undo = None;
                 self.end_reached_limit();
                 self.short.end();
-                self.wake.user_resume();
+                if self.boost.is_none() {
+                    self.wake.user_resume();
+                }
                 self.boost = Some(Boost::starting(now, duration_s));
                 if resumes {
                     self.decide_resume(false);
@@ -1535,9 +1541,9 @@ impl Charger {
 
     /// The current that Nova asked for in the previous evaluation: 6 A from the moment the link is
     /// down, and 0 during a pause, its dwell included (`Hold` on a controller that sleeps), and
-    /// from the `$FD` of a wake to its `$FE`.
+    /// from the `$FD` of a wake to its `$FE`, also when a pause and a resume came in between.
     fn asked_ma(&self) -> u32 {
-        if self.wake.switching() {
+        if self.wake.switching() || self.link.switch_off_runs(self.now_ms) {
             return 0;
         }
         let asleep = matches!(self.run_state(), Some(STATE_SLEEPING | STATE_BOOT));
@@ -1811,6 +1817,7 @@ impl Charger {
         let vehicle_seen = self.vehicle_seen();
         self.rfid
             .grant(Holder::Badge(tap.slot), tap.at_ms, vehicle_seen);
+        self.wake.user_resume();
         self.end_reached_limit();
         if resumes {
             self.decide_resume(self.only_a_start_keeps());
@@ -1988,7 +1995,6 @@ impl Charger {
 
     /// An accepted resume decision.
     fn decide_resume(&mut self, outlives_start: bool) {
-        self.wake.user_resume();
         self.run.resume();
         self.resume_waits = false;
         self.resume_outlives_start = outlives_start;
@@ -1999,6 +2005,7 @@ impl Charger {
     /// `m2-session-limits`, design D3). The resolution in force then no longer holds its gate.
     fn end_reached_limit(&mut self) {
         if self.user.end_reached_limit() {
+            self.wake.user_resume();
             self.settings_changed();
             self.resolution = self.resolve_now();
         }
@@ -2032,6 +2039,7 @@ impl Charger {
                         .or(self.run.before_resume())
                         .or(self.button_resume_undo);
                     self.end_reached_limit();
+                    self.wake.user_resume();
                     self.decide_resume(self.only_a_start_keeps());
                 }
                 ButtonAction::Resumed

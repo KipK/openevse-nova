@@ -47,7 +47,7 @@ With the wake option on, when fresh readings show state 0x02 for 60 s after an a
 - **THEN** no `$FD` is sent, since Nova sent no `$FE`
 
 ### Requirement: The tries are not repeated for the same plug-in
-After two tries, with their switch-off or without, Nova SHALL make no other until state 0x03 is read, the unplug is confirmed, or a user resumes or starts a Boost. A single reading of 0x01 SHALL NOT count as an unplug. A vehicle that went from state 0x03 to 0x02 without a pause by Nova, outside a short charge, SHALL get none until state 0x03 or an unplug.
+After two tries, with their switch-off or without, Nova SHALL make no other until state 0x03 is read, the unplug is confirmed, or the user ends a pause, an external stop or a reached limit, starts a Boost, or shows a badge to start. A resume that ends none of these SHALL NOT count. A single reading of 0x01 SHALL NOT count as an unplug. A vehicle that went from state 0x03 to 0x02 without a pause by Nova, outside a short charge, SHALL get none until state 0x03 or an unplug.
 
 #### Scenario: Clouds after a failure
 - **WHEN** both tries failed in mode Solar and the sun pauses and resumes the charge five times
@@ -64,6 +64,10 @@ After two tries, with their switch-off or without, Nova SHALL make no other unti
 #### Scenario: Asked by the user
 - **WHEN** both tries failed, the user pauses, then resumes, and the state stays 0x02 for 60 s
 - **THEN** a switch-off of 10 s follows
+
+#### Scenario: Resume repeated
+- **WHEN** an automation sends Resume every 30 s to a vehicle that never starts
+- **THEN** two `$FD` at most are sent
 
 #### Scenario: Charged, then paused again
 - **WHEN** a try succeeds, the slot ends, and the next slot finds the vehicle asleep again

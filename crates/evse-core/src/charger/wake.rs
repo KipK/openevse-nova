@@ -90,7 +90,7 @@ impl Wake {
         self.used = 0;
     }
 
-    /// The user asked for a charge: the tries are there again.
+    /// The user ended a stop, or asked for a charge in another way: the tries are there again.
     pub fn user_resume(&mut self) {
         self.used = 0;
     }
@@ -100,7 +100,7 @@ impl Wake {
     pub fn stopped(&mut self) {
         if matches!(
             self.phase,
-            Phase::Watching(_) | Phase::NoAnswer | Phase::Starting { .. }
+            Phase::Watching(_) | Phase::NoAnswer | Phase::Starting { .. } | Phase::Charging
         ) {
             self.phase = Phase::Idle;
         }
@@ -172,7 +172,12 @@ impl Wake {
     pub fn read(&mut self, state: u8, now_ms: u64, short: bool) {
         if state == STATE_C {
             self.used = 0;
-            self.phase = if short { Phase::Idle } else { Phase::Charging };
+            self.phase = match self.phase {
+                // Should the charge go on into its slot, the wait starts there.
+                Phase::Watching(_) if short => Phase::Watching(None),
+                _ if short => Phase::Idle,
+                _ => Phase::Charging,
+            };
             return;
         }
         if state == STATE_DISABLED {
@@ -518,9 +523,21 @@ mod tests {
         let mut short = offered();
         short.read(STATE_C, 1_000, true);
         short.read(STATE_B, 2_000, true);
-        for w in [paused, short] {
+        let mut fault = offered();
+        fault.read(STATE_C, 1_000, false);
+        fault.read(0x06, 2_000, false);
+        fault.read(STATE_B, 3_000, false);
+        for w in [paused, fault] {
             assert_eq!(w.phase, Phase::Idle);
         }
+        // The 60 s start with the slot that takes over.
+        short.evaluate(3 * WAIT_MS, true, true);
+        assert!(!short.pausing());
+        short.short_ended(3 * WAIT_MS);
+        short.evaluate(4 * WAIT_MS - 1, true, false);
+        assert!(!short.pausing());
+        short.evaluate(4 * WAIT_MS, true, false);
+        assert!(short.pausing());
     }
 
     #[test]

@@ -79,9 +79,9 @@ Watched: a `$FE` of Nova with an accepted answer, if the last reading before it 
 | 0x01 | the 60 s end; a car that is there can show it once on the way of a start |
 | confirmed unplug (two readings) | nothing watched; tries back to 0; "finished" and a switch-off not sent yet are forgotten |
 | 0x03 then 0x02 without a pause by Nova, outside a short charge | "finished": no try until 0x03 or an unplug |
-| fault, link down, controller restart | nothing watched until the next `$FE` |
+| fault, link down, controller restart | nothing watched until the next `$FE`; a charge that this ended is not "finished" |
 | 0x02 for 60 s, tries left | the target becomes a pause; the next resume carries the switch-off |
-| 0x02 for 60 s, two tries used | given up: shown, no more tries until 0x03, an unplug, or a resume or Boost by the user |
+| 0x02 for 60 s, two tries used | given up: shown, no more tries until 0x03, an unplug, or a request by the user: the end of a pause, an external stop, a reached limit or mode Off, a new Boost, a badge. Not a Resume that ends none of these: an automation may repeat it |
 | closed gate, user pause, mode Off | nothing watched; a switch-off not sent yet stays for the next resume |
 | any active reading once the pause of a try has been seen | a switch-off not sent yet is forgotten: the controller woke otherwise |
 | `$FE` of a short charge | not watched; if the charge goes on into its slot or with the sun, the 60 s start then |
@@ -90,7 +90,7 @@ The pause of a try is Nova's own pause: a pause target, as for the user's, witho
 
 While the sun decides, the pause of a try is a solar pause too (F20): the next start waits for a new steady surplus and the dwell, as `solar-divert` asks of every pause. The switch-off is kept until then. No exception: it would need a second way to a start in the solar rules.
 
-No new gate, no new pause cause. A try is used when its `$FD` is sent or, without one, its `$FE`: a vehicle whose flag drops while the controller sleeps must not be paused every 90 s all night.
+No new gate, no new pause cause. A try is used when its `$FD` is sent or, without one, its `$FE`: a vehicle whose flag drops while the controller sleeps must not be paused every 90 s all night. One that is broken off before, by a restart of the controller or a wake that is not Nova's, does not count.
 
 One series per plug-in, unless the vehicle charges or the user asks: a vehicle that is full looks the same as one asleep, and must not be shaken at each cloud.
 
@@ -112,7 +112,7 @@ If the first state read after a start of Nova is 0xFF and the option is on, it i
 
 A `$FD` typed on the console later is not Nova's and stays.
 
-In `evse-core`, the 0xFF of a try, and only that one, counts as asleep wherever 0xFE does: the current asked, the button, a badge, `resume_check`, Off then Normal, `paused_by`, the status, and a local wake in `run_state.rs`. The current asked is 0 until the `$FE` of the try is sent, whatever the start policy: otherwise load shedding counts a charge that does not run and lowers its cap too late.
+In `evse-core`, the 0xFF of a try, and only that one, counts as asleep wherever 0xFE does: the current asked, the button, a badge, `resume_check`, Off then Normal, `paused_by`, the status, and a local wake in `run_state.rs`. The current asked is 0 until the `$FE` of the try is sent, whatever the start policy, a pause and a resume in between included: otherwise load shedding counts a charge that does not run and lowers its cap too late.
 
 ### D7 The short charge is one more answer to "who decides"
 At a counted plug-in (F21), with the option on and the decision "wait", or "sun" with a closed gate for lack of it, the schedule and the sun do not decide for a while: as in a Boost, without being one. It is part of the present decision itself (`decision_now`), so a resume during it is judged by it, and it is its own value there: the 8 A follow the decision in force, also while a start in progress keeps it past the 180 s. A schedule or solar charging turned off is no wait: nothing starts. It ends after 30 s of readings 0x03, at 180 s after the plug-in (up to 15 s later if a start is in progress, as for a slot), or when a Boost starts, a mode is chosen, the user pauses, a badge stops the charge, or the vehicle leaves.
@@ -155,6 +155,9 @@ Both options are about the car, so they go on the Vehicle page and follow its pr
 | switch-off | resume by the user, press on a button that Nova owns | accepted, nothing changes: it is already resuming |
 | switch-off | press on a button that the controller owns | it wakes: the charge starts at the current set before |
 | switch-off | badge stop, permission lost | the gate closes: `$FS`, an ordinary pause; the next tap is a start |
+| switch-off | `$FS` typed on the console | the controller sleeps, the time still runs, then `$FE` |
+| switch-off | the vehicle is changed for another in those 10 or 30 s | not seen, as the pilot is not read (F5): the session, the limit and the permission by badge of the first go on. Accepted: it takes a swap within 30 s on a car that had not started |
+| switch-off | link down, then a factory reset or the option lost at the next start | 0xFF is foreign: left alone, relay open. Console `$FS`, or a power cycle |
 | switch-off | cap lowered | `$SC` before `$FE`, as today (F7) |
 | switch-off | link down | stays off, relay open; after the resync, D5 |
 | switch-off | control turn stalled, target stale | no `$FE`; the watchdog, then the row below |
@@ -173,7 +176,7 @@ Both options are about the car, so they go on the Vehicle page and follow its pr
 Invariants, each with a random test:
 - the relay of the model is open whenever it processes a `$FD` of Nova's, with stalled turns, late `$AT` and local wakes between the frames;
 - with a target other than wake, 0xFF from Nova gets `$FS`, never `$FE`; once the target rests, the model is not left in 0xFF by a `$FD` of Nova's, lost replies and controller restarts included; a console `$FD` is never undone;
-- two `$FD`, and two pauses of a try, at most between two of: a reading of 0x03, an unplug, a resume or Boost by the user;
+- two `$FD`, and two pauses of a try that reached its `$FE`, at most between two of: a reading of 0x03, an unplug, a resume or Boost by the user;
 - no short charge in mode Off, during a user pause or an external stop, or with a gate closed other than for the sun or the schedule; never above 8 A nor the permitted current, the 15 s after its end included;
 - with both options off, the frames are those of today.
 

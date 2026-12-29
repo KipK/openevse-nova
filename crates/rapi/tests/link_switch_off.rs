@@ -218,6 +218,26 @@ fn scenario_console_during_a_switch_off() {
 }
 
 #[test]
+fn scenario_console_sleep_does_not_shorten_a_try() {
+    let mut h = sleeping();
+    switch_off(&mut h);
+    let off = times(&h, "FD")[0];
+    h.advance(2000);
+    h.set_console_limits(ConsoleLimits {
+        ceiling_ma: 32_000,
+        permitted_ma: 16_000,
+        installer_max_ma: 32_000,
+        ..ConsoleLimits::default()
+    });
+    h.console("$FS").unwrap();
+    assert_eq!(h.ctl.state, 0xfe);
+    h.advance(12_000);
+    let starts = times(&h, "FE");
+    assert_eq!((starts.len(), times(&h, "FD").len()), (1, 1));
+    assert!(starts[0] >= off + 10_000, "{starts:?}");
+}
+
+#[test]
 fn scenario_old_reading_after_the_start() {
     let mut h = sleeping();
     switch_off(&mut h);
@@ -268,6 +288,7 @@ fn scenario_stall_between_pick_and_uart_write() {
     h.now += 51;
     assert!(!h.link.snapshot().switching_off);
     let from = h.sent.len();
+    switch_off(&mut h);
     h.advance(1500);
     // Another reading, spaced from the first one, then the switch-off right after it.
     let bodies = h.bodies_from(from);

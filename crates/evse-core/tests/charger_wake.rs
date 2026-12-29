@@ -8,9 +8,9 @@ use charger_support::week::{at, night};
 use charger_support::{by_nova, config, normal, EXTERNAL};
 use evse_core::charger::{
     BadgeTap, ChargeStatus, Charger, Command, LimitValue, Mode, PauseCause, Rejected, RfidInput,
-    RfidPolicy, StartHint, TapEffect, VehicleWake, WakeOptions,
+    RfidPolicy, StartHint, TapEffect, VehicleWake, WakeOptions, HOLD_MAX_MS,
 };
-use evse_core::constraints::Gate;
+use evse_core::constraints::{CapSource, Gate};
 use evse_core::measurement::{Quantity, RawReading};
 use evse_core::schedule::Schedule;
 use evse_core::shedding::{Fallback, Settings as Shedding};
@@ -34,6 +34,8 @@ struct Rig {
     spare_w: Option<i32>,
     next_reading_ms: u64,
     readings: [Option<RawReading>; Quantity::COUNT],
+    /// Time between the choice of a `$FD` and its write.
+    stall_ms: u64,
 }
 
 /// Leaves nothing for the car with [`LIMIT_9_KW`].
@@ -85,6 +87,7 @@ impl Rig {
             spare_w: None,
             next_reading_ms: 0,
             readings: [None; Quantity::COUNT],
+            stall_ms: 0,
         };
         rig.run(45_000);
         rig
@@ -132,6 +135,15 @@ impl Rig {
             let Some(frame) = self.ch.poll_transmit(self.now) else {
                 return;
             };
+            // As the firmware: the question comes right before the write.
+            if self.ch.link().switch_off_pending() {
+                self.now += self.stall_ms;
+                self.ctl.tick(self.now);
+                if !self.ch.confirm_switch_off(self.now) {
+                    continue;
+                }
+                assert!(!self.ctl.relay_closed(), "$FD under load at {}", self.now);
+            }
             self.ctl.from_console = self.ch.console_send_by().is_some();
             let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
             self.ctl.from_console = false;
@@ -545,6 +557,18 @@ fn scenario_asked_by_the_user_after_both_tries() {
     assert!((10_000..=11_000).contains(&(fe[4] - fd[2])));
 }
 
+/// An automation that repeats Resume does not start the tries again.
+#[test]
+fn scenario_resume_repeated_without_a_pause() {
+    let mut r = Rig::offer();
+    for _ in 0..20 {
+        r.run(30_000);
+        let _ = r.ch.command(r.now, Command::Resume);
+    }
+    assert_eq!(r.times("FD").len(), 2);
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+}
+
 #[test]
 fn scenario_charged_then_paused_again() {
     let mut r = Rig::switching();
@@ -679,6 +703,57 @@ fn scenario_house_load_rises_during_the_switch_off() {
         .filter_map(|(_, s)| s.strip_prefix("SC ")?.strip_suffix(" V")?.parse().ok())
         .collect();
     assert!(!set.is_empty() && set.iter().all(|a| *a <= 10), "{set:?}");
+}
+
+/// Paused then resumed within a switch-off of 30 s: its `$FE` waits, and the shedding is still told 0.
+#[test]
+fn scenario_house_load_rises_after_a_pause_during_the_switch_off() {
+    let mut r = Rig::offer_in_a_house();
+    r.run(195_000);
+    assert_eq!((r.ctl.state, r.times("FD").len()), (0xff, 2));
+    r.command(Command::Pause);
+    r.run(1_000);
+    r.command(Command::Resume);
+    r.run(1_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 2));
+    r.house(-6_700);
+    r.turn();
+    let shown = r.ch.state(r.now).caps;
+    let shedding = shown.iter().find(|c| c.source == CapSource::LoadShedding);
+    let ma = shedding.and_then(|c| c.state.value_ma());
+    assert!(ma.is_some_and(|ma| ma <= 10_500), "{ma:?}");
+    r.run(35_000);
+    assert!(r.times("FE")[2] >= r.times("FD")[1] + 30_000);
+}
+
+/// Every `$FD` comes too late: each try is a plain pause and start.
+#[test]
+fn a_runtime_that_always_stalls_sends_no_switch_off() {
+    let mut r = Rig::offer();
+    r.stall_ms = 120;
+    r.run(300_000);
+    assert!(r.times("FD").is_empty());
+    assert_eq!(r.times("FE").len(), 3);
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+}
+
+/// The charge did not end by the vehicle: the next start is watched like any other.
+#[test]
+fn scenario_charge_ended_by_a_fault_then_asleep() {
+    let mut r = Rig::offer();
+    r.pilot(3);
+    r.run(10_000);
+    r.ctl.awake_state = 2;
+    let bytes = r.ctl.enter_fault(r.now, 0x06);
+    r.ch.handle_bytes(r.now, &bytes);
+    r.run(2_000);
+    let bytes = r.ctl.recover(r.now);
+    r.ch.handle_bytes(r.now, &bytes);
+    r.run(10_000);
+    r.end_slot();
+    r.next_slot();
+    r.run(105_000);
+    assert_eq!(r.times("FD").len(), 1);
 }
 
 /// The relay closes 250 ms after the 0x00, and Nova does not hear of it: the pause that follows
@@ -970,6 +1045,23 @@ fn scenario_short_charge_then_a_slot_with_the_vehicle_asleep() {
     assert!((10_000..=11_000).contains(&(fe[2] - fd[0])));
 }
 
+/// The vehicle ends its short charge itself, and the slot starts within the 180 s.
+#[test]
+fn scenario_short_charge_ended_by_the_vehicle_before_its_slot() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.pilot(3);
+    r.run(41_000);
+    assert_eq!(r.ctl.state, 3);
+    r.pilot(2);
+    r.run(60_000);
+    assert_eq!(r.ctl.state, 2);
+    r.ch.set_wall_clock(r.now, at(0, 22, 0));
+    let slot = r.now;
+    r.run(95_000);
+    assert_eq!((r.times("FE").len(), r.times("FD").len()), (1, 1));
+    assert!(r.times("FD")[0] >= slot + 90_000);
+}
+
 #[test]
 fn scenario_boost_replaces_the_short_charge() {
     let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
@@ -1093,6 +1185,46 @@ impl ShortOracle {
     }
 }
 
+/// Who may start a charge in a slot, from what the test did and the answers it got.
+#[derive(Clone, Copy, Default)]
+struct Consent {
+    badge: bool,
+    paused: bool,
+    off: bool,
+    held_ms: Option<u64>,
+    /// `$FD` since the last request of the user.
+    switch_offs: usize,
+    /// Since when the controller is in 0xFF without consent.
+    left_off_ms: Option<u64>,
+}
+
+impl Consent {
+    fn given(&self, now_ms: u64) -> bool {
+        let held = self
+            .held_ms
+            .is_some_and(|from_ms| now_ms < from_ms + HOLD_MAX_MS);
+        self.badge && !self.paused && !self.off && !held
+    }
+
+    fn judge(&mut self, r: &Rig, from: usize) {
+        for (at_ms, body) in &r.ctl.log[from..] {
+            if matches!(body.as_str(), "FD" | "FE") {
+                assert!(self.given(*at_ms), "{body} at {at_ms}");
+            }
+            if body == "FD" {
+                self.switch_offs += 1;
+                assert!(self.switch_offs <= 2, "{body} at {at_ms}");
+            }
+        }
+        if r.ctl.state == 0xff && !self.given(r.now) {
+            let since_ms = *self.left_off_ms.get_or_insert(r.now);
+            assert!(r.now < since_ms + 10_000, "left off at {since_ms}");
+        } else {
+            self.left_off_ms = None;
+        }
+    }
+}
+
 proptest! {
     /// Spec "The short charge passes over nothing else", "Any sequence".
     #[test]
@@ -1185,6 +1317,66 @@ proptest! {
             }
         }
         prop_assert!(r.times("FD").is_empty());
+    }
+
+    /// Both options, a badge, commands, holds, restarts and lost frames, with a vehicle that never
+    /// charges: nothing starts or is switched off without consent, no 0xFF stays.
+    #[test]
+    fn scenario_any_sequence_with_a_badge(
+        stall_ms in prop_oneof![3 => Just(0u64), 1 => 0..150u64],
+        steps in prop::collection::vec((0..10u8, 0..400u64), 1..24),
+    ) {
+        let mut r = Rig::new(Mode::Scheduled, 2, BOTH);
+        r.stall_ms = stall_ms;
+        r.access(false);
+        r.ch.set_wall_clock(r.now, at(0, 22, 0));
+        let mut m = Consent::default();
+        let mut uploads = 0;
+        for (op, quarters) in steps {
+            let from = r.ctl.log.len();
+            match op {
+                0 | 1 => match r.access(true) {
+                    // `from`: the frames of the tap itself are judged with what it gave.
+                    Some(TapEffect::Started) => (m.badge, m.paused, m.switch_offs) = (true, false, 0),
+                    Some(TapEffect::Stopped) => m.badge = false,
+                    _ => {}
+                },
+                2 => m.paused |= r.ch.command(r.now, Command::Pause).is_ok() && !m.off,
+                3 => if r.ch.command(r.now, Command::Resume).is_ok() && m.paused {
+                    (m.paused, m.switch_offs) = (false, 0);
+                },
+                4 => {
+                    let _ = r.ch.command(r.now, Command::SetMode(Mode::Off));
+                    m.off = true;
+                }
+                5 => {
+                    let _ = r.ch.command(r.now, Command::SetMode(Mode::Scheduled));
+                    // Off then on is a resume only when nothing else holds the charge.
+                    if m.off { (m.off, m.paused, m.switch_offs) = (false, false, 0); }
+                }
+                6 => {
+                    // It ends by itself after its bound.
+                    m.held_ms = m.held_ms.is_none().then_some(r.now);
+                    uploads += 1;
+                    r.ch.hold_for_update(r.now, if m.held_ms.is_some() { uploads } else { 0 });
+                }
+                7 => {
+                    let bytes = r.ctl.reboot(r.now, 2);
+                    r.ch.handle_bytes(r.now, &bytes);
+                    // Forgotten: a badge must be shown again.
+                    m.badge = false;
+                }
+                8 => r.ctl.override_next(["FS", "FE", "FD"][quarters as usize % 3], Override::Mute),
+                _ => {}
+            }
+            r.turn();
+            m.judge(&r, from);
+            for _ in 0..quarters {
+                let from = r.ctl.log.len();
+                r.run(250);
+                m.judge(&r, from);
+            }
+        }
     }
 
     /// Two switch-offs at most for a vehicle that never charges, whatever the gates do.

@@ -11,6 +11,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
+use charger_support::week::{at, night};
 use charger_support::ChargerHarness;
 use evse_core::charger::{Command, Mode};
 use link_support::FakeController;
@@ -23,13 +24,18 @@ fn frames() {
     let output = std::fs::File::create(std::env::var_os("WAKE_TRACE").unwrap()).unwrap();
     let mut trace = BufWriter::new(output);
     let mut rng = TestRunner::deterministic();
-    let steps = prop::collection::vec((0..8u8, 6..=32u32, 1..90_000u64), 8..32);
+    let steps = prop::collection::vec((0..14u8, 6..=32u32, 1..90_000u64), 8..32);
     for case in 0..Config::default().cases {
         use proptest::strategy::ValueTree;
         let mut ctl = FakeController::idle_v9();
         ctl.at_events = true;
         ctl.ev_flag = true;
         let mut h = ChargerHarness::started(ctl, 16_000);
+        h.set_schedule(night());
+        h.set_wall_clock(at(0, 21, 0));
+        if case % 2 == 1 {
+            h.set_access(true, true);
+        }
         for (op, amps, ms) in steps.new_tree(&mut rng).unwrap().current() {
             let cmd = match op {
                 0 => Command::Pause,
@@ -40,6 +46,26 @@ fn frames() {
                     h.ctl.awake_state = op - 3;
                     if matches!(h.ctl.state, 1..=3) {
                         h.ctl.state = h.ctl.awake_state;
+                    }
+                    h.advance(ms);
+                    continue;
+                }
+                8 | 9 => Command::SetMode(Mode::Scheduled),
+                10 => Command::Boost { duration_s: None },
+                11 | 12 => {
+                    if case % 2 == 1 {
+                        h.tap(0);
+                    }
+                    h.advance(ms);
+                    continue;
+                }
+                13 => {
+                    if matches!(h.ctl.state, 1..=3) {
+                        let bytes = h.ctl.enter_fault(h.now, 0x06);
+                        h.receive(&bytes);
+                        h.advance(2_000);
+                        let bytes = h.ctl.recover(h.now);
+                        h.receive(&bytes);
                     }
                     h.advance(ms);
                     continue;
