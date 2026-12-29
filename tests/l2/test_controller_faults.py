@@ -278,7 +278,7 @@ def test_scenario_setting_saved_after_both_restarts_in_off(unit):
     unit.wait_lock_released()
     unit.wait_controller("fe")
     unit.auth = _login(unit.port, unit.host)
-    written(unit, {"max_current_ma": 24_000}, ["SC 24"])
+    written(unit, {"max_current_ma": 14_000}, ["SC 14"])
     frames = unit.frames(start)
     assert "SB" in frames and "FE" not in frames, frames
     assert unit.state()["mode"] == "off"

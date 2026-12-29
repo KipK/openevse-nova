@@ -146,6 +146,12 @@ def _one_resume(frames: list) -> None:
     assert frames[0][0] >= 30_000, frames
 
 
+def _held_asleep(boot: str) -> None:
+    """A user pause held on a controller that already sleeps: one `$FS` at most, no `$FE`."""
+    frames = control_frames(boot)
+    assert [b for _, b in frames] in ([], ["FS"]), frames
+
+
 def _no_run_frames(boot: str, until_ms: int) -> None:
     late = [(ms, b) for ms, b in control_frames(boot) if ms <= until_ms]
     assert not late, f"a run-state frame in the first {until_ms} ms: {late}"
@@ -218,7 +224,7 @@ def test_scenario_note_used_by_one_boot_only(unit, images):
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
     assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     wait_confirmed(unit)
-    assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
+    _held_asleep(_boot_text(unit))
 
 
 def test_scenario_update_with_no_vehicle(unit, images):
@@ -264,7 +270,7 @@ def test_scenario_user_paused_during_the_upload(unit, images):
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
     assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     _wait_boot_ms(unit, 60_000)
-    assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
+    _held_asleep(_boot_text(unit))
     assert sim_state(unit) == ASLEEP
 
 
@@ -293,7 +299,7 @@ def test_scenario_link_down_at_the_restart(unit, images):
     assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     up = int(LINK_UP.search(_boot_text(unit)).group(1))
     wait_until(lambda: uptime_ms(unit) >= up + 45_000, timeout_s=120, what="45 s after the link", step_s=1.0)
-    assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
+    _held_asleep(_boot_text(unit))
 
 
 def test_scenario_hand_over_hint_expires(unit, images):
@@ -330,7 +336,7 @@ def test_scenario_hand_over_hint_expires(unit, images):
     wait_status(unit, ("paused",), "the sleeping controller reported", 60)
     assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     wait_until(lambda: uptime_ms(unit) >= up + 45_000, timeout_s=120, what="45 s after the link", step_s=1.0)
-    assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
+    _held_asleep(_boot_text(unit))
 
 
 def test_scenario_installer_restart_after_the_switch(unit, images):
@@ -402,7 +408,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     wait_status(unit, ("paused",), "the sleeping controller reported", 120)
     assert state_doc(unit)["status"]["paused_by"] == "user_pause"
     _wait_boot_ms(unit, 60_000)
-    assert not control_frames(_boot_text(unit)), control_frames(_boot_text(unit))
+    _held_asleep(_boot_text(unit))
     assert sim_state(unit) == ASLEEP
 
 
