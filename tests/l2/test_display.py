@@ -219,7 +219,7 @@ def test_scenario_a_pause_by_the_user(unit):
     offset = len(emu_log(unit))
     _command(unit, PAUSE, {})
     _shown(unit, offset, "Paused", VIOLET)
-    event = _event_ms(unit, offset, r"Paused \{ by: Nova\(UserPause\)")
+    event = _event_ms(unit, offset, r"Paused \{ cause: UserPause")
     took = _written_ms(unit, offset, "Paused") - event
     lit = next(ms for ms, cmd, args in _sent(unit, offset) if (cmd, args) == ("FB", str(VIOLET)))
     print(f"`Paused` written {took} ms after the pause, the backlight {lit - event} ms")
@@ -240,7 +240,7 @@ def test_scenario_a_pause_by_the_schedule_rotates_then_goes_dark(unit):
     _set_mode(unit, "scheduled")
     _waiting(unit)
     _shown(unit, offset, "Scheduled later")
-    took = _written_ms(unit, offset, "Scheduled later") - _event_ms(unit, offset, r"Paused \{ by: Nova\(Gate\)")
+    took = _written_ms(unit, offset, "Scheduled later") - _event_ms(unit, offset, r"Paused \{ cause: Gate")
     print(f"`Scheduled later` written {took} ms after the pause")
     assert took <= SHOWN_MS, (took, _sent(unit, offset))
 
