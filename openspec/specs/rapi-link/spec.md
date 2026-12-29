@@ -1011,7 +1011,7 @@ While the boot lock is shown, `$FF L 0` SHALL be sent only if the state read for
 
 #### Scenario: Turned off while asleep
 - **WHEN** Nova is in Off and `$FF L 0` is answered in state 0xFE with the boot lock shown
-- **THEN** no reboot is reported, and neither `$SB` nor `$FE` is sent
+- **THEN** no reboot is reported, no `$FE` is sent, `$SB` follows only by its usual rules, and the controller stays asleep
 
 #### Scenario: Waiting awake
 - **WHEN** `$FF L 0` is submitted with a live grant and the state read is 0x00 with the boot lock shown

@@ -400,7 +400,7 @@ When a needed input is not live (no source, missing, error, older than the refre
 - **THEN** charging does not start, and the reason says that the reading is too old
 
 ### Requirement: A solar pause follows Nova's pause and resume rules
-A solar pause SHALL be a pause by Nova for a closed gate: resumed by itself after the 30 s dwell, handed over across a restart, and never ending a user pause or an external stop by itself. A resume accepted while there is not enough sun SHALL turn those into a solar pause.
+A solar pause SHALL be a pause by Nova for a closed gate: resumed by itself after the 30 s dwell, handed over across a restart, and never ending a user pause by itself. A resume accepted while there is not enough sun SHALL turn it into a solar pause.
 
 #### Scenario: Night
 - **WHEN** the solar cap is 0 mA for 14 hours and the surplus is steady in the morning, with the vehicle plugged
@@ -412,7 +412,7 @@ A solar pause SHALL be a pause by Nova for a closed gate: resumed by itself afte
 
 #### Scenario: Stop at the charger in the night
 - **WHEN** during a solar pause the controller is read awake by its own action, then asleep before any new `$FS` of Nova
-- **THEN** the sun does not resume it, and the status says "paused externally"
+- **THEN** the sun does not resume it, and the status says "paused by Nova (user pause)"
 
 #### Scenario: Stop that Nova cannot see
 - **WHEN** during a solar pause something stops the controller that is already asleep, with no other state read

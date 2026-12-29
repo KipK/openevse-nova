@@ -22,7 +22,7 @@ With access required and no grant, a known badge SHALL request a start for the c
 - **THEN** only the second opens the RFID gate and resumes without an app or another tap
 
 ### Requirement: A badge controls the current charge
-The granting badge, or any known badge for a remote grant, SHALL stop a running charge or cancel a pending start, including a wait for sun or schedule. A stop SHALL revoke permission and end Boost. If already stopped by a user pause, external stop or reached limit, the eligible badge SHALL request a restart instead and become the granting badge on acceptance, once the controller is read asleep. Other badges SHALL have no effect. A stop SHALL never be refused, also without a controller link.
+The granting badge, or any known badge for a remote grant, SHALL stop a running charge or cancel a pending start, including a wait for sun or schedule. A stop SHALL revoke permission and end Boost. If already stopped by a user pause or reached limit, the eligible badge SHALL request a restart instead and become the granting badge on acceptance, once the controller is read asleep. Other badges SHALL have no effect. A stop SHALL never be refused, also without a controller link.
 
 #### Scenario: Start, stop and restart offline
 - **WHEN** a driver in Normal with a connected car and no network presents the same known badge three times, removing it between taps, with enough time for each start

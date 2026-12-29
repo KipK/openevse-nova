@@ -52,6 +52,10 @@ Before a write, Nova SHALL read the controller state again. It SHALL write only 
 - **WHEN** the link to the controller is down
 - **THEN** the response is 409 `controller_state_unknown` and nothing is sent
 
+#### Scenario: Controller restarted, a minute later
+- **WHEN** the controller, then Nova were restarted without a vehicle, and the installer changes the controller maximum a minute later
+- **THEN** the setting is written
+
 ### Requirement: A setting can be turned off in the fault that it causes
 On a state read for the request without the vehicle flag, Nova SHALL also accept to turn off: the cable detection in 0x0F, the GFCI self-test in 0x09, the ground check in 0x07, the temperature check in 0x0A, each of these four also in 0x00 or in 0xFE with the boot lock shown; the stuck relay check in 0x08 only; the boot lock in 0xFE with the lock shown and the controller's own delay timer not set.
 

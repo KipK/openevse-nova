@@ -49,7 +49,7 @@ With the wake option on, when fresh readings show state 0x02 for 60 s after an a
 - **THEN** no `$FD` is sent, since Nova sent no `$FE`
 
 ### Requirement: The tries are not repeated for the same plug-in
-After two tries, with their switch-off or without, Nova SHALL make no other until state 0x03 is read, the unplug is confirmed, or the user ends a pause, an external stop or a reached limit, starts a Boost, or shows a badge to start. A resume that ends none of these SHALL NOT count. A single reading of 0x01 SHALL NOT count as an unplug. A vehicle that went from state 0x03 to 0x02 without a pause by Nova, outside a short charge, SHALL get none until state 0x03 or an unplug.
+After two tries, with their switch-off or without, Nova SHALL make no other until state 0x03 is read, the unplug is confirmed, or the user ends a pause or a reached limit, starts a Boost, or shows a badge to start. A resume that ends none of these SHALL NOT count. A single reading of 0x01 SHALL NOT count as an unplug. A vehicle that went from state 0x03 to 0x02 without a pause by Nova, outside a short charge, SHALL get none until state 0x03 or an unplug.
 
 #### Scenario: Clouds after a failure
 - **WHEN** both tries failed in mode Solar and the sun pauses and resumes the charge five times
@@ -92,7 +92,7 @@ A closed gate, a user pause, mode Off or an update SHALL hold a try as they hold
 
 #### Scenario: Nova restarts during the pause of a try
 - **WHEN** Nova restarts between the `$FS` and the `$FD` of a try with every gate open
-- **THEN** the status is "paused externally", nothing is sent by itself, and a resume by the user starts the charge
+- **THEN** the status is "paused by Nova (user pause)", nothing is sent by itself, and a resume by the user starts the charge
 
 #### Scenario: Controller restarts during the pause of a try
 - **WHEN** the controller restarts, shows state 0x02, and a later pause ends
@@ -151,7 +151,7 @@ From the `$FD` of a try to its `$FE`, load shedding SHALL be told that Nova asks
 - **THEN** no `$SC` above 10 A is sent before the `$FE`
 
 ### Requirement: A pause during the switch-off is an ordinary pause
-While the controller is disabled by Nova and the target is no longer a resume, Nova SHALL send `$FS` and no `$FE`. When the `$FE` of the try had a final answer and left state 0xFF, that sleep SHALL be an external stop.
+While the controller is disabled by Nova and the target is no longer a resume, Nova SHALL send `$FS` and no `$FE`. When the `$FE` of the try had a final answer and left state 0xFF, that sleep SHALL be held as a user pause.
 
 #### Scenario: User pause
 - **WHEN** the user pauses 2 s after `$FD`
@@ -175,14 +175,14 @@ While the controller is disabled by Nova and the target is no longer a resume, N
 
 #### Scenario: Start refused in state 0xFF
 - **WHEN** the `$FE` of a try is answered `$NK` with its sequence id and the state stays 0xFF
-- **THEN** `$FS` is sent, the status is "paused externally", and no other `$FE` is sent without a resume
+- **THEN** `$FS` is sent, the status is "paused by Nova (user pause)", and no other `$FE` is sent without a resume
 
 ### Requirement: A controller found disabled at the start of Nova is put to sleep
-With the wake option on, when the first state read after a start of Nova is 0xFF, Nova SHALL latch an external stop and send `$FS`. It SHALL send no `$FE` before a resume decision. With the option off, or in state 0xFF from any other cause, the rules for a disabled controller SHALL apply.
+With the wake option on, when the first state read after a start of Nova is 0xFF, Nova SHALL hold a user pause and send `$FS`. It SHALL send no `$FE` before a resume decision. With the option off, or in state 0xFF from any other cause, the rules for a disabled controller SHALL apply.
 
 #### Scenario: Crash during the switch-off
 - **WHEN** Nova restarts 2 s after its `$FD`, with a hand-over note or not
-- **THEN** `$FS` is sent, the status is "paused externally", and a resume by the user starts the charge
+- **THEN** `$FS` is sent, the status is "paused by Nova (user pause)", and a resume by the user starts the charge
 
 #### Scenario: Slot after the crash
 - **WHEN** in the same case a slot starts and the user has done nothing
@@ -243,7 +243,7 @@ With the short charge on, for 180 s from a plug-in Nova SHALL pass over a wait f
 - **THEN** no short charge starts
 
 ### Requirement: An earlier pause puts the short charge off
-A user pause or an external stop from before the plug-in SHALL only put the short charge off: what ends it within the 180 s, a badge for instance but not a change of mode, SHALL still give the short charge.
+A user pause from before the plug-in SHALL only put the short charge off: what ends it within the 180 s, a badge for instance but not a change of mode, SHALL still give the short charge.
 
 #### Scenario: Pause from before the plug-in
 - **WHEN** a user pause is in force, a badge is required, a vehicle is plugged in before a slot or without sun, and a known badge is presented 9 s later
@@ -254,7 +254,7 @@ A user pause or an external stop from before the plug-in SHALL only put the shor
 - **THEN** no `$FE` is sent before the slot
 
 ### Requirement: The short charge passes over nothing else
-The short charge SHALL NOT start or go on in mode Off, during a user pause or an external stop, or with any gate closed other than for the sun or the schedule. A Boost, a change of mode, a user pause, a stop by badge or an unplug SHALL end it, also while an earlier pause puts it off; the same mode set again SHALL NOT. It SHALL happen once per plug-in. During it the sun does not decide, as during a Boost: the requirements on solar starts SHALL NOT apply.
+The short charge SHALL NOT start or go on in mode Off, during a user pause, or with any gate closed other than for the sun or the schedule. A Boost, a change of mode, a pause by command or by the button, a stop by badge or an unplug SHALL end it, also while an earlier pause puts it off; the same mode set again SHALL NOT. It SHALL happen once per plug-in. During it the sun does not decide, as during a Boost: the requirements on solar starts SHALL NOT apply.
 
 #### Scenario: Load shedding
 - **WHEN** the load shedding cap is 0 mA and a vehicle is plugged in before a slot
@@ -285,7 +285,7 @@ The short charge SHALL NOT start or go on in mode Off, during a user pause or an
 - **THEN** no `$FE` of a short charge is sent with a gate closed other than for the sun or the schedule
 
 ### Requirement: The state tells what the wake does
-The state of the charger SHALL tell that Nova is waking the vehicle, from the `$FS` of a try to the next reading of an active state while no gate, mode Off, user pause or external stop holds the charge, and that the vehicle did not answer, once the last 60 s have failed, until state 0x03, an unplug, a pause, or the option turned off.
+The state of the charger SHALL tell that Nova is waking the vehicle, from the `$FS` of a try to the next reading of an active state while no gate, mode Off or user pause holds the charge, and that the vehicle did not answer, once the last 60 s have failed, until state 0x03, an unplug, a pause, or the option turned off.
 
 #### Scenario: Given up
 - **WHEN** both tries failed

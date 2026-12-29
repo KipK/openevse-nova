@@ -125,7 +125,7 @@ While Nova writes the display, its backlight SHALL have the colour that `status-
 - **THEN** the backlight is lit within 3000 ms and stays so until the end of the addition is no longer shown
 
 ### Requirement: The RFID pause is named
-When Nova writes the display, the first line SHALL distinguish a badge wait from an access failure ahead of an automatic wait for sun or schedule. Existing fault, temperature, Off, user and external pause indications SHALL keep precedence. The second line SHALL keep its normal rotation. A tap SHALL wake the backlight with the LEDs.
+When Nova writes the display, the first line SHALL distinguish a badge wait from an access failure ahead of an automatic wait for sun or schedule. Existing fault, temperature, Off and user pause indications SHALL keep precedence. The second line SHALL keep its normal rotation. A tap SHALL wake the backlight with the LEDs.
 
 #### Scenario: Waiting for two things
 - **WHEN** RFID and schedule alone hold the pause

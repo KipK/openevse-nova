@@ -334,6 +334,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] A restart asked by the user waits up to 10 s, instead of 2 s, for what is still to be saved, so slow flash loses nothing; checked in the emulator, and on a test charger with a setting
 - [x] The code that locks shared data is in the image once instead of at every use (13 KB less); saves checked on a test charger, the fine timing not measured
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
+- [x] Nova alone decides when the charger pauses: it releases the controller's start lock during every pause, without starting a charge, and a controller found asleep for no known reason stays paused until someone asks for the charge; checked in the emulator, and on a test charger without a vehicle
 - [ ] Signed OTA with rollback, security review, long-run tests
 - [ ] User and installer documentation, migration guide from upstream
 - [ ] Validation with a real vehicle on the owner's chargers (`v1-real-charger-validation`; comms-loss checks first)

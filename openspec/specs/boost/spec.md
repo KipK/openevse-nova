@@ -45,7 +45,7 @@ A Boost SHALL change no cap other than the solar cap, and no gate other than "wa
 - **THEN** in every control turn the permitted current is at most the lowest of the other caps of that turn
 
 ### Requirement: Starting a Boost is a resume
-A Boost SHALL be accepted when a resume would be, judged as if the Boost already ran, and SHALL then have the effects of a resume: it ends a user pause, an external stop and a reached session limit, also when it replaces a running Boost. Within the minimum off time it SHALL be accepted and the start deferred. In mode Off, with another gate closed, or in state 0xFF not from `vehicle-wake`, it SHALL be refused and change nothing. In mode Normal it SHALL be refused as useless.
+A Boost SHALL be accepted when a resume would be, judged as if the Boost already ran, and SHALL then have the effects of a resume: it ends a user pause and a reached session limit, also when it replaces a running Boost. Within the minimum off time it SHALL be accepted and the start deferred. In mode Off, with another gate closed, or in state 0xFF not from `vehicle-wake`, it SHALL be refused and change nothing. In mode Normal it SHALL be refused as useless.
 
 #### Scenario: After a user pause
 - **WHEN** the user paused the charge an hour ago in mode Solar and starts a Boost with no sun

@@ -215,7 +215,7 @@ The limit control SHALL edit a draft in whole amperes from 6 A to the installer 
 - **THEN** the temporary option is disabled with an explanation
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" when paused by the user or externally, "Resume without limit" when the session limit is reached without such a pause, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing, never a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" during a user pause, "Resume without limit" when the session limit is reached without such a pause, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing, never a clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
@@ -231,7 +231,7 @@ The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova r
 
 #### Scenario: Resume undone
 - **WHEN** the user presses Resume without sun, then "Stay paused"
-- **THEN** the screen says that the user paused the charge, and offers "Resume"
+- **THEN** the screen says that the charge is paused until a resume, and offers "Resume"
 
 #### Scenario: Session limit reached
 - **WHEN** the closed gates are only `session_limit` and a vehicle is connected
@@ -1390,7 +1390,7 @@ While the sun decides, in mode Solar or Scheduled, the banner SHALL say in plain
 
 #### Scenario: Paused by the user in mode Solar
 - **WHEN** the mode is Solar and the status is a user pause
-- **THEN** the banner says that the user paused the charge, and offers Resume
+- **THEN** the banner says that the charge is paused until a resume, and offers Resume
 
 #### Scenario: Resume without sun
 - **WHEN** the user presses Resume in mode Solar and only the sun is missing
@@ -2511,3 +2511,10 @@ When the controller reports a version older than 8.2.3, the warnings of Charger 
 #### Scenario: Recent or unreadable version
 - **WHEN** the controller reports "8.2.3", "D9.0.0.legacy", "10.0.0" or a text that is no version, or no version is known yet
 - **THEN** no such warning is shown
+
+### Requirement: The page does not name an author it cannot know
+A user pause SHALL be shown with a neutral text that says that the charge is paused and that Resume starts it: after a restart, nobody may have asked for it.
+
+#### Scenario: Nova restarted during a pause
+- **WHEN** the user paused, Nova restarts, and the page is opened again
+- **THEN** the page says that the charge is paused and offers Resume, and names neither the user nor the controller

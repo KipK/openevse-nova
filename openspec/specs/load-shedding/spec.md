@@ -259,7 +259,7 @@ A pause caused by shedding SHALL end only when every needed input is live, the a
 - **THEN** the status is "paused by Nova" and no `$FE` is sent
 
 ### Requirement: A shedding pause obeys the other pauses
-A shedding pause SHALL NOT end, hide or shorten a pause held by the user, mode Off, an external stop or a firmware update. A resume command during a shedding pause SHALL be refused like behind any closed gate. The end of a shedding pause SHALL NOT resume a charge paused by the user or stopped externally.
+A shedding pause SHALL NOT end, hide or shorten a pause held by the user, mode Off or a firmware update. A resume command during a shedding pause SHALL be refused like behind any closed gate. The end of a shedding pause SHALL NOT resume a charge paused by the user.
 
 #### Scenario: User pause during a shedding pause
 - **WHEN** the user paused the charge, then the shedding fallback `stop` starts and ends
@@ -274,11 +274,11 @@ A shedding pause SHALL NOT end, hide or shorten a pause held by the user, mode O
 - **THEN** the pause is Nova's own, and one `$FE` is sent after the resume dwell
 
 ### Requirement: Nothing resumes a charge during a shedding pause
-While the shedding cap is below 6000 mA, Nova SHALL send neither `$FE` nor `$SB` for any command, button press, mode change or controller reboot. An installer's console command keeps its own rules.
+While the shedding cap is below 6000 mA, Nova SHALL send neither `$FE` nor an `$SB` that ends the pause for any command, button press, mode change or controller reboot. An installer's console command keeps its own rules.
 
 #### Scenario: Commands during a shedding pause
 - **WHEN** random commands, button presses, mode changes and controller reboots arrive while the shedding cap is below 6000 mA
-- **THEN** no `$FE` and no `$SB` is sent until the cap is 6000 mA or more
+- **THEN** no `$FE` and no `$SB` that ends the pause is sent until the cap is 6000 mA or more
 
 ### Requirement: Shedding never raises the current
 With shedding enabled, whatever the grid readings, the voltage included, the permitted current SHALL be at most the one with shedding disabled.

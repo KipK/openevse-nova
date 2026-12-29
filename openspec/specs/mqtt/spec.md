@@ -262,7 +262,7 @@ Nova SHALL publish `status`, `pause_reason`, `resume_in_s`, `vehicle_connected`,
 - **THEN** `pause_reason` and `closed_gates` publish `none`
 
 ### Requirement: The charge enabled state
-Nova SHALL publish `charge_enabled`: `OFF` while only a resume, permission or leaving mode Off lets the car charge (mode Off, a user pause, an external stop, a reached session limit, RFID closed), `ON` otherwise, also while Nova waits by itself (closed gate, minimum off time, schedule, sun), and `None` while `status` is `unknown`. While `status` is `fault` or `disabled` there is no pause reason: a user pause or an external stop then reads `ON` until the status says it again.
+Nova SHALL publish `charge_enabled`: `OFF` while only a resume, permission or leaving mode Off lets the car charge (mode Off, a user pause, a reached session limit, RFID closed), `ON` otherwise, also while Nova waits by itself (closed gate, minimum off time, schedule, sun), and `None` while `status` is `unknown`. While `status` is `fault` or `disabled` there is no pause reason: a user pause then reads `ON` until the status says it again.
 
 #### Scenario: User pause reads off
 - **WHEN** the user paused the charge, with or without a car connected, also while a gate is closed or the minimum off time runs

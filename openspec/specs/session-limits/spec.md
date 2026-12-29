@@ -7,7 +7,7 @@ Defines the session limit: a charging time, an energy, a state of charge or a ra
 ## Requirements
 
 ### Requirement: One session limit at a time
-Nova SHALL accept a session limit as a charging time of 300 to 86400 s, an energy of 1000 to 200000 Wh, a state of charge of 1 to 100 %, or a range of 10 to 1000 km or mi, and SHALL refuse any other value with its bounds. Setting one SHALL replace the one in force, reached or not, except a reached vehicle limit asked again. It SHALL be accepted in every mode, during a pause, and with no vehicle connected. Setting or removing one SHALL end no user pause and no external stop.
+Nova SHALL accept a session limit as a charging time of 300 to 86400 s, an energy of 1000 to 200000 Wh, a state of charge of 1 to 100 %, or a range of 10 to 1000 km or mi, and SHALL refuse any other value with its bounds. Setting one SHALL replace the one in force, reached or not, except a reached vehicle limit asked again. It SHALL be accepted in every mode, during a pause, and with no vehicle connected. Setting or removing one SHALL end no user pause.
 
 #### Scenario: Energy replaces time
 - **WHEN** a limit of 7200 s is in force with 1800 s counted, and a limit of 10000 Wh is set
@@ -126,7 +126,7 @@ With the limit reached, a resume command, a short press that acts as a resume, a
 - **THEN** that limit remains with 3600 s counted
 
 ### Requirement: Removing or replacing a reached limit reopens its gate
-When a reached limit is removed or replaced, the gate SHALL open and the charge SHALL resume by the rules of a pause by Nova: after the resume dwell, with every gate open, and with no user pause or external stop. Setting a limit of the same kind and unit as a reached limit by state of charge or range, with a target at or below it, SHALL be accepted and SHALL change nothing: the limit stays reached and the gate closed.
+When a reached limit is removed or replaced, the gate SHALL open and the charge SHALL resume by the rules of a pause by Nova: after the resume dwell, with every gate open, and with no user pause. Setting a limit of the same kind and unit as a reached limit by state of charge or range, with a target at or below it, SHALL be accepted and SHALL change nothing: the limit stays reached and the gate closed.
 
 #### Scenario: Ten more kilowatt-hours
 - **WHEN** a limit of 10000 Wh is reached and the user sets a new limit of 10000 Wh

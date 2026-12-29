@@ -114,7 +114,7 @@ When no installer record is present, the installer maximum SHALL be 0 mA, user s
 - **THEN** after restart the unit is fresh, the gate is closed, and commissioning can be repeated
 
 ### Requirement: Unreadable or missing records fail safe
-With an installer record present, a missing or unreadable user record SHALL yield mode Off, 6000 mA and no temporary limit. An unreadable installer record SHALL yield an installer maximum of 0 mA. None SHALL cause a resume, a boot-lock release or a higher current. While the installer maximum is 0 mA, the clamped user limits SHALL NOT replace the stored ones.
+With an installer record present, a missing or unreadable user record SHALL yield mode Off, 6000 mA and no temporary limit. An unreadable installer record SHALL yield an installer maximum of 0 mA. None SHALL cause a resume, an `$SB` that ends a pause or a higher current. While the installer maximum is 0 mA, the clamped user limits SHALL NOT replace the stored ones.
 
 #### Scenario: Unreadable user record
 - **WHEN** the stored user record is unreadable and the installer maximum is 32000 mA

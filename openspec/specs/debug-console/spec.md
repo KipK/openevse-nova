@@ -325,7 +325,7 @@ For every accepted console set, the answer and the console SHALL state what Nova
 
 #### Scenario: Sleep on a wake target is kept
 - **WHEN** Nova runs the charge after a resume and an installer sends `$FS`
-- **THEN** the answer says Nova keeps it, Nova sends no `$FE`, and the status reads paused externally until a user resume
+- **THEN** the answer says Nova keeps it, Nova sends no `$FE`, and the status is a user pause until a resume
 
 #### Scenario: Disable is not undone
 - **WHEN** no vehicle is charging and an installer sends `$FD`
