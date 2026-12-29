@@ -1,0 +1,90 @@
+## MODIFIED Requirements
+
+### Requirement: A pause of Nova's own leaves a hand-over note
+While the charging core offers its pause for a hand-over (`charge-control`, "Only a confirmed gate pause may be handed over"), the firmware SHALL keep the hand-over note set in RTC slow memory, whatever restart may follow. It SHALL clear the note in the same step as the input that ends the offer, before it sends any frame or answers any command. The note SHALL cost no flash write.
+
+#### Scenario: Update with the controller held by the update only
+- **WHEN** a held Nova upload completes, the controller sleeps with a vehicle in state B only because of the update gate, and the unit restarts into the new image
+- **THEN** the new image reports "paused by Nova", sends no `$FE` within 30000 ms of its start nor before every gate has stayed open for the resume dwell, then sends one `$FE`, and the vehicle charges
+
+#### Scenario: Update with no vehicle
+- **WHEN** a held Nova upload completes with the controller asleep in state A
+- **THEN** the new image wakes the controller with one `$FE` after the minimum off time and the dwell, and the controller reports state 0x01
+
+#### Scenario: User paused during the upload
+- **WHEN** the user paused the charge during a held upload that then completes
+- **THEN** there is no note, and the new image reports the sleeping controller as "paused by Nova (user pause)" and sends no `$FE` until a resume
+
+#### Scenario: Link down at the restart
+- **WHEN** the link is down when the unit restarts after a switch
+- **THEN** there is no note, and the new image holds a sleeping controller as a user pause
+
+#### Scenario: Installer restart after the switch
+- **WHEN** an installer restart is requested after the switch of a held Nova upload and before the switch's own restart
+- **THEN** that restart waits as an unattended restart, and the note follows the same rule as for the switch's own restart
+
+#### Scenario: Crash during an upload
+- **WHEN** the firmware panics during a held upload while the controller sleeps only because of the update gate, confirmed by a reading, and `otadata` is not yet written
+- **THEN** the next boot finds a valid note, reports "paused by Nova", and sends one `$FE` after the minimum off time and the dwell
+
+#### Scenario: Button not owned at the restart
+- **WHEN** a held Nova upload completes while the controller sleeps for the update gate only, and the controller has a button that Nova does not own
+- **THEN** there is no note, and the new image reports the sleeping controller as "paused by Nova (user pause)"
+
+#### Scenario: Update on a controller without a button
+- **WHEN** a held Nova upload completes while the controller, whose button is absent, sleeps for the update gate only
+- **THEN** the new image reports "paused by Nova" and sends one `$FE` after the minimum off time and the dwell
+
+#### Scenario: Foreign-confirmed switch leaves no note
+- **WHEN** an upload with `confirm=foreign-image` switches and the unit restarts
+- **THEN** the note is cleared before `otadata` is written, and stays clear
+
+#### Scenario: Installer restart during a load shedding stop
+- **WHEN** an installer restarts the unit during a load shedding stop confirmed by the controller
+- **THEN** the next boot logs a valid note, and the charge resumes without a user once shedding allows it
+
+#### Scenario: Panic during a load shedding stop
+- **WHEN** the firmware panics on either core during a load shedding stop confirmed by the controller
+- **THEN** the next boot logs a valid note, and the charge resumes without a user once shedding allows it
+
+#### Scenario: Control loop hung during a load shedding stop
+- **WHEN** the control loop stops making progress during a load shedding stop and the watchdog resets the unit
+- **THEN** the next boot logs a valid note
+
+#### Scenario: User pause just before a crash
+- **WHEN** a pause command is answered 200 during a load shedding stop and the firmware panics right after
+- **THEN** the next boot finds no note and reports "paused by Nova (user pause)"
+
+### Requirement: Every boot reads and clears the hand-over note
+At every boot the firmware SHALL read the hand-over note and the reset cause and clear the note right after the chip's initialisation, before any other step. A note SHALL be valid only if the reset cause is 3 (software) or 7 (watchdog), its magic and its check word match, and it names the entry this boot came from. A valid note SHALL be passed to the charging core as its start hint, before the RAPI link can send a frame.
+
+#### Scenario: Power-on
+- **WHEN** the unit is powered on
+- **THEN** the note reads as zero and no hand-over applies
+
+#### Scenario: Note used by one boot only
+- **WHEN** a boot found a valid note and the unit resets again before a new one was set
+- **THEN** the next boot finds no valid note
+
+#### Scenario: Crash before the note is judged
+- **WHEN** a boot finds a correct note and crashes before it knows which `otadata` entry it came from
+- **THEN** the next boot finds no note, and a sleeping controller is "paused by Nova (user pause)"
+
+#### Scenario: Stale note after a downgrade
+- **WHEN** a held Nova upload installs an older Nova image that neither reads nor clears the note, the user later pauses the charge, and an update back to a Nova image with the hand-over switches with no power cycle in between
+- **THEN** the new image finds the note's sequence different from its own `otadata` entry, treats the sleeping controller as "paused by Nova (user pause)", and sends no `$FE` until a resume
+
+#### Scenario: Another reset cause
+- **WHEN** the reset cause is neither 3 nor 7, and the words still hold a correct note
+- **THEN** the note is not accepted, and a sleeping controller is "paused by Nova (user pause)"
+
+### Requirement: No hand-over note for an unknown entry
+There SHALL be no hand-over note when `otadata` cannot be read, when no entry of it selects the running slot, nor after a switch that took no hold. At every switch the note SHALL be cleared before `otadata` is written.
+
+#### Scenario: New image rolled back
+- **WHEN** a new image that booted from the sequence 7 crashes before its mark, and the bootloader boots the previous image from the sequence 6
+- **THEN** a note that names 7 is not accepted, and the sleeping controller is "paused by Nova (user pause)"
+
+#### Scenario: Crash while the switch writes otadata
+- **WHEN** the unit resets after a held update's switch began and before its `otadata` entry is complete, and the previous image boots from its own entry
+- **THEN** no note that names the new entry is accepted

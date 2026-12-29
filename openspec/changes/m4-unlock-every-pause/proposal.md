@@ -1,23 +1,28 @@
 ## Why
 
-After its own restart, the controller waits behind a boot lock until Nova releases it. Nova releases it during a pause only when that pause waits for a badge, the sun, the schedule or a reached limit. In Off, during a user pause, a load shedding stop or an external stop, the lock stays for as long as the pause lasts.
+Nova calls "paused externally" any sleep of the controller that it cannot explain. Today the front button is Nova's, and controller firmware 9.x has none: what remains is mostly Nova's own pause, forgotten at its restart. This unknown author costs a lot:
 
-On the test charger (2026-12-29) the owner restarted the controller, then Nova. Nova found the controller asleep, took it for an external stop and kept the lock. Since then the page Electrical installation answered "The charger is not ready. Try again in a moment", for hours, and a car plugged in was not seen. Only a power cut, a badge or a resume ended it.
+- On the test charger (2026-12-29) the controller, then Nova were restarted in Off. Nova saw an external stop and kept the controller's boot lock for hours: settings refused, a plugged car not seen.
+- Leaving Off has another effect when Nova restarted in between.
+- Several rules exist only to bring the external stop back.
 
-Owner's rule: Nova always releases the boot lock as soon as the controller is ready.
+Owner's rules (2026-12-29): Nova always has the control, the controller executes; and Nova always releases the boot lock as soon as the controller is ready.
 
 ## What Changes
 
-- Nova releases the boot lock during **every** pause that it controls, by the way it already uses for a wait: `$FS` first, the sleep read back, then `$SB`. The controller sleeps on, sees the vehicle, and accepts its settings.
-- The release ends nothing: an external stop, a user pause and Off stay as they are, and only a resume starts a charge.
-- It comes after the minimum off time, at most about 30 s after the start of Nova, as today for a wait.
-- The lock still stays when Nova cannot trust its own view: state reading stale or fault, heartbeat not available, unsupported controller, unreadable installer record, firmware update in progress, a front button that Nova does not control, or the controller's own delay timer on.
+- **BREAKING (API not published yet)**: the external stop goes away, in the state, the API (`paused_by: external`), the web page and the display.
+- A sleep that Nova cannot explain is Nova's own pause, held like a user pause: Resume, leaving Off, a badge, a Boost or choosing Solar or Scheduled ends it. Nothing starts by itself. In Off it is simply Off.
+- A resume is final: if a gate closes before the start, Nova's own pause goes on, and the charge starts once the gate is open.
+- Nova releases the boot lock during **every** pause, by the way it already uses for a wait: `$FS`, the sleep read back, then `$SB`, once the minimum off time has passed. No charge starts by it.
+- The lock stays only when Nova cannot trust its view: fault or stale state, heartbeat not available, unsupported controller, unreadable installer record, firmware update, a button that Nova does not control, or the controller's own delay timer on.
 
 ## Out of scope
 
-- The conditions of the link for a release (`rapi` crate): unchanged.
-- A controller found asleep at Nova's start stays "paused externally": a resume is still needed.
-- The texts of the web UI: "try again in a moment" becomes true.
+- The `rapi` crate: its conditions for a release are unchanged.
+- Older controllers that keep their button: a press still stops and starts the charge.
+- The controller's own delay timer as a way to charge: Nova pauses it again. Nova has its schedule.
+- Storing the user pause across a power cut: unchanged, it is lost.
+- The Lovelace card, in its own repository: its `external` text becomes unused.
 
 ## Capabilities
 
@@ -27,14 +32,12 @@ None.
 
 ### Modified Capabilities
 
-- `charge-control`: the boot lock does not outlast a pause; the stops forbid only an `$SB` that ends them.
-- `load-shedding`, `charge-schedule`, `config`, `rapi-link`: same precision.
-- `controller-settings`: settings can be written again after a controller restart in Off.
+`charge-control`, `charge-schedule`, `load-shedding`, `solar-divert`, `session-limits`, `boost`, `rfid-access`, `mqtt`, `firmware-update`, `debug-console`, `config`, `controller-settings`, `rapi-link`.
 
 ## Safety impact
 
-The boot lock keeps a rebooted controller from charging before Nova is ready. Nova now removes it in more pauses, never before the controller sleeps by Nova's own `$FS`, read back at most 1 s earlier. `$SB` wakes no sleeping controller. After it, the pause is like any pause without a reboot. One rare case, already accepted for the waits, now exists for every pause: a reset unseen in the last second can start a charge, and end an external stop (design, R1).
+Nova still never ends an unexplained sleep by itself. The hold is stronger than before: a controller that wakes from it on its own is paused again, where an external stop ended. `$SB` leaves only to a controller asleep by Nova's own `$FS`, read back at most 1 s earlier, and wakes nothing. One rare case, accepted for the waits, now exists for every pause (design, R1). Two rules get looser on purpose (design, R2).
 
 ## Impact
 
-`crates/evse-core` (two conditions), its tests, the tests of the emulated chain. No API, storage or UI change.
+`crates/evse-core` (`run_state.rs`, `mod.rs`, `screen.rs`), `crates/api`, the web UI and its texts, the tests, the guides if they name it. No storage change.
