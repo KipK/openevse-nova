@@ -16,12 +16,16 @@
 - **THEN** the response is 503 "storage_error" and the options before stay in force
 
 ### Requirement: The state carries the wake
-The state of the charger and its stream SHALL carry `vehicle_wake`: null, `waking` while a try runs, or `no_answer` after the last one failed.
+The state of the charger and its stream SHALL carry `vehicle_wake`: null, `waking` while a try runs, `no_answer` after the last one failed, or `short` during the short charge at plug-in and its delay before the start, while no pause, stop or gate holds it.
 
 #### Scenario: Try running
 - **WHEN** Nova has sent the `$FS` of a try
 - **THEN** `vehicle_wake` is "waking", also while `vehicle_connected` is null
 
+#### Scenario: Short charge
+- **WHEN** a short charge runs with a user limit of 10000 mA
+- **THEN** `vehicle_wake` is "short" and `limits.permitted_ma` is 8000
+
 #### Scenario: Options off
-- **WHEN** the wake option is off
+- **WHEN** both options are off
 - **THEN** `vehicle_wake` is null

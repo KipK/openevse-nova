@@ -937,6 +937,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         vehicle_wake: s.vehicle_wake.map(|wake| match wake {
             VehicleWake::Waking => "waking",
             VehicleWake::NoAnswer => "no_answer",
+            VehicleWake::Short => "short",
         }),
         resume_in_ms: s.resume_at_ms.map(|t| t.saturating_sub(now_ms)),
         button_owned: s.button_owned,

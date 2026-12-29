@@ -123,6 +123,8 @@ At a counted plug-in (F21), with the option on and the decision "wait", or "sun"
 - 180 s leave room for the dwell and a slow start. A vehicle that does not start in that time is left waiting: no try is made for a short charge.
 - About 20 Wh on one phase, 50 Wh on three. The random delay of a slot does not apply.
 - A badge that is required holds it like any other gate: a tap within the 180 s starts it, later the permission waits for the slot or the sun.
+- A pause or an external stop from before the plug-in puts it off, within the same 180 s (owner's test, 2026-12-29: paused, unplugged, plugged in again, badge 9 s later, no short charge). A pause given after the plug-in ends it.
+- Choosing mode Solar or Scheduled ends a user pause (owner, 2026-12-29): the sun or the schedule decides from there. Only a change of mode, since an automation may repeat it; an external stop stays. Mode Normal keeps the pause: it would start the charge at once.
 - It is once per plug-in. R8 says that a door undoes it: nothing tells Nova.
 
 Both options together are the sequence of R6.
@@ -131,6 +133,8 @@ Both options together are the sequence of R6.
 During a try the status is paused by Nova: minimum off time, then resuming. In 0xFF the presence is unknown, which the state already allows, and F18 keeps sessions and limits. The LEDs stay violet; the screen of the controller shows its own "disabled" for the 10 or 30 s.
 
 One field is added to the state of the charger, `vehicle_wake`: null, `waking` from the pause of a try to its start while nothing else holds the charge, `no_answer` once given up. The Charge screen turns it into a sentence. For `no_answer` it says that the vehicle asks for no current: it may be full, wait for its own timer, or sleep. It cannot know which.
+
+During the short charge the field is `short`, and `permitted_ma`, on MQTT too, is at most 8 A: the driver saw 10 A allowed while the car got 8 A. `binding` still names the lowest cap, so the Charge screen says "short charge" instead.
 
 No MQTT entity: nothing needs one yet.
 

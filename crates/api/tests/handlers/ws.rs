@@ -818,6 +818,7 @@ fn scenario_vehicle_wake_changes_reach_the_stream() {
         (None, "null"),
         (Some(VehicleWake::Waking), r#""waking""#),
         (Some(VehicleWake::NoAnswer), r#""no_answer""#),
+        (Some(VehicleWake::Short), r#""short""#),
     ]
     .into_iter()
     .enumerate()

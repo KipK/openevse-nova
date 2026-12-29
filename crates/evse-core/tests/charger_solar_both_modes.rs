@@ -377,7 +377,7 @@ fn scenario_flapping_gate() {
     });
 }
 
-// ---- Off then Normal is a resume ---------------------------------------------------------------
+// ---- Leaving mode Off is a resume ---------------------------------------------------------------
 
 #[test]
 fn scenario_after_off_an_external_stop_ends() {

@@ -18,6 +18,7 @@ const TRIES: [SwitchOff; 2] = [SwitchOff::TenSeconds, SwitchOff::ThirtySeconds];
 const SHORT_WINDOW_MS: u64 = 180_000;
 const SHORT_CHARGE_MS: u64 = 30_000;
 pub(super) const SHORT_CURRENT_A: u8 = 8;
+pub(super) const SHORT_CURRENT_MA: u32 = SHORT_CURRENT_A as u32 * 1000;
 
 /// The two options of the installer, both off by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub enum VehicleWake {
     Waking,
     /// The vehicle asked for nothing after the last try.
     NoAnswer,
+    /// The short charge at plug-in runs or is about to start.
+    Short,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -268,16 +271,22 @@ impl Wake {
 #[derive(Debug, Default)]
 pub(super) struct ShortCharge {
     pub enabled: bool,
-    /// A vehicle was plugged in since the last evaluation.
-    pub plugged: bool,
+    /// A plug-in that no evaluation has judged yet, or only during a pause from before it.
+    pub plugged_ms: Option<u64>,
     since_ms: Option<u64>,
     charging_since_ms: Option<u64>,
     charged_ms: u64,
 }
 
 impl ShortCharge {
-    pub fn begin(&mut self, now_ms: u64) {
-        self.since_ms = Some(now_ms);
+    /// The plug-in to judge now, unless its 180 s are over.
+    pub fn take_plug_in(&mut self, now_ms: u64) -> Option<u64> {
+        let recent = |plugged_ms: &u64| now_ms.saturating_sub(*plugged_ms) < SHORT_WINDOW_MS;
+        self.plugged_ms.take().filter(recent)
+    }
+
+    pub fn begin(&mut self, plugged_ms: u64) {
+        self.since_ms = Some(plugged_ms);
     }
 
     pub fn end(&mut self) {

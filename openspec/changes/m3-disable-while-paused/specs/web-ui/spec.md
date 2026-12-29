@@ -12,7 +12,7 @@ The Vehicle page SHALL offer both options, each as one switch with a short text:
 - **THEN** both switches can still be changed and saved
 
 ### Requirement: The Charge screen tells about the wake
-The Charge screen SHALL say that Nova is waking the vehicle while `vehicle_wake` is `waking`, and for `no_answer` that the vehicle asks for no current: it may be full, wait for its own timer, or be asleep.
+The Charge screen SHALL say that Nova is waking the vehicle while `vehicle_wake` is `waking`, and for `no_answer` that the vehicle asks for no current: it may be full, wait for its own timer, or be asleep. For `short` it SHALL say that a short charge at 8 A runs, in place of what limits the current, and show the permitted current as the allowed maximum.
 
 #### Scenario: During the switch-off
 - **WHEN** `vehicle_wake` is "waking" and `vehicle_connected` is null
@@ -21,3 +21,7 @@ The Charge screen SHALL say that Nova is waking the vehicle while `vehicle_wake`
 #### Scenario: Given up
 - **WHEN** `vehicle_wake` is "no_answer"
 - **THEN** the screen shows the sentence without calling it a fault
+
+#### Scenario: Short charge
+- **WHEN** `vehicle_wake` is "short", the permitted current 8 A and the limit chosen 10 A
+- **THEN** the allowed maximum is 8 A, and no banner names another limit

@@ -145,7 +145,7 @@
     : waitsForCar && !scheduled && snapshot?.limits.binding === 'user' && snapshot.status.kind !== 'fault' ? 'charge.limit.waiting_car'
     : counted?.reached === false && snapshot?.vehicle_connected === false ? 'charge.limit.unplugged' : null);
   const bindingKey = $derived(snapshot && health.layer === 'charger'
-    ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? (hot || access ? null : `charge.binding.${snapshot.limits.binding}`) : null);
+    ? limitKey ?? (scheduled?.key === 'schedule.banner.goal' && !goal ? 'schedule.banner.goal_any' : scheduled?.key) ?? shedding?.key ?? solar?.key ?? (hot || access || snapshot.vehicle_wake === 'short' ? null : `charge.binding.${snapshot.limits.binding}`) : null);
   const why = $derived.by(() => {
     const key = shedding?.why ?? solar?.why;
     return key ? t(key) : '';

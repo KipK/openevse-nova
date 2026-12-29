@@ -202,7 +202,7 @@ From its `$FD` to the next state other than 0xFF, Nova SHALL report the pause as
 - **THEN** the session closes after two readings without a vehicle that follow the wake
 
 ### Requirement: A vehicle that arrives during a wait charges for a short time
-With the short charge on, for 180 s from a plug-in Nova SHALL pass over a wait for the sun or the schedule, until state 0x03 has been read for 30 s. The current SHALL be the lower of 8000 mA and the permitted current. The start SHALL follow the rules of an automatic resume. Nova SHALL then wait again at once, or as in "A start in progress finishes first". A schedule turned off in mode Scheduled, or solar charging turned off in mode Solar, SHALL NOT be a wait.
+With the short charge on, for 180 s from a plug-in Nova SHALL pass over a wait for the sun or the schedule, until state 0x03 has been read for 30 s. The current SHALL be the lower of 8000 mA and the permitted current. The start SHALL follow the rules of an automatic resume. A user pause or an external stop from before the plug-in SHALL only put it off: what ends it within the 180 s, a badge for instance but not a change of mode, SHALL still give the short charge. During it the permitted current reported SHALL be at most 8000 mA. Nova SHALL then wait again at once, or as in "A start in progress finishes first". A schedule turned off in mode Scheduled, or solar charging turned off in mode Solar, SHALL NOT be a wait.
 
 #### Scenario: Plugged in before a slot
 - **WHEN** the mode is Scheduled at 19:00 with a slot at 22:00, the user limit is 16000 mA, and a vehicle is plugged in
@@ -232,6 +232,14 @@ With the short charge on, for 180 s from a plug-in Nova SHALL pass over a wait f
 - **WHEN** the slot starts 120 s after the plug-in, the vehicle is in state 0x02 and stays there
 - **THEN** the 60 s of the first try start with the slot
 
+#### Scenario: Pause from before the plug-in
+- **WHEN** a user pause is in force, a badge is required, a vehicle is plugged in before a slot or without sun, and a known badge is presented 9 s later
+- **THEN** no `$FE` is sent before the badge, and the short charge starts with it; presented after 180 s, the charge waits
+
+#### Scenario: Pause after the plug-in
+- **WHEN** the user pauses 10 s after the plug-in and resumes within the 180 s, before a slot
+- **THEN** no `$FE` is sent before the slot
+
 #### Scenario: Low limit
 - **WHEN** the user limit is 6000 mA and a vehicle is plugged in before a slot
 - **THEN** no `$SC` above 6 A is sent
@@ -241,7 +249,7 @@ With the short charge on, for 180 s from a plug-in Nova SHALL pass over a wait f
 - **THEN** no short charge starts
 
 ### Requirement: The short charge passes over nothing else
-The short charge SHALL NOT start or go on in mode Off, during a user pause or an external stop, or with any gate closed other than for the sun or the schedule. A Boost, a mode chosen by the user, a user pause, a stop by badge or an unplug SHALL end it. It SHALL happen once per plug-in. During it the sun does not decide, as during a Boost: the requirements on solar starts SHALL NOT apply.
+The short charge SHALL NOT start or go on in mode Off, during a user pause or an external stop, or with any gate closed other than for the sun or the schedule. A Boost, a change of mode, a user pause, a stop by badge or an unplug SHALL end it, also while an earlier pause puts it off; the same mode set again SHALL NOT. It SHALL happen once per plug-in. During it the sun does not decide, as during a Boost: the requirements on solar starts SHALL NOT apply.
 
 #### Scenario: Load shedding
 - **WHEN** the load shedding cap is 0 mA and a vehicle is plugged in before a slot
@@ -254,6 +262,10 @@ The short charge SHALL NOT start or go on in mode Off, during a user pause or an
 #### Scenario: User pause
 - **WHEN** a user pause is in force and a vehicle is plugged in
 - **THEN** no `$FE` is sent
+
+#### Scenario: Same mode set again
+- **WHEN** mode Scheduled is set again while a pause puts the short charge off, or while it runs
+- **THEN** the short charge still starts once the pause ends in time, or goes on
 
 #### Scenario: Badge needed
 - **WHEN** a badge is required, a vehicle is plugged in before a slot, and a known badge is presented 60 s later

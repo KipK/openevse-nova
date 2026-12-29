@@ -404,10 +404,10 @@ pub struct ChargerState {
     /// The user limit entering the resolver now: the temporary limit while it runs, the
     /// lower of both while a restored one waits for a plausible clock (design D7).
     pub user_limit_ma: u32,
+    /// The lowest of `caps`, and no more than 8 A during a short charge at plug-in.
     pub permitted_ma: u32,
     pub binding: CapSource,
-    /// Every cap of the resolution, in [`CapSource::ALL`] order (`m1-web-ui` A4): the minimum
-    /// of the values present is `permitted_ma`.
+    /// Every cap of the resolution, in [`CapSource::ALL`] order (`m1-web-ui` A4).
     pub caps: [CapStatus; CAP_COUNT],
     pub closed: Gates,
     pub requested: ControllerTarget,

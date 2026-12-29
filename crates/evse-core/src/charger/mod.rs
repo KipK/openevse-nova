@@ -711,7 +711,6 @@ impl Charger {
         // Validated above: the setters cannot refuse any more.
         let changed = match cmd {
             Command::SetMode(mode) => {
-                self.short.end();
                 let from_off = self.user.settings.mode == Mode::Off && mode.allows_charging();
                 if from_off {
                     self.button_resume_undo = None;
@@ -721,6 +720,7 @@ impl Charger {
                 if changed {
                     self.resume_waits = false;
                     self.boost = None;
+                    self.short.end();
                 }
                 match mode {
                     Mode::Off => self.run.cancel_resume(),
@@ -737,6 +737,11 @@ impl Charger {
                     }
                     Mode::Normal | Mode::Solar | Mode::Scheduled if from_off => {
                         self.run.leave_off()
+                    }
+                    // Nova decides from here on: a pause forgotten earlier must not hold it.
+                    Mode::Solar | Mode::Scheduled if changed && self.run.user_pause() => {
+                        self.wake.user_resume();
+                        self.run.end_user_pause();
                     }
                     Mode::Normal | Mode::Solar | Mode::Scheduled => {}
                 }
@@ -959,7 +964,7 @@ impl Charger {
         });
         let mut permitted_ma = self.resolution.permitted_ma;
         if self.decided.1 == Decision::Short {
-            permitted_ma = permitted_ma.min(u32::from(wake::SHORT_CURRENT_A) * 1000);
+            permitted_ma = permitted_ma.min(wake::SHORT_CURRENT_MA);
             ceiling_ma = ceiling_ma.min(permitted_ma);
         }
         ConsoleLimits {
@@ -971,6 +976,22 @@ impl Charger {
             update_hold: self.resolution.closed.contains(Gate::FirmwareUpdate),
             rfid_closed: self.resolution.closed.contains(Gate::Rfid),
             installer_max_ma: self.cfg.installer_max_ma,
+        }
+    }
+
+    /// A short charge runs or is about to start: no pause, stop or gate holds it.
+    fn short_charge(&self) -> bool {
+        self.decided.1 == Decision::Short && self.wake_allowed()
+    }
+
+    /// The permitted current to report, with the 8 A of a short charge, which are no cap of the
+    /// resolver.
+    fn permitted_ma(&self) -> u32 {
+        let permitted_ma = self.resolution.permitted_ma;
+        if self.short_charge() {
+            permitted_ma.min(wake::SHORT_CURRENT_MA)
+        } else {
+            permitted_ma
         }
     }
 
@@ -1112,19 +1133,23 @@ impl Charger {
         };
         let r = &self.resolution;
         let status = self.status(now_ms);
-        let wake_allowed = up && status != ChargeStatus::Disabled && self.wake_allowed();
+        let enabled = up && status != ChargeStatus::Disabled;
         let vehicle = self.vehicle_connected(now_ms);
         let voltage = self.effective_voltage();
         ChargerState {
             seq: self.events.seq(),
             link: self.link_status(),
             status,
-            vehicle_wake: self.wake.status(wake_allowed),
+            vehicle_wake: if enabled && self.short_charge() {
+                Some(VehicleWake::Short)
+            } else {
+                self.wake.status(enabled && self.wake_allowed())
+            },
             settings: self.user.settings,
             settings_rev: self.user.rev,
             shedding: self.shedder.status(),
             user_limit_ma: self.user.limit().effective_ma(now_ms),
-            permitted_ma: r.permitted_ma,
+            permitted_ma: self.permitted_ma(),
             binding: r.binding,
             caps: r.caps,
             closed: r.closed,
@@ -1388,7 +1413,7 @@ impl Charger {
         let counters = self.energy.counters();
         let present = counters.presence == Some(true);
         if self.short.enabled && counters.plug_ins != before.plug_ins {
-            self.short.plugged = true;
+            self.short.plugged_ms = Some(now);
         }
         let charging = self.status(now) == ChargeStatus::Charging;
         self.vehicle.follow(now, present, charging);
@@ -1481,8 +1506,16 @@ impl Charger {
         }
         let handed_over = self.who_decides();
         self.follow_sun(asked_ma, handed_over);
-        if core::mem::take(&mut self.short.plugged) && self.short_wait() {
-            self.short.begin(now);
+        // A pause from before the plug-in only puts the short charge off: a badge that ends it in time
+        // still gives it.
+        let paused = self.run.user_pause() || self.run.external_stop;
+        let plugged_ms = if paused {
+            None
+        } else {
+            self.short.take_plug_in(now)
+        };
+        if let Some(plugged_ms) = plugged_ms.filter(|_| self.short_wait()) {
+            self.short.begin(plugged_ms);
             self.decided.1 = Decision::Short;
             self.follow_sun(asked_ma, false);
         }
@@ -1529,9 +1562,6 @@ impl Charger {
     /// A vehicle that arrives now finds a wait for the sun or the schedule, which the short charge
     /// passes over (`m3-disable-while-paused` D7). Any other gate goes on holding it.
     fn short_wait(&self) -> bool {
-        if self.run.user_pause() || self.run.external_stop {
-            return false;
-        }
         match self.decided.1 {
             Decision::Wait => self.slotted.on(),
             Decision::Sun => self.solar.enabled() && self.solar.cap().value_ma() == Some(0),
@@ -2270,10 +2300,11 @@ impl Charger {
             self.emit(EventKind::Status(status));
         }
         let r = self.resolution;
-        if self.emitted.limit != Some((r.permitted_ma, r.binding)) {
-            self.emitted.limit = Some((r.permitted_ma, r.binding));
+        let permitted_ma = self.permitted_ma();
+        if self.emitted.limit != Some((permitted_ma, r.binding)) {
+            self.emitted.limit = Some((permitted_ma, r.binding));
             self.emit(EventKind::Limit {
-                permitted_ma: r.permitted_ma,
+                permitted_ma,
                 binding: r.binding,
             });
         }

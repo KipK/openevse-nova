@@ -791,6 +791,7 @@
   "vehicle.short_charge": "Short charge at plug-in",
   "vehicle.short_charge_hint": "30 s at up to 8 A, even without sun or outside the schedule. May use grid power.",
   "vehicle.waking": "Waking the car…",
+  "vehicle.short": "Short charge at plug-in, at up to 8 A.",
   "vehicle.no_answer": "The car asks for no current: it may be full, asleep or on its own timer.",
   "vehicle.intro": "Nova reads these values of the car over MQTT.",
   "vehicle.soc": "Battery level (%)",

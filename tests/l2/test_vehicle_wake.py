@@ -148,6 +148,7 @@ def test_scenario_short_charge_while_waiting_for_a_slot(unit):
     s = wait_kind(unit, "charging", 100)
     assert s["mode"] == "scheduled" and s["schedule"]["in_slot"] is not True, s
     assert s["requested"]["current_ma"] == 8_000, s
+    assert s["vehicle_wake"] == "short" and s["limits"]["permitted_ma"] == 8_000, s
     assert sim(unit, "/api/evse/status", "GET")["current_capacity"] == 8
     _waiting(unit, 75)
     assert _run_frames(unit, mark) == ["FE", "FS"]

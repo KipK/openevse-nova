@@ -36,7 +36,7 @@ export interface State extends HealthState {
   /** Nova's own meter (`energy.*`), never the controller's `$GU`. */
   energy: { session_wh: number; session_charge_time_s: number; session_open: boolean; total_wh: number };
   vehicle_connected: boolean | null;
-  vehicle_wake: 'waking' | 'no_answer' | null;
+  vehicle_wake: 'waking' | 'no_answer' | 'short' | null;
   resume_in_ms: number | null;
   session_limit: SessionLimit | null;
   /** Null without a vehicle topic. */

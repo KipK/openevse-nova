@@ -87,3 +87,69 @@ A wake SHALL be watched from an accepted or unanswered `$FE` or `$SB`, a fault r
 #### Scenario: Local wake during a switch-off
 - **WHEN** a button that the controller owns wakes it from the 0xFF of a try, the next reading is 0x00, the `$AT 03` is lost, and Nova sends `$FS` for a closed gate
 - **THEN** neither `$FE` nor `$SB` is sent within 30000 ms after that `$FS`
+
+## ADDED Requirements
+
+### Requirement: Leaving mode Off is a resume
+A mode change from Off to another mode accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop; with a gate closed other than for lack of sun or for the schedule it SHALL end only a user pause. No other mode change SHALL end a pause, except as "Choosing mode Solar or Scheduled ends a user pause" says. Nova SHALL NOT change the persisted mode itself. A resume decision cancelled before its `$FE` (not one that waits for the sun or the schedule) SHALL leave the external stop latched.
+
+#### Scenario: Normal after Off resumes an external stop
+- **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 30000 ms after the off time started, with every gate open
+- **THEN** exactly one `$FE` is sent and the status becomes "charging" once the controller reports state 0x03
+
+#### Scenario: Normal without Off keeps an external stop
+- **WHEN** the status is "paused externally" in mode Normal and the user sets mode Normal again
+- **THEN** no `$FE` and no `$SB` are sent and the status stays "paused externally"
+
+#### Scenario: Normal after Off with a closed gate keeps an external stop
+- **WHEN** the status is "paused externally", mode Off is set, and mode Normal is set while the state reading is stale
+- **THEN** no `$FE` is sent, and none and no `$SB` once the reading is fresh again, nor after a controller reboot into its boot lock
+
+#### Scenario: Normal after Off on a disabled controller resumes nothing
+- **WHEN** the status is "paused externally", mode Off is set, the controller reports state 0xFF, and mode Normal is set
+- **THEN** no `$FE` and no `$SB` are sent, and the stop still holds the boot lock after a controller reboot
+
+#### Scenario: Deferred resume cancelled by a gate keeps the external stop
+- **WHEN** the status is "paused externally", mode Off then mode Normal are set inside the minimum off time, and a gate closes before the deferred `$FE` is sent, then reopens
+- **THEN** the status stays "paused externally", no `$FE` and no `$SB` are sent, also after a controller reboot into its boot lock, and a later Off then Normal sends exactly one `$FE`
+
+#### Scenario: Solar after Off with enough sun
+- **WHEN** the status is "paused externally", mode Off is set, and mode Solar is set more than 30000 ms later while the surplus allows 8 A steadily
+- **THEN** exactly one `$FE` is sent once 60 s of surplus and the resume dwell have passed, after `$SC` was applied for the solar target
+
+#### Scenario: Solar after Off at night
+- **WHEN** the status is "paused externally", mode Off is set, and mode Solar is set at night
+- **THEN** no `$FE` is sent in the night, the status is a pause by Nova for lack of sun, and exactly one `$FE` is sent when the surplus is steady
+
+#### Scenario: Solar after Off with another gate closed
+- **WHEN** the status is "paused externally", mode Off is set, and mode Solar is set while the state reading is stale
+- **THEN** no `$FE` is sent, also when the reading is fresh and the sun comes back, and the status stays "paused externally" until a resume
+
+### Requirement: Choosing mode Solar or Scheduled ends a user pause
+A change to mode Solar or Scheduled from another mode SHALL end a user pause: the sun or the schedule decides from there, and Nova's own pause ends by its usual rules. It SHALL NOT end an external stop. Neither the same mode set again nor a change to mode Normal SHALL end a pause.
+
+#### Scenario: Normal to Solar keeps an external stop
+- **WHEN** an external stop is in force in mode Normal and the user sets mode Solar, then mode Normal
+- **THEN** the stop stays and no `$FE` is sent
+
+#### Scenario: Normal to Scheduled keeps an external stop
+- **WHEN** an external stop is in force in mode Normal and the user sets mode Scheduled during a slot
+- **THEN** the stop stays and no `$FE` is sent
+
+#### Scenario: Scheduled ends a user pause
+- **WHEN** a user pause is in force in mode Normal or Solar and the user sets mode Scheduled
+- **THEN** the charge starts during a slot once the minimum off time has passed; outside the slots the status is a pause by Nova and `$FE` is sent at the next slot
+
+#### Scenario: Solar ends a user pause
+- **WHEN** a user pause is in force in mode Normal and the user sets mode Solar
+- **THEN** exactly one `$FE` is sent once the surplus is steady; without sun the status is a pause by Nova until then
+
+#### Scenario: Same mode again, or Normal
+- **WHEN** a user pause is in force in mode Solar or Scheduled and the same mode is set again, or mode Normal
+- **THEN** the pause stays and no `$FE` is sent
+
+## REMOVED Requirements
+
+### Requirement: Off then Normal is a resume
+**Reason**: Choosing mode Solar or Scheduled now ends a user pause (owner, 2026-12-29).
+**Migration**: "Leaving mode Off is a resume" keeps its rules and scenarios; "Choosing mode Solar or Scheduled ends a user pause" is new.

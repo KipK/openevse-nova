@@ -600,6 +600,10 @@ impl ChargerHarness {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
                 Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => {
                     self.mode_off = false;
+                    let chosen = cmd != Command::SetMode(before.settings.mode);
+                    if chosen && cmd != Command::SetMode(Mode::Normal) {
+                        self.pauses.clear();
+                    }
                     if was_off {
                         self.limit.resumed();
                         self.resumes.push(self.now);

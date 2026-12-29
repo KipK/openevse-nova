@@ -29,7 +29,7 @@ Les modes **Solaire** et **Programmé** apparaissent après leur activation. Pou
 
 ## Pause et reprise
 
-Appuyez sur **Mettre en pause**, puis sur **Reprendre** quand vous êtes prêt. Un appui court sur le bouton de la borne fait de même, sauf en mode **Arrêt**.
+Appuyez sur **Mettre en pause**, puis sur **Reprendre** quand vous êtes prêt. Un appui court sur le bouton de la borne fait de même, sauf en mode **Arrêt**. Passer en mode **Solaire** ou **Programmé** lève aussi la pause.
 
 La borne attend au moins 30 secondes après une pause. Pendant le compte à rebours **Reprise dans**, vous pouvez choisir **Maintenir la pause**.
 

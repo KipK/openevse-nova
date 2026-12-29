@@ -634,6 +634,13 @@ impl RunLatches {
         debug_assert!(self.intent != UserIntent::Resume, "resume pending in Off");
         self.intent = UserIntent::None;
     }
+
+    /// Mode Solar or Scheduled chosen during a user pause: Nova's own pause goes on by its rules.
+    /// An external stop stays.
+    pub(crate) fn end_user_pause(&mut self) {
+        debug_assert!(self.user_pause());
+        self.intent = UserIntent::None;
+    }
 }
 
 #[cfg(test)]

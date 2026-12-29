@@ -6,8 +6,7 @@ mod link_support;
 use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::{by_nova, config, EXTERNAL};
 use evse_core::charger::{
-    ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, PausedBy, Rejected,
-    MIN_OFF_MS,
+    ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, Rejected, MIN_OFF_MS,
 };
 use evse_core::constraints::{Gate, Gates};
 use evse_core::shedding::Settings as Shedding;
@@ -421,24 +420,50 @@ fn scenario_solar_after_off_with_another_gate_closed() {
 }
 
 #[test]
-fn scenario_normal_to_solar_keeps_every_pause() {
-    for (user, sun) in [(true, NIGHT), (true, DAY), (false, NIGHT), (false, DAY)] {
+fn scenario_normal_to_solar_keeps_an_external_stop() {
+    for sun in [NIGHT, DAY] {
         let mut house = House::new(option_on(), Mode::Normal, sun);
         house.start();
         house.run(60_000);
-        if user {
-            house.command(Command::Pause);
-        } else {
-            house.stop_by_itself();
-        }
-        let held = house.h.status();
-        house.stays_asleep(60_000);
+        house.stop_by_itself();
         for mode in [Mode::Solar, Mode::Normal] {
             house.command(Command::SetMode(mode));
             house.stays_asleep(300_000);
-            assert_eq!(house.h.status(), held, "{mode:?}");
+            assert_eq!(house.h.status(), EXTERNAL, "{mode:?}");
         }
-        assert!(matches!(held, ChargeStatus::Paused { by } if user || by == PausedBy::External));
+    }
+}
+
+#[test]
+fn scenario_solar_ends_a_user_pause() {
+    for sun in [NIGHT, DAY] {
+        let mut house = House::new(option_on(), Mode::Normal, sun);
+        house.start();
+        house.run(60_000);
+        house.command(Command::Pause);
+        house.stays_asleep(60_000);
+        assert_eq!(house.h.status(), BY_USER);
+        let from = house.h.sent.len();
+        house.command(Command::SetMode(Mode::Solar));
+        if sun == DAY {
+            house.starts_once(from, MORNING_MS);
+        } else {
+            house.stays_asleep(300_000);
+            assert_eq!(house.h.status(), BY_SUN);
+            morning_starts(&mut house);
+        }
+    }
+}
+
+/// Neither mode Solar again nor mode Normal ends a pause.
+#[test]
+fn scenario_solar_again_or_normal_keeps_a_user_pause() {
+    let mut house = House::charging(option_on());
+    house.command(Command::Pause);
+    for mode in [Mode::Solar, Mode::Normal] {
+        house.command(Command::SetMode(mode));
+        house.stays_asleep(300_000);
+        assert_eq!(house.h.status(), BY_USER, "{mode:?}");
     }
 }
 

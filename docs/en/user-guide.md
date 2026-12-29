@@ -29,7 +29,7 @@ Look for **Charging now**. If the screen asks for a badge, see [Charge with a ba
 
 ## Pause and resume
 
-Tap **Pause**, then **Resume** when you’re ready. A short press on the charger’s button does the same unless the mode is **Off**.
+Tap **Pause**, then **Resume** when you’re ready. A short press on the charger’s button does the same unless the mode is **Off**. Switching to **Solar** or **Scheduled** also ends the pause.
 
 The charger waits at least 30 seconds after a pause. Tap **Stay paused** during the **Resumes in** countdown to cancel the restart.
 

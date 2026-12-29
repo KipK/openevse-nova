@@ -1103,23 +1103,51 @@ fn scenario_nova_restarts_while_waiting() {
 // ---- charge-control ------------------------------------------------------------------------------
 
 #[test]
-fn scenario_normal_to_scheduled_keeps_every_pause() {
-    for by_user in [true, false] {
-        let mut house =
-            House::with_schedule(car(), Mode::Normal, night(), NIGHT, Some(at(0, 23, 0)));
-        house.run(60_000);
-        if by_user {
+fn scenario_normal_to_scheduled_keeps_an_external_stop() {
+    let mut house = House::with_schedule(car(), Mode::Normal, night(), NIGHT, Some(at(0, 23, 0)));
+    house.run(60_000);
+    house.stop_by_itself();
+    for mode in [Mode::Scheduled, Mode::Normal, Mode::Scheduled] {
+        house.command(Command::SetMode(mode));
+        house.stays_asleep(300_000);
+        assert_eq!(house.h.status(), EXTERNAL, "{mode:?}");
+    }
+}
+
+#[test]
+fn scenario_scheduled_ends_a_user_pause() {
+    for before in [Mode::Normal, Mode::Solar] {
+        for in_slot in [true, false] {
+            let hour = if in_slot { 23 } else { 19 };
+            let mut house =
+                House::with_schedule(car(), before, night(), NIGHT, Some(at(0, hour, 0)));
+            house.run(60_000);
             house.command(Command::Pause);
-        } else {
-            house.stop_by_itself();
-        }
-        let held = house.h.status();
-        for mode in [Mode::Scheduled, Mode::Normal, Mode::Scheduled] {
-            house.command(Command::SetMode(mode));
-            house.stays_asleep(300_000);
-            assert_eq!(house.h.status(), held, "{mode:?}");
+            house.run(60_000);
+            assert_eq!(house.h.status(), BY_USER);
+            let from = house.h.sent.len();
+            house.command(Command::SetMode(Mode::Scheduled));
+            house.run(40_000);
+            assert_eq!(house.h.count(from, "FE"), usize::from(in_slot));
+            if !in_slot {
+                assert_eq!(house.h.status(), WAITS);
+                next_slot_starts(&mut house);
+            }
         }
     }
+}
+
+/// An automation may send the mode again and again: only a change ends the pause.
+#[test]
+fn scenario_scheduled_again_keeps_a_user_pause() {
+    let mut house =
+        House::with_schedule(car(), Mode::Scheduled, night(), NIGHT, Some(at(0, 23, 0)));
+    house.run(60_000);
+    house.command(Command::Pause);
+    house.run(60_000);
+    house.command(Command::SetMode(Mode::Scheduled));
+    house.stays_asleep(300_000);
+    assert_eq!(house.h.status(), BY_USER);
 }
 
 /// Before the slot, the lock is released: an unplug in the afternoon is seen.

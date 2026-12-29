@@ -791,6 +791,7 @@
   "vehicle.short_charge": "Charge courte au branchement",
   "vehicle.short_charge_hint": "30 s à 8 A maximum, même sans soleil ou hors créneau. Peut utiliser le réseau.",
   "vehicle.waking": "Réveil de la voiture…",
+  "vehicle.short": "Charge courte au branchement, à 8 A maximum.",
   "vehicle.no_answer": "Aucun courant demandé : voiture chargée, en veille ou programmée ?",
   "vehicle.intro": "Nova lit ces valeurs de la voiture sur MQTT.",
   "vehicle.soc": "Niveau de batterie (%)",

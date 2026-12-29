@@ -140,6 +140,14 @@ describe('6.2 D5 main action rows', () => {
     expect(screen.queryByText(/asks for no current/)).toBeNull();
   });
 
+  it('scenario_short_charge', async () => {
+    await start('vehicle_short');
+    expect(allowed().textContent).toContain('8 A');
+    expect(screen.getByText('Short charge at plug-in, at up to 8 A.')).toBeTruthy();
+    expect(document.querySelector('.banner strong')).toBeNull();
+    expect(main()?.textContent).toContain('Pause');
+  });
+
   it('mode Off while charging shows noninteractive Stopping…', async () => {
     await start('charging');
     await send('charging', snapshot => { snapshot.mode = 'off'; });

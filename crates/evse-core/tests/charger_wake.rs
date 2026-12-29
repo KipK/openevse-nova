@@ -924,6 +924,103 @@ fn scenario_load_shedding_before_or_during_the_short_charge() {
     assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 2));
 }
 
+/// The pause was there before the vehicle, which comes to a wait for the schedule or the sun. What
+/// ends the pause within the 180 s still gives the short charge.
+#[test]
+fn scenario_pause_from_before_the_plug_in() {
+    for sun_outside in [false, true] {
+        for (resume_after_ms, starts) in [(9_000, 1), (185_000, 0)] {
+            let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+            r.house(LIGHT_W);
+            r.ch.set_schedule(Schedule {
+                sun_outside,
+                ..night()
+            });
+            r.command(Command::Pause);
+            r.access(false);
+            r.run(35_000);
+            r.pilot(3);
+            r.run(resume_after_ms);
+            assert!(r.times("FE").is_empty());
+            assert_eq!(r.access(true), Some(TapEffect::Started));
+            r.run(10_000);
+            let state = r.ch.state(r.now);
+            if starts == 1 {
+                assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
+                assert_eq!(state.permitted_ma, 8_000);
+                assert_eq!(state.vehicle_wake, Some(VehicleWake::Short));
+            }
+            r.run(200_000);
+            assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, starts));
+            assert_ne!(r.ch.state(r.now).permitted_ma, 8_000);
+            assert_eq!(r.wake(), None);
+        }
+    }
+}
+
+/// A pause given after the plug-in ends the short charge for good.
+#[test]
+fn scenario_pause_after_the_plug_in() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.pilot(3);
+    r.run(10_000);
+    r.command(Command::Pause);
+    r.run(35_000);
+    r.command(Command::Resume);
+    r.run(120_000);
+    assert!(r.times("FE").is_empty());
+}
+
+/// An automation may repeat the mode: neither a short charge put off nor one that runs ends.
+#[test]
+fn scenario_same_mode_set_again() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.ch.set_solar(charger_support::house::option_on());
+    r.command(Command::Pause);
+    r.run(35_000);
+    r.pilot(3);
+    r.run(5_000);
+    r.command(Command::SetMode(Mode::Scheduled));
+    assert!(r.times("FE").is_empty());
+    r.command(Command::Resume);
+    r.run(10_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
+    r.command(Command::SetMode(Mode::Scheduled));
+    r.run(10_000);
+    assert_eq!((r.ctl.state, r.wake()), (3, Some(VehicleWake::Short)));
+    // The sun decides from here, and holds a running charge for some minutes.
+    r.command(Command::SetMode(Mode::Solar));
+    r.run(5_000);
+    assert_eq!(r.wake(), None);
+}
+
+/// A stop from before the plug-in puts the short charge off; one during it is not shown as 8 A.
+#[test]
+fn scenario_external_stop_before_or_during_the_short_charge() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.ch.set_wall_clock(r.now, at(0, 22, 0));
+    r.run(35_000);
+    let stop = r.ctl.sleep_by_itself(r.now, Cause::Own);
+    r.ch.handle_bytes(r.now, &stop);
+    r.run(2_000);
+    r.ch.set_wall_clock(r.now, at(1, 6, 0));
+    r.run(35_000);
+    let starts = r.times("FE").len();
+    r.pilot(3);
+    r.run(9_000);
+    assert_eq!(r.times("FE").len(), starts);
+    r.command(Command::Resume);
+    r.run(10_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
+    assert_eq!(r.ch.state(r.now).permitted_ma, 8_000);
+    let stop = r.ctl.sleep_by_itself(r.now, Cause::Own);
+    r.ch.handle_bytes(r.now, &stop);
+    r.run(2_000);
+    let state = r.ch.state(r.now);
+    assert_eq!((state.status, state.vehicle_wake), (EXTERNAL, None));
+    assert_ne!(state.permitted_ma, 8_000);
+}
+
 /// `m4-rfid`: without a permission the plug-in starts nothing, and a tap gives the short charge.
 #[test]
 fn scenario_badge_needed_for_the_short_charge() {

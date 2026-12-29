@@ -8447,11 +8447,13 @@ components:
             a switch-off, when the controller no longer reads the pilot.
         vehicle_wake:
           type: [string, "null"]
-          enum: [waking, no_answer, null]
+          enum: [waking, no_answer, short, null]
           description: |
             `waking` while Nova retries a start, including the pause and the switch-off.
             `no_answer` after the last try when the vehicle still asks for no current. It may
-            be full, waiting for its own timer or asleep. Otherwise null.
+            be full, waiting for its own timer or asleep. `short` during the short charge at
+            plug-in, its delay before the start included: `permitted_ma` is then at most 8000,
+            whatever `binding` says. Otherwise null.
         resume_in_ms:
           type: [integer, "null"]
           minimum: 0

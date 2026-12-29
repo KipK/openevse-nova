@@ -72,6 +72,10 @@ fn frames() {
                 }
                 _ => Command::SetPermanentLimit { limit_ma: amps * 1000 },
             };
+            // Choosing Scheduled ends a user pause since this change, by decision: end it in both builds.
+            if cmd == Command::SetMode(Mode::Scheduled) && h.ch.settings().mode != Mode::Scheduled {
+                let _ = h.command(Command::Resume);
+            }
             let _ = h.command(cmd);
             h.advance(ms);
         }

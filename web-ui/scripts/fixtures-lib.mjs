@@ -192,6 +192,11 @@ function stateVariants(schemas, base) {
     Object.assign(s, clone(out.status_connected));
     s.vehicle_wake = 'no_answer';
   });
+  add('vehicle_short', (s) => {
+    s.vehicle_wake = 'short';
+    s.requested = { kind: 'run', current_ma: 8000 };
+    s.limits.permitted_ma = 8000;
+  });
   add('paused_gate_dwell', (s) => {
     PAUSED_BY.min_off_time(s);
     s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
