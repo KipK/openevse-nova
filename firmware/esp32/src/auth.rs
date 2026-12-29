@@ -53,6 +53,7 @@ use log::info;
 
 use crate::config_task::{CONFIG_WAKE, INSTALLER_AUTH, with_config};
 use crate::raw_lock::CriticalSectionRawMutex as CS;
+use crate::reader_bus;
 use crate::rng::{self, Purpose};
 
 /// Raised by the `config` task after it delivered a completion: the PIN write waiting for its
@@ -142,6 +143,7 @@ pub async fn login(
         // first, then hashes: an attempt taken over during the yield (its lease ended) gets its
         // 401 before any further step, so it stops hashing at its next step (m1-api-v1 D11). The
         // settle and the step run with no `.await` between, so no takeover can come in between.
+        let quiet = reader_bus::quiet().await;
         let answer = {
             let Some(login) = cell.take() else {
                 return Err(ApiError::Busy); // not reachable: the cell holds it between steps
@@ -171,6 +173,7 @@ pub async fn login(
         if let Some(answer) = answer {
             return answer;
         }
+        drop(quiet);
         yield_now().await;
     }
 }
@@ -240,6 +243,7 @@ enum Next {
 /// Drives the accepted write `ticket` to its `Done` (module doc). Returns only then.
 async fn drive_pin_write(ticket: PinTicket) -> Result<(), ApiError> {
     loop {
+        let quiet = reader_bus::quiet().await;
         // No `.await` in this block: the work moved out of the lock never crosses one.
         let next = match with_auth(|a| a.take_pin_work(now_ms())) {
             Ok(Ok(mut work)) => {
@@ -267,6 +271,8 @@ async fn drive_pin_write(ticket: PinTicket) -> Result<(), ApiError> {
             // Not reachable: the auth state is installed before any request is served.
             Err(e) => Next::Done(Err(e)),
         };
+        // Before the wait: the store it waits for needs the bus too.
+        drop(quiet);
         match next {
             Next::Yield => yield_now().await,
             Next::Wait => PIN_WAKE.wait().await,

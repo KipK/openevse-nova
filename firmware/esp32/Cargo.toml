@@ -117,6 +117,9 @@ config = { path = "../../crates/config" }
 # The badge reader's interface, PN532 driver and presentation filter (`m4-rfid` D7): part of this
 # repository, no_std, no alloc, no dependency the image did not have.
 badge-reader = { path = "../../crates/badge-reader" }
+# The I2C trait, to wrap the bus of the badge reader (`rfid::pn532`). Already in the tree through
+# badge-reader and esp-hal, MIT OR Apache-2.0, no_std, no code added.
+embedded-hal-async = "=1.0.0"
 # The one flash owner (design D7). Already in the tree through esp-bootloader-esp-idf (same
 # version); named here for `FlashStorage`. Its default `critical-section` feature runs every ROM
 # flash call with interrupts off.

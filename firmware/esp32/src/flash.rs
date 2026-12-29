@@ -7,7 +7,8 @@
 //!    (one completed control turn); after that it goes on, a hung core 1 is the watchdog's job;
 //! 3. the data is copied into a static word-aligned [`CHUNK`]-byte buffer, so esp-storage never
 //!    uses its 4 KiB stack copy; a larger write is split into chunks, each with its own turn
-//!    wait and hold (the spacing is per call); an erase is split per sector the same way;
+//!    wait and hold (the spacing is per call); an erase is split per sector the same way. No
+//!    transfer with the badge reader runs meanwhile (`reader_bus`, a bounded wait);
 //! 4. the esp-storage call runs on core 0 inside `critical_section::with`, with core 1 held in
 //!    its IRAM spin ([`crate::hold`]) when it runs, and **nothing else in that closure**: no log,
 //!    allocation, channel or `Signal`.
@@ -351,6 +352,7 @@ impl NorFlash for ParkedFlash {
             let buf = &mut self.buf.0[..piece.len()];
             buf.copy_from_slice(piece);
             let (flash, data) = (&mut self.flash, &*buf);
+            let _quiet = crate::reader_bus::quiet().await;
             res =
                 exclusive(false, || flash.write_nor(at, data)).and_then(|r| r.map_err(FlashError));
             if res.is_err() {
@@ -371,6 +373,7 @@ impl NorFlash for ParkedFlash {
         while at < to && res.is_ok() {
             let end = at.saturating_add(SECTOR).min(to);
             core1_turn().await;
+            let _quiet = crate::reader_bus::quiet().await;
             let flash = &mut self.flash;
             res = match exclusive(false, || flash.erase(at, end)) {
                 Ok(r) => {

@@ -11,7 +11,8 @@
 //! A poll is never dropped and a transfer never wrapped in a timeout (`with_timeout`, `select`): a
 //! dropped transfer clears the bus while blocking its caller up to 50 ms. The bus bounds each
 //! transaction itself, and after a bus error the next try is [`RETRY_MS`] later, so that a stuck
-//! line blocks core 0 once each time.
+//! line blocks core 0 once each time. Each transfer holds `reader_bus`, so no reset nor flash
+//! operation cuts it.
 //!
 //! Badge numbers are private: none reaches a log.
 
@@ -77,6 +78,8 @@ async fn run<R: BadgeReader>(mut reader: R) -> ! {
                 if !failed && now_ms.saturating_sub(answered_ms) > FAILED_AFTER_MS {
                     failed = true;
                     warn!("rfid: the reader failed: {:?}", error);
+                    #[cfg(rfid_driver)]
+                    pn532::log_lines();
                 }
                 if R::is_bus_error(error) {
                     next = Instant::now() + Duration::from_millis(RETRY_MS);
@@ -106,11 +109,14 @@ fn presented(number: &BadgeNumber) {
 mod pn532 {
     use badge_reader::Pn532;
     use embassy_time::Delay;
+    use embedded_hal_async::i2c::{ErrorType, I2c as AsyncI2c, Operation};
     use esp_hal::Async;
-    use esp_hal::i2c::master::{Config, I2c, SoftwareTimeout};
-    use esp_hal::peripherals::{GPIO21, GPIO22, I2C0};
+    use esp_hal::i2c::master::{Config, Error, I2c, SoftwareTimeout};
+    use esp_hal::peripherals::{GPIO, GPIO21, GPIO22, I2C0};
     use esp_hal::time::{Duration, Rate};
     use log::warn;
+
+    use crate::reader_bus;
 
     pub struct Hardware {
         pub i2c: I2C0<'static>,
@@ -118,8 +124,39 @@ mod pn532 {
         pub scl: GPIO22<'static>,
     }
 
+    /// The bus, held for the whole of each transfer (`reader_bus`).
+    pub struct WholeTransfers(I2c<'static, Async>);
+
+    impl ErrorType for WholeTransfers {
+        type Error = Error;
+    }
+
+    impl AsyncI2c for WholeTransfers {
+        async fn transaction(
+            &mut self,
+            address: u8,
+            operations: &mut [Operation<'_>],
+        ) -> Result<(), Error> {
+            let _bus = reader_bus::transfer().await;
+            AsyncI2c::transaction(&mut self.0, address, operations).await
+        }
+    }
+
+    /// The levels of both lines, between two transfers: one that is low is held by the reader.
+    pub fn log_lines() {
+        let levels = GPIO::regs().in_().read().bits();
+        let level = |pin: u32| {
+            if levels >> pin & 1 == 1 {
+                "high"
+            } else {
+                "low"
+            }
+        };
+        warn!("rfid: bus lines: SDA {}, SCL {}", level(21), level(22));
+    }
+
     /// Called from the task: `into_async` binds the bus interrupt to the core that runs it.
-    pub fn open(hardware: Hardware) -> Option<Pn532<I2c<'static, Async>, Delay>> {
+    pub fn open(hardware: Hardware) -> Option<Pn532<WholeTransfers, Delay>> {
         // Without a software timeout a transfer of esp-hal has none.
         let config = Config::default()
             .with_frequency(Rate::from_khz(100))
@@ -127,7 +164,7 @@ mod pn532 {
         match I2c::new(hardware.i2c, config) {
             Ok(i2c) => {
                 let i2c = i2c.with_sda(hardware.sda).with_scl(hardware.scl);
-                Some(Pn532::new(i2c.into_async(), Delay))
+                Some(Pn532::new(WholeTransfers(i2c.into_async()), Delay))
             }
             Err(error) => {
                 warn!("rfid: the bus did not start: {:?}", error);
@@ -148,6 +185,7 @@ pub mod sim {
     use embassy_time::Timer;
 
     use crate::raw_lock::CriticalSectionRawMutex as CS;
+    use crate::reader_bus;
 
     /// How long a transfer on a stuck line lasts before its timeout, and how long the clearing of
     /// the bus then blocks (the real driver's two bounds).
@@ -159,7 +197,7 @@ pub mod sim {
         Ok,
         /// A stuck line: every poll fails, after blocking its caller as the clearing of the bus does.
         Failed,
-        /// The poll under way does not end.
+        /// The poll under way does not end, nor its transfer.
         Stalled,
     }
 
@@ -189,6 +227,7 @@ pub mod sim {
         }
 
         async fn poll(&mut self) -> Result<Option<BadgeNumber>, StuckLine> {
+            let _bus = reader_bus::transfer().await;
             loop {
                 match SIM.lock(Cell::get) {
                     (State::Ok, badge) => return Ok(badge),

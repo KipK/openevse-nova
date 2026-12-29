@@ -48,6 +48,7 @@ mod net;
 mod ota;
 mod rapi_link;
 mod raw_lock;
+mod reader_bus;
 mod reset_path;
 mod restart;
 mod revision;

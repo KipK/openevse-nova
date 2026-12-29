@@ -1707,6 +1707,7 @@ dependencies = [
  "embassy-net-driver",
  "embassy-sync 0.8.0",
  "embassy-time",
+ "embedded-hal-async",
  "embedded-storage-async",
  "esp-alloc",
  "esp-backtrace",

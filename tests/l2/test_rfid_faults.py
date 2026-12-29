@@ -1,6 +1,7 @@
 """L2: the permission through faults and restarts (change `m4-rfid`, tasks 2.6 and 4.1; spec `rfid-access`): unplug,
 a reader lost before and during a charge, a restart of the controller and of Nova, a stop tap while the RAPI link is
-cut, and an edit of the list racing a tap. A unit of its own per test.
+cut, and an edit of the list racing a tap. Also an Off and a restart with a reader stuck in a transfer (change
+`m4-reader-bus-guard`, task 2.1). A unit of its own per test.
 
 L2 evidence only: the relay's model of the controller's restart and of the cut.
 Needs NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1 and NOVA_L2_AUGMENT=1, esp32s3 only.
@@ -15,6 +16,7 @@ from rfid_support import (BADGE_A, BADGE_B, KNOWN_LINE, MIN_OFF_MS, NAMES, REMOV
                           assert_nothing_starts, charge, cmds, document, guest_sleep, installer, kind, present, reader,
                           ready_again, rfid_unit, wait_access, wait_banner, wait_stopped)
 from test_http import wait_until
+from test_reset import _login, _off, _restart_and_wait, _settled
 from test_smoke_chain import _control
 
 pytestmark = [
@@ -88,6 +90,22 @@ def test_scenario_a_nova_restart_ends_the_permission(request):
         wait_stopped(unit, start)
         assert_nothing_starts(unit, start, MIN_OFF_MS)
         charge(unit)
+
+
+def test_scenario_a_restart_with_a_reader_stuck_in_a_transfer(request):
+    """The transfer never ends: a login passes, the Off is stored and Nova restarts all the same, still in mode Off, and
+    the reader of the new boot answers."""
+    with rfid_unit(request.node.name) as unit:
+        reader(unit, mode="stalled")
+        guest_sleep(unit, 1000)
+        unit["auth"] = _login(unit["port"])
+        _off(unit)
+        console = _restart_and_wait(unit)
+        assert "restart: the badge reader did not end its transfer, restarting anyway" in console, \
+            "the restart did not wait for the reader: nothing tested"
+        _settled(console)
+        wait_until(lambda: state(unit)["mode"] == "off", timeout_s=60, what="mode Off after the restart", step_s=0.5)
+        wait_until(lambda: document(unit)["reader_ok"], timeout_s=60, what="the reader answering", step_s=0.5)
 
 
 def test_scenario_a_stop_tap_during_a_link_cut(request):

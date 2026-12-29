@@ -142,6 +142,7 @@ pub async fn factory_reset(
     })??);
     info!("reset: PIN check started");
     loop {
+        let quiet = crate::reader_bus::quiet().await;
         // Everything that touches the flow on the stack is in this block, which ends before the
         // `.await`: the flow is never part of the connection future.
         let next = {
@@ -181,6 +182,7 @@ pub async fn factory_reset(
                 }
             }
         };
+        drop(quiet);
         match next {
             Next::Yield => yield_now().await,
             Next::Wait => Timer::after(WAIT).await,

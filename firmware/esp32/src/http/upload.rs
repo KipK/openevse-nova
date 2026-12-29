@@ -257,6 +257,7 @@ async fn receive<R: Read>(
         // The step-up PIN (design D2): settle, then one step of hashing with no lock held, then
         // yield.
         UploadCheck::Pin(mut check) => loop {
+            let quiet = crate::reader_bus::quiet().await;
             match with_auth(|a| a.settle_pin_check(check, now_ms()))?? {
                 PinCheckStep::Pending(mut pending) => {
                     pending.hash(STEP_ITERATIONS);
@@ -264,6 +265,7 @@ async fn receive<R: Read>(
                 }
                 PinCheckStep::Matched(matched) => break matched.into(),
             }
+            drop(quiet);
             yield_now().await;
         },
     };

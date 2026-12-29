@@ -93,6 +93,9 @@
 //! command slot that Nova restarts, so no installer command starts after it, and the hold ends
 //! with the command that was in the link, 23 s after its request at most.
 //!
+//! The badge reader (change `m4-reader-bus-guard`): its bus is kept quiet from the end of the log
+//! flush to the reset, so the reset cuts no transfer. That wait is bounded (`reader_bus::quiet`).
+//!
 //! No part in the hand-over note: the control loop keeps it up to date, whatever ends this run
 //! (`handover_note`, change `m2-pause-across-restart` D3).
 //!
@@ -382,6 +385,13 @@ pub async fn restart_task() -> ! {
     loop {
         let settled = wait_for_settings(&mut wait, t_req, &mut hold, &mut waited).await;
         Timer::after(LOG_FLUSH).await;
+        // Held until the reset, or until the next turn of this loop. Not across the flush: a store
+        // under way still needs the bus quiet for its own writes.
+        let quiet = crate::reader_bus::quiet().await;
+        if quiet.is_none() {
+            warn!("restart: the badge reader did not end its transfer, restarting anyway");
+            Timer::after(LOG_FLUSH).await;
+        }
         // A reset may have taken its latch or moved on to its erase, or the mark begun its erase,
         // during the flush; or a command was answered (module doc). Nothing awaits between this
         // check and the reset, and every latch move, the mark and every answer happen on this
@@ -394,12 +404,11 @@ pub async fn restart_task() -> ! {
         // during the flush made the wait patient (I12), which a reset without a check would ignore.
         let gave_up = !settled && remaining == 0;
         match after_log_flush(held, gave_up, || waited.settled(t_req, now, remaining)) {
-            AfterFlush::Reset => break,
+            AfterFlush::Reset => esp_hal::system::software_reset(),
             AfterFlush::Held => info!("restart: held again after the log flush, waiting"),
             AfterFlush::Unsettled => {
                 info!("restart: the configuration changed during the log flush, waiting again")
             }
         }
     }
-    esp_hal::system::software_reset()
 }
