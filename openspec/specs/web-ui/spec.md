@@ -2342,7 +2342,7 @@ The page Light and screen SHALL offer who writes on the charger's two-line scree
 - **THEN** the document sent has `off_at_rest` false; with the charger's own text this choice is not offered
 
 ### Requirement: The maximum currents are set with a slider
-The maximum current of the circuit, the controller maximum and the hardware maximum SHALL be set with the control of the other currents, with one position per ampere: the circuit from 6 A to the hardware maximum, the controller from 6 A to the lower of the installer maximum and the hardware maximum, the hardware from the installer maximum to 79 A. A stored value outside these bounds or between two amperes SHALL be shown as it is. Moving a slider SHALL send nothing before Save.
+The maximum current of the circuit, the controller maximum and the hardware maximum SHALL be set with the usual slider, one position per ampere: the circuit from 6 A to the hardware maximum, the controller from 6 A to the lower of the installer maximum and the hardware maximum, the hardware from the installer maximum to 79 A. A stored value outside these bounds or between two amperes SHALL be shown as it is, but a controller maximum above them at the bound. Nothing SHALL be sent before Save.
 
 #### Scenario: Circuit slider
 - **WHEN** the hardware maximum is 32 A
@@ -2358,7 +2358,7 @@ The maximum current of the circuit, the controller maximum and the hardware maxi
 
 #### Scenario: Controller above its bound
 - **WHEN** the controller maximum is 32 A and the installer maximum 16 A
-- **THEN** the page shows 32 A, and − goes to 16 A
+- **THEN** the slider and its figure show 16 A, a notice as visible as the other warnings says that the controller is still at 32 A until Save, nothing is sent, and Save sends 16 A
 
 #### Scenario: Hardware slider
 - **WHEN** the hardware maximum was never set and the installer maximum is 32 A
@@ -2493,3 +2493,10 @@ The Charge screen SHALL say that Nova is waking the vehicle while `vehicle_wake`
 #### Scenario: Short charge
 - **WHEN** `vehicle_wake` is "short", the permitted current 8 A and the limit chosen 10 A
 - **THEN** the allowed maximum is 8 A, and no banner names another limit
+
+### Requirement: Electrical installation keeps Nova and the controller apart
+Electrical installation SHALL group its settings under two headings, those of Nova first, then those of the controller, each with one sentence that says where they are kept.
+
+#### Scenario: Nova and controller apart
+- **WHEN** the installer opens Electrical installation
+- **THEN** the maximum of the circuit, the nominal voltage and the restart of Nova are under Nova, and the controller maximum, the hardware maximum, the voltage level and the cable detection under the controller
