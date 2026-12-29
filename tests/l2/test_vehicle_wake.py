@@ -156,7 +156,10 @@ def test_scenario_short_charge_while_waiting_for_a_slot(unit):
     assert 30_000 - SAME_TURN_MS <= stop - start < 45_000, frames
     enable = next(i for i, (_, body) in enumerate(frames) if body == "FE")
     assert enable > 0 and frames[enable - 1][1] == "SC 8 V", frames
-    assert all(int(body.split()[1]) <= 8 for _, body in frames if body.startswith("SC ")), frames
+    # Before Nova reads the plug-in, the sleeping controller still gets the full current.
+    bodies = [body for _, body in frames]
+    short = bodies[bodies.index("SC 8 V"):bodies.index("FS")]
+    assert all(body == "SC 8 V" for body in short if body.startswith("SC ")), frames
 
 
 def test_scenario_both_options_off(unit):
