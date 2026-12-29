@@ -107,10 +107,12 @@ fn presented(number: &BadgeNumber) {
 
 #[cfg(rfid_driver)]
 mod pn532 {
-    use badge_reader::Pn532;
+    use badge_reader::{BusLines, Pn532, end_transfer};
     use embassy_time::Delay;
     use embedded_hal_async::i2c::{ErrorType, I2c as AsyncI2c, Operation};
     use esp_hal::Async;
+    use esp_hal::delay::Delay as BusyDelay;
+    use esp_hal::gpio::{DriveMode, Flex, OutputConfig, Pin, Pull};
     use esp_hal::i2c::master::{Config, Error, I2c, SoftwareTimeout};
     use esp_hal::peripherals::{GPIO, GPIO21, GPIO22, I2C0};
     use esp_hal::time::{Duration, Rate};
@@ -142,6 +144,48 @@ mod pn532 {
         }
     }
 
+    /// The lines before the I2C controller takes them, for `end_transfer` at 100 kHz.
+    struct Lines<'d> {
+        sda: Flex<'d>,
+        scl: Flex<'d>,
+    }
+
+    /// An open-drain line, left high: set high first, so it never goes low on the way.
+    fn released<'d>(pin: impl Pin + 'd) -> Flex<'d> {
+        let mut line = Flex::new(pin);
+        line.set_high();
+        line.apply_output_config(
+            &OutputConfig::default()
+                .with_drive_mode(DriveMode::OpenDrain)
+                .with_pull(Pull::Up),
+        );
+        line.set_input_enable(true);
+        line.set_output_enable(true);
+        line
+    }
+
+    impl BusLines for Lines<'_> {
+        fn set_scl(&mut self, released: bool) {
+            self.scl.set_level(released.into());
+        }
+
+        fn set_sda(&mut self, released: bool) {
+            self.sda.set_level(released.into());
+        }
+
+        fn scl_is_high(&mut self) -> bool {
+            self.scl.is_high()
+        }
+
+        fn sda_is_high(&mut self) -> bool {
+            self.sda.is_high()
+        }
+
+        fn half_period(&mut self) {
+            BusyDelay::new().delay_micros(5);
+        }
+    }
+
     /// The levels of both lines, between two transfers: one that is low is held by the reader.
     pub fn log_lines() {
         let levels = GPIO::regs().in_().read().bits();
@@ -156,7 +200,16 @@ mod pn532 {
     }
 
     /// Called from the task: `into_async` binds the bus interrupt to the core that runs it.
-    pub fn open(hardware: Hardware) -> Option<Pn532<WholeTransfers, Delay>> {
+    pub fn open(mut hardware: Hardware) -> Option<Pn532<WholeTransfers, Delay>> {
+        // A panic, the watchdog or an older image may have cut a transfer. Under 1 ms, 5 ms when
+        // the clock is held.
+        let mut lines = Lines {
+            sda: released(hardware.sda.reborrow()),
+            scl: released(hardware.scl.reborrow()),
+        };
+        if end_transfer(&mut lines).is_err() {
+            warn!("rfid: the clock line of the reader is held low");
+        }
         // Without a software timeout a transfer of esp-hal has none.
         let config = Config::default()
             .with_frequency(Rate::from_khz(100))

@@ -8,10 +8,12 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
+mod bus;
 mod filter;
 mod frame;
 mod pn532;
 
+pub use bus::{end_transfer, BusLines, ClockHeld};
 pub use filter::{PresentationFilter, CLEAR_EMPTY_POLLS, CLEAR_SPAN_MS, FAILED_AFTER_MS};
 pub use frame::FrameError;
 pub use pn532::{Pn532, Pn532Error, ADDRESS, READY_CHECKS, READY_INTERVAL_MS, WRITE_TRIES};

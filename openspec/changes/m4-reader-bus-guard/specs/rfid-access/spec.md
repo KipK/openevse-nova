@@ -19,6 +19,13 @@ A requested restart of Nova, and each flash write or erase and each step of PIN 
 - **WHEN** a transfer never ends, mode Off is set and Nova restarts
 - **THEN** Nova is still in mode Off after the restart
 
+### Requirement: A transfer cut by a reset is ended first
+At each start, before its first transfer with a real reader, Nova SHALL bring the byte under way to its end without a START or a STOP in the middle of it, whatever the bit at which the last run was cut.
+
+#### Scenario: Reset in the middle of a reply
+- **WHEN** Nova starts while the reader is in the middle of a byte it sends or receives
+- **THEN** the reader ends its transfer and acknowledges the next one
+
 ### Requirement: A failed reader leaves the state of its bus in the log
 When Nova logs that a real reader failed, it SHALL also log the level of both lines of the bus.
 
