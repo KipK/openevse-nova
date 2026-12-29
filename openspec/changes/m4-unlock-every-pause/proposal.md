@@ -11,7 +11,7 @@ Owner's rules (2026-12-29): Nova always has the control, the controller executes
 ## What Changes
 
 - **BREAKING (API not published yet)**: the external stop goes away, in the state, the API (`paused_by: external`), the web page and the display.
-- A sleep that Nova cannot explain is Nova's own pause, held like a user pause: Resume, leaving Off, a badge, a Boost or choosing Solar or Scheduled ends it. Nothing starts by itself. In Off it is simply Off.
+- A sleep that Nova cannot explain is Nova's own pause, held like a user pause: Resume, leaving Off, a badge, a Boost or choosing Solar or Scheduled ends it. In Off it is simply Off. The page says "Paused", without an author.
 - A resume is final: if a gate closes before the start, Nova's own pause goes on, and the charge starts once the gate is open.
 - Nova releases the boot lock during **every** pause, by the way it already uses for a wait: `$FS`, the sleep read back, then `$SB`, once the minimum off time has passed. No charge starts by it.
 - The lock stays only when Nova cannot trust its view: fault or stale state, heartbeat not available, unsupported controller, unreadable installer record, firmware update, a button that Nova does not control, or the controller's own delay timer on.
@@ -19,8 +19,7 @@ Owner's rules (2026-12-29): Nova always has the control, the controller executes
 ## Out of scope
 
 - The `rapi` crate: its conditions for a release are unchanged.
-- Older controllers that keep their button: a press still stops and starts the charge.
-- The controller's own delay timer as a way to charge: Nova pauses it again. Nova has its schedule.
+- The controller's own delay timer: the guides say to turn it off. Controllers older than 8.2.3: to be updated first.
 - Storing the user pause across a power cut: unchanged, it is lost.
 - The Lovelace card, in its own repository: its `external` text becomes unused.
 
@@ -32,7 +31,7 @@ None.
 
 ### Modified Capabilities
 
-`charge-control`, `charge-schedule`, `load-shedding`, `solar-divert`, `session-limits`, `boost`, `rfid-access`, `mqtt`, `firmware-update`, `debug-console`, `config`, `controller-settings`, `rapi-link`.
+`charge-control`, `charge-schedule`, `load-shedding`, `solar-divert`, `session-limits`, `boost`, `rfid-access`, `mqtt`, `firmware-update`, `debug-console`, `config`, `controller-settings`, `rapi-link`, `vehicle-wake`, `controller-display`, `web-ui`.
 
 ## Safety impact
 

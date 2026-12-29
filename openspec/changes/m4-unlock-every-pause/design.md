@@ -25,13 +25,23 @@ Every place that latched an external stop was made to hold a user pause and Nova
 
 **Goals:** one author of every pause; the lock released in every pause; fewer rules; no charge that a person has not allowed.
 
-**Non-Goals:** a new state or text for "sleep not explained" (an event in the log is enough); a pause kept across a power cut.
+**Non-Goals:** a state, a text or an event for "sleep not explained"; a pause kept across a power cut.
 
 ## Decisions
 
 ### D1. An unexplained sleep is held like a user pause
 
-A sleep is explained when Nova's latest `$FS` of this controller boot is pending, unconfirmed or accepted with no other state read since, or when a hand-over hint holds at the first reading. This judgement does not change. Any other sleep, one reported while the link is down included, sets the user pause and Nova's pause. So does a controller still asleep at the first reading after an answered `$FE`.
+A sleep is explained when Nova's latest `$FS` of this controller boot is pending, unconfirmed or accepted with no other state read since, or when a hand-over hint holds at the first reading. Any other sleep, one reported while the link is down included, sets the user pause and Nova's pause. So does a controller still asleep at the first reading after an answered `$FE`.
+
+The present judgement is too narrow in three cases, harmless when they were rare and wrong now: Nova's own pause became a pause that waits for a person (found by the architect, each one run [L1]):
+
+1. A controller reboot with `$AT 00` lost: no previous state is known, but Nova's `$FS` of this boot was accepted. `nova_stop(rc)` alone decides.
+2. A gate that closes right after an answered `$FE`: the later `$FS` explains the sleep.
+3. `$AT FE` during a link cut when the last reading was already 0xFE and no press can act: a car was plugged in or out. Nothing changes.
+
+A user pause already held stays in all three.
+
+The 0xFF of Nova's own `$FD` keeps its rules (`vehicle-wake`): read at the start of Nova, or left by a refused `$FE`, it is held as a user pause.
 
 - The user pause already has the right rules: held across reboots, cuts and gates, ended by every resume decision, released from its lock, never handed over.
 - The hint is judged **before** the sleep is latched: a pause accepted before the first reading must stay, and a hint must not leave a user pause behind.
@@ -43,6 +53,8 @@ A sleep is explained when Nova's latest `$FS` of this controller boot is pending
 ### D2. A resume is final
 
 The latch `resume_ends_stop` and the rules that bring a stop back go. A resume cancelled by a closing gate leaves Nova's own pause, which ends by the usual rules: the gate open for the dwell, 30 s of off time. This is what already happens to a user pause. A pause or Off chosen meanwhile still wins.
+
+Cancelling and waiting are then the same thing, so this code goes too: the cancel after 15 s of `who_decides`, `resume_outlives_start`, `only_a_start_keeps`, `resume_by_badge`, `held_by_the_current`, and the three branches of `evaluate()` on a closed gate, which become one. The 15 s that keep the gate open for an unanswered start stay.
 
 ### D3. The release rule names what keeps the lock
 
@@ -61,12 +73,12 @@ The release is not a resume: it clears no pause, no mode, no undo of the button,
 
 ### D4. The API loses a value
 
-`paused_by: external` goes; `api_version` stays, the API is not published. The web page drops the text "Paused by the controller", the display its state `ControllerPause`. `charge_enabled` reads `OFF` as for a user pause.
+`paused_by: external` goes; `api_version` stays, the API is not published. The web page drops the text "Paused by the controller", and "Paused by the user" becomes neutral: "Paused. Press Resume to charge." After a restart nobody may have paused. The display drops its state `ControllerPause`. `charge_enabled` reads `OFF` as for a user pause.
 
 ## Invariants
 
-- I1. After a sleep that no `$FS` of Nova explains, no `$FE` leaves without a decision made after it: resume, badge, Boost, leaving Off, Solar or Scheduled chosen.
-- I2. `$SB` leaves for a pause target only when 0xFE was read at most 1000 ms before, since the last accepted `$FS` of this controller boot, with the delay timer off, none of the gates of D3 closed and no foreign button. No `$FE` follows it but by the resume rules; the user pause and the mode are the same before and after.
+- I1. After a sleep that no `$FS` of Nova explains, no `$FE` leaves without a decision made after it: resume, badge, Boost, leaving Off, Solar or Scheduled chosen. It ends with a power cut of both, and with a press on a foreign button that woke the controller. A valid hand-over hint explains the sleep. The installer's console `$FE` is judged by its own rules.
+- I2. `$SB` leaves for a pause target only when 0xFE was read at most 1000 ms before, since the last accepted `$FS` of this controller boot, with the delay timer off, none of the gates of D3 closed, no button that is foreign or not known yet, the minimum off time passed, no console frame since that reading, and a `$SC` right before it, not above the cap of the pause. No `$FE` follows it but by the resume rules; the user pause and the mode are the same before and after.
 
 ## Failure modes
 
@@ -79,9 +91,10 @@ The release is not a resume: it clears no pause, no mode, no undo of the button,
 
 ## Risks / Trade-offs
 
-- **R1. A reset that Nova does not see, in the last second before `$SB`.** `$SB` then starts a charge (F2). It needs all of these: a full controller boot within 1000 ms of the last `$GS`, Nova stalled for more than 400 ms at that moment, and both boot notices lost. A reset after the `$SC` that goes right before loses the `$SB`: the controller opens its serial port only after 400 ms. Accepted for the waits in `m2-session-limits` D4b; it now exists for every pause. Bounds: the cap of the pause, 6 A at least (in Off that can be the user's limit); `$FS` at the first awake reading, 5 s at most, about 7 s if a `$GS` is lost; the relay opens up to 3 s later. The pause itself is kept.
-- **R2. Looser on purpose.** (a) A user resumes, a gate closes before the start: the charge now starts when the gate opens. The user asked for it. (b) Off, Nova restarts, then Normal behind a closed gate: same. Before, both needed a second Resume.
-- **R3. An older controller whose delay timer the owner used to charge at night:** Nova pauses it at each wake, and the page shows a pause. The guide says to use Nova's schedule.
+- **R1. A reset that Nova does not see, in the last second before `$SB`.** `$SB` then starts a charge (F2). It needs all of these: a full controller boot within 1000 ms of the last `$GS`, Nova stalled for more than 400 ms at that moment, and both boot notices lost. A reset after the `$SC` that goes right before loses the `$SB`: the controller opens its serial port only after 400 ms. Accepted for the waits in `m2-session-limits` D4b; it now exists for every pause. Bounds: the cap of the pause, 6 A at least (in Off that can be the user's limit), but the stored maximum of the controller if the reset falls between the answer to `$SC` and a stalled `$SB`; `$FS` at the first awake reading, 5 s at most, about 7 s if a `$GS` is lost; the relay opens up to 3 s later. The pause itself is kept.
+- **R2. Looser on purpose.** (a) A user resumes, a gate closes before the start: the charge now starts when the gate opens. The user asked for it. (b) Off, Nova restarts, then Normal behind a closed gate: same. Before, both needed a second Resume. Normal chosen before the first reading after a restart is the exception: the sleep read next needs a Resume.
+- **R3. The delay timer of an old controller:** during its window it wakes the controller about once per second, Nova pauses it each time, and the relay can close on each pass. Off and user pauses do so today. It needs a clock chip and a build option that is off by default. Owner (2026-12-29): nobody uses it, no code for it. The guides say to turn it off before installing Nova.
+- **R3b. A button that Nova does not control:** a press to start is undone when a reading falls on the 0x00 in between, or during a link cut. Known today for a commanded pause; it now concerns every stop made there. From 8.2.3 on, the minimum version, `$FF B 0` gives Nova the button or there is none: this remains only when that write failed, and the page offers Resume.
 - **R4. What still keeps the lock:** the delay timer on, a foreign button, a `$SB` refused with `$NK`, a controller disabled (0xFF) by something else than Nova. Same as today.
 - **R5. A large part of the tests names the external stop.** Each one is judged: its check of the `$FE` stays, only the name of the pause or the rule of D2 changes.
 

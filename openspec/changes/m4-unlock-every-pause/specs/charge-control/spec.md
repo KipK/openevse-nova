@@ -380,7 +380,7 @@ Nova SHALL accept a new installer maximum at run time without losing its pause s
 - **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: A sleep that Nova cannot explain is a user pause
-Nova SHALL hold as a user pause every transition into sleeping (0xFE), and every first reading of it, that its own pause does not explain. An explained one follows a `$FS` of this controller boot that is pending, or unconfirmed or accepted with no state other than 0xFE read since, or a valid hand-over hint. A controller still asleep after an answered `$FE` SHALL be held so too. In mode Off the status SHALL be "mode Off".
+Nova SHALL hold as a user pause every transition into sleeping (0xFE), and every first reading of it, that its own pause does not explain. An explained one follows a `$FS` of this controller boot that is pending, or unconfirmed or accepted with no state other than 0xFE read since, or a valid hand-over hint. A controller still asleep after an answered `$FE`, with no later `$FS`, SHALL be held so too. In Off the status SHALL be "mode Off".
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
@@ -438,12 +438,20 @@ Nova SHALL hold as a user pause every transition into sleeping (0xFE), and every
 - **WHEN** the mode is Off, Nova restarts, the user chooses Normal while load shedding allows less than 6000 mA, and the cap then comes back
 - **THEN** the status is "paused by Nova (gate)", and one `$FE` is sent after the resume dwell, without a resume
 
+#### Scenario: Controller reboot with its first notice lost
+- **WHEN** Nova holds the controller for load shedding, it reboots, only `$AB` is received, Nova's `$FS` is accepted again, and the cap then comes back
+- **THEN** the pause stays Nova's own, and one `$FE` is sent after the resume dwell
+
+#### Scenario: Normal chosen before the first reading
+- **WHEN** the mode is Off, Nova restarts, and the user chooses Normal before the first state reading, which shows 0xFE
+- **THEN** the sleep is held as a user pause, and a resume starts the charge
+
 #### Scenario: Nova restarted during a charge pause of the user
 - **WHEN** the user paused, Nova restarts, and every gate is open
 - **THEN** the status is "paused by Nova (user pause)" and no `$FE` is sent until a resume
 
 ### Requirement: A sleep reported while the link is down is a user pause
-From the moment the link goes down until it is synced again or a controller reboot is handled, an `$AT FE` SHALL be held as a user pause, and a pending resume SHALL have no effect. Exception (design D5): when Nova's `$FS` was still unsettled at the drop (pending, or unconfirmed with no state other than 0xFE read since), that `$AT` is Nova's, unless it shows the boot-lock flag 0x4000 again after the lock was seen released.
+From the moment the link goes down until it is synced again or a controller reboot is handled, an `$AT FE` SHALL be held as a user pause, and a pending resume SHALL have no effect. Exception: an `$AT FE` that Nova's `$FS`, unsettled at the drop, explains, unless it shows the boot-lock flag 0x4000 again after the lock was seen released. When the last reading was already 0xFE and no press can act at the controller, nothing SHALL change.
 
 #### Scenario: Sleep reported while the link is down
 - **WHEN** the controller was stopped locally, a resume is accepted while the line is cut, the link goes down, the controller reboots unseen into its boot lock, a press sleeps it and its `$AT FE` reaches Nova while the link is down, then the controller reboots unseen again into 0x00
@@ -473,12 +481,20 @@ From the moment the link goes down until it is synced again or a controller rebo
 - **WHEN** Nova holds the controller paused for a closed gate, the link goes down and the resync ends with a `$GS` in state 0xFE, no `$AT` received
 - **THEN** the pause stays Nova's, and `$FE` is sent once the gate is open and the dwell is over
 
+#### Scenario: Vehicle plugged in during a cut
+- **WHEN** Nova holds the controller for a closed gate, the button is owned or absent, the link is down, and a plug-in makes the controller report `$AT FE`
+- **THEN** the pause stays Nova's own, and `$FE` is sent once the gate is open and the dwell is over
+
 ### Requirement: A cancelled resume becomes Nova's own pause
 A resume decision cancelled by a closing gate before the controller is read awake SHALL leave Nova's own pause, whether or not its `$FE` was sent: the charge SHALL start by the usual resume rules once the gate is open. A pause command or mode Off SHALL win over it.
 
 #### Scenario: Gate closed after an unanswered `$FE`
 - **WHEN** the user resumes with every gate open, the `$FE` gets no reply or a bare `$NK`, and a gate closes before `$FE` is sent again
 - **THEN** the status is "paused by Nova (gate)", and one `$FE` is sent once the gate has stayed open for the resume dwell and the minimum off time has passed
+
+#### Scenario: Gate closed right after an accepted `$FE`
+- **WHEN** `$FE` is answered `$OK`, a gate closes before any state reading, and Nova's `$FS` is accepted
+- **THEN** the status is "paused by Nova (gate)", and the charge resumes after the dwell once the gate reopens
 
 #### Scenario: Lost `$FE` that did wake the controller
 - **WHEN** the user resumed, the controller woke on the `$FE` but its reply was lost, and a gate closes before Nova reads the new state
@@ -678,7 +694,7 @@ When Nova pauses a controller that shows its boot lock, whatever the pause, Nova
 - **THEN** after confirmed sleep and the minimum off time the usual sleeping release allows vehicle detection, with no wake or grant
 
 ### Requirement: What keeps the boot lock during a pause
-During a pause Nova SHALL keep the boot lock while the controller reports a fault or its state is not fresh, the heartbeat is not available, the controller is not supported, the installer record is unreadable, a firmware update holds the charge, the controller has a button that Nova does not own, or its delay timer is enabled.
+During a pause Nova SHALL keep the boot lock while the controller reports a fault or its state is not fresh, the heartbeat is not available, the controller is not supported, the installer record is unreadable, a firmware update holds the charge, the controller has a button that Nova does not own or does not know yet, or its delay timer is enabled.
 
 #### Scenario: Gate that keeps the lock
 - **WHEN** a session limit is reached and the installer record is unreadable, a firmware update holds the charge, or the fault reading is stale

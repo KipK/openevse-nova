@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A pause of Nova's own leaves a hand-over note
-While the charging core offers its pause for a hand-over (`charge-control`, "Only a confirmed gate pause may be handed over"), the firmware SHALL keep the hand-over note set in RTC slow memory, whatever restart may follow. It SHALL clear the note in the same step as the input that ends the offer, before it sends any frame or answers any command. The note SHALL cost no flash write.
+While the charging core offers its pause for a hand-over (`charge-control`, "Nova hands over only a confirmed gate pause"), the firmware SHALL keep the hand-over note set in RTC slow memory, whatever restart may follow. It SHALL clear the note in the same step as the input that ends the offer, before it sends any frame or answers any command. The note SHALL cost no flash write.
 
 #### Scenario: Update with the controller held by the update only
 - **WHEN** a held Nova upload completes, the controller sleeps with a vehicle in state B only because of the update gate, and the unit restarts into the new image
