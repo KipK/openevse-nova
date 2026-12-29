@@ -91,8 +91,12 @@ Nova SHALL commit a validated batch once with a single local monotonic receive t
 - **WHEN** the connection breaks after commit but before the client receives 200
 - **THEN** the batch stays visible, with no deferred retry by Nova
 
-### Requirement: A power limit over HTTP needs regular reports
-A dynamic power limit received over HTTP SHALL be absent after a restart and after a store of the MQTT or measurement settings, until it is reported again. Meanwhile the configured power limit SHALL apply. Nova SHALL NOT store the received limit.
+### Requirement: Without a power limit over HTTP the configured one applies
+A dynamic power limit received over HTTP SHALL stay in force without being repeated. It SHALL be absent after a restart and after a store of the MQTT or measurement settings, until it is reported again. Meanwhile the configured power limit SHALL apply. Nova SHALL NOT store the received limit.
+
+#### Scenario: Sent once
+- **WHEN** the configured limit is 9000 W and a limit of 4000 W was reported once, ten hours ago
+- **THEN** the effective limit is still 4000 W
 
 #### Scenario: Restart under a lowered limit
 - **WHEN** the configured limit is 9000 W, an HTTP limit of 4000 W is in force and Nova restarts

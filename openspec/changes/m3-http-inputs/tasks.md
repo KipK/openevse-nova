@@ -45,7 +45,7 @@
 
 - [ ] 5.1 [L1] Add source choices and HTTP diagnostics in Measurements and Vehicle. Test existing topics, unsaved edits, HTTP-only setup, missing source warnings, range units, the line of a power limit over HTTP and null in French and English.
 - [ ] 5.2 [L1] Add Access controls and confirmation messages for issue, replacement and revocation. Verify one-time display, copy, dismissal, tab lock and navigation, no secret in storage or URL and no protected status request from open pages.
-- [ ] 5.3 [L1] Update bilingual guides and help with minimal authenticated requests, a Home Assistant example that sends a sensor value unchanged, the check of the value shown on the page, a power limit repeated at least every minute, signs, source selection, refresh cadence, loss, token scope, plaintext exposure and no replay. Validate examples against the contract and run help checks.
+- [ ] 5.3 [L1] Update bilingual guides and help with minimal authenticated requests, a Home Assistant example that sends a sensor value unchanged, the check of the value shown on the page, the configured limit that applies after a restart until a power limit is sent again, signs, source selection, refresh cadence, loss, token scope, plaintext exposure and no replay. Validate examples against the contract and run help checks.
 - [ ] 5.4 [L1] Rebuild the embedded UI. Verify UI checks, tests, Chromium flows, reproducibility and the 131072-byte gzip gate. Report `tools/ui-size.sh origin/main`.
 
 ## 6. Integration gates

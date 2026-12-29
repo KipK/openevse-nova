@@ -104,7 +104,7 @@ A row SHALL always say its unit, and the voltage and the received power limit th
 - **THEN** the grid power row is marked as used by both
 
 ### Requirement: The received power limit row says when it applies
-The row "Power limit received" SHALL say that the value must be sent retained over MQTT, or sent again at least every minute over HTTP, according to its source. Its help SHALL say that it can only lower the power limit of load shedding, that a save or a restart forgets it, and that the limit of the Load shedding section applies until a value arrives.
+The row "Power limit received" SHALL say, for MQTT only, that the value must be sent retained. Its help SHALL say that it can only lower the power limit of load shedding, that a save or a restart forgets it, and that the limit of the Load shedding section applies until a value arrives.
 
 #### Scenario: Limit forgotten by a save
 - **WHEN** a limit of 4000 W was received live, the configured limit is 9000 W, and the installer saves either section
@@ -116,7 +116,7 @@ The row "Power limit received" SHALL say that the value must be sent retained ov
 
 #### Scenario: Limit over HTTP
 - **WHEN** the installer chooses HTTP for the received power limit
-- **THEN** the row says to send the value again at least every minute, and does not speak of a retained message
+- **THEN** the row does not speak of a retained message, and its help says that the power limit of Load shedding applies until a value arrives
 
 ### Requirement: Measurement rows show live values or what is wrong
 Each row SHALL show its latest value, or why it is refused, with its age, or that it is not set up or that nothing arrived yet. It SHALL mark a retained value, and a value that load shedding reports as too old or refuses. For MQTT rows the page SHALL report broker outages and link to MQTT. It SHALL read the values when it opens and refresh them while it stays visible, at most every 5 s.
