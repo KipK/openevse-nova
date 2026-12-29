@@ -10,13 +10,12 @@ Owner's rule: Nova always releases the boot lock as soon as the controller is re
 
 - Nova releases the boot lock during **every** pause that it controls, by the way it already uses for a wait: `$FS` first, the sleep read back, then `$SB`. The controller sleeps on, sees the vehicle, and accepts its settings.
 - The release ends nothing: an external stop, a user pause and Off stay as they are, and only a resume starts a charge.
-- It comes after the minimum off time, about 30 s after the start of Nova or of the controller, as today for a wait.
+- It comes after the minimum off time, at most about 30 s after the start of Nova, as today for a wait.
 - The lock still stays when Nova cannot trust its own view: state reading stale or fault, heartbeat not available, unsupported controller, unreadable installer record, firmware update in progress, a front button that Nova does not control, or the controller's own delay timer on.
 
 ## Out of scope
 
 - The conditions of the link for a release (`rapi` crate): unchanged.
-- A release to a controller that is not asleep: still only for a charge that may start.
 - A controller found asleep at Nova's start stays "paused externally": a resume is still needed.
 - The texts of the web UI: "try again in a moment" becomes true.
 
@@ -29,13 +28,13 @@ None.
 ### Modified Capabilities
 
 - `charge-control`: the boot lock does not outlast a pause; the stops forbid only an `$SB` that ends them.
-- `load-shedding`, `charge-schedule`, `config`: same precision.
+- `load-shedding`, `charge-schedule`, `config`, `rapi-link`: same precision.
 - `controller-settings`: settings can be written again after a controller restart in Off.
 
 ## Safety impact
 
-The boot lock keeps a rebooted controller from charging before Nova is ready. Nova now removes it in more pauses, never before the controller sleeps by Nova's own `$FS`, read back at most 1 s earlier. `$SB` wakes no sleeping controller. After it, the pause is the same as any pause without a reboot: a wake is paused again within 1 s, and the heartbeat applies if Nova stops. One rare case, already accepted for the waits, now also exists in Off and the other pauses (design, R1).
+The boot lock keeps a rebooted controller from charging before Nova is ready. Nova now removes it in more pauses, never before the controller sleeps by Nova's own `$FS`, read back at most 1 s earlier. `$SB` wakes no sleeping controller. After it, the pause is like any pause without a reboot. One rare case, already accepted for the waits, now exists for every pause: a reset unseen in the last second can start a charge, and end an external stop (design, R1).
 
 ## Impact
 
-`crates/evse-core` (one condition), its tests, the tests of the emulated chain. No API, storage or UI change.
+`crates/evse-core` (two conditions), its tests, the tests of the emulated chain. No API, storage or UI change.

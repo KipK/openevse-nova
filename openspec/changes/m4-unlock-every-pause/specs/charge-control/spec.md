@@ -6,8 +6,27 @@
 
 ## MODIFIED Requirements
 
+### Requirement: Nova resumes only what it paused or the user resumes
+Nova SHALL end a pause (by `$FE`, or by an `$SB` that ends the pause) only in a mode other than Off with every gate open and no user pause, and either after an accepted resume, badge start, Boost or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 30000 ms) since they last reopened. Pausing SHALL never wait.
+
+#### Scenario: Resume after Off
+- **WHEN** Nova paused the controller for mode Off more than 30000 ms ago and the user sets mode Normal with every gate open
+- **THEN** `$FE` is sent without waiting for the dwell
+
+#### Scenario: Automatic resume waits for the dwell
+- **WHEN** Nova paused the controller at t = 0 because the fault reading went stale, and the reading is fresh and clear again at t = 5000 ms
+- **THEN** no `$FE` is sent before t = 35000 ms, and `$FE` is sent after it if every gate stayed open
+
+#### Scenario: Flapping gate
+- **WHEN** the fault reading goes stale then fresh 5 times within 50000 ms
+- **THEN** at most one `$FS` and no `$FE` are sent in that window
+
+#### Scenario: Controller reboot during the dwell
+- **WHEN** Nova paused the controller, the dwell is running, and the controller reboots with the boot lock enabled (state 0x00)
+- **THEN** `$SB` is not sent before the dwell has passed
+
 ### Requirement: External stops are respected
-A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of this controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (design D5). A first 0xFE reading with no known previous state (start without a hint, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it nor release the boot lock until a resume decision. A reboot SHALL NOT clear it; a later active state SHALL.
+A transition into sleeping (0xFE) SHALL latch an external stop unless the latest `$FS` of this controller boot is pending, or is unconfirmed or accepted with no state other than 0xFE read since (design D5). A first 0xFE reading with no known previous state (start without a hint, lost reboot) SHALL latch one regardless. It SHALL be reported as "paused externally"; Nova SHALL NOT resume it, nor send an `$SB` that ends it, until a resume decision. A reboot SHALL NOT clear it; a later active state SHALL.
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
@@ -153,14 +172,22 @@ When Nova starts with a hand-over hint, whether after an update, a planned resta
 ## ADDED Requirements
 
 ### Requirement: The boot lock does not outlast a pause
-When Nova pauses a controller that shows its boot lock, whatever the pause, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. The release SHALL end no pause: an external stop, a user pause and Off SHALL stay, and `$FE` SHALL follow only by the resume rules. The exceptions are in "What keeps the boot lock during a pause".
+When Nova pauses a controller that shows its boot lock, whatever the pause, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. The release SHALL end no pause: an external stop, a user pause and Off SHALL stay, and `$FE` SHALL follow only by the resume rules. Exceptions: "What keeps the boot lock during a pause". Any other `$SB` is one "that ends the pause".
 
 #### Scenario: Controller then Nova restarted
 - **WHEN** the mode is Off, the controller restarts, Nova restarts, and the user then chooses Normal with a badge required and no vehicle
 - **THEN** `$FS`, then `$SB` are sent once the minimum off time has passed, no `$FE` is sent, and the status stays "paused externally"
 
+#### Scenario: User pause, then both restarted
+- **WHEN** the mode is Normal with every gate open, the user pauses, the controller restarts, then Nova
+- **THEN** the status is "paused externally", `$FS`, then `$SB` are sent once the minimum off time has passed, and only a resume sends `$FE`
+
+#### Scenario: Controller restarted during an external stop
+- **WHEN** an external stop is latched with every gate open, and the controller alone restarts into state 0x00 with its boot lock
+- **THEN** `$FS`, then `$SB` are sent, the status stays "paused externally", and the vehicle is reported connected or not
+
 #### Scenario: External stop under the lock
-- **WHEN** an external stop is latched on a controller that shows its boot lock
+- **WHEN** an external stop is latched on a controller that shows its boot lock, with a gate closed or none
 - **THEN** `$SB` is sent once 0xFE is read after an accepted `$FS`, the status stays "paused externally", and only a resume decision sends `$FE`
 
 #### Scenario: Off or user pause under the lock
