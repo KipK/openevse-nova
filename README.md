@@ -316,6 +316,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it
 - [x] The progress bar of a firmware update shows what the charger has received
 - [x] Charger health: the controller's fault counters and safety checks, the name of each fault, and a message when a hot charger lowers its current ([guide](docs/en/troubleshooting.md#the-charger-health)); checked on a test charger, the heat only in the emulator
+- [x] Charger status warns when the controller is older than 8.2.3, and says what can go wrong ([guide](docs/en/installation.md#before-you-install-nova)); checked in browsers with a simulated version
 - [x] The status block of the Charge screen is a gauge: it fills with the car's battery or the progress of the limit, with the icon and the colour of the state; checked in browsers, not yet with a real vehicle
 - [x] The maximum currents of the circuit, the controller and the hardware are set with sliders that stop at what the charger and the circuit allow; the page keeps the settings of Nova and those of the controller apart, and warns while the controller is still above the circuit ([guide](docs/en/charger-settings.md)); seen on a test charger
 - [x] Detection of the maximum current of a removable cable (optional, controller 9.0 or later) ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
