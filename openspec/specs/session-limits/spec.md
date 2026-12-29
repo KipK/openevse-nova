@@ -87,7 +87,7 @@ The end of a session, as `energy-meter` defines it, SHALL end the limit, reached
 - **THEN** the limit stays in force
 
 ### Requirement: A resume ends a reached limit
-With the limit reached, a resume command, a short press that acts as a resume, a Boost, and a change from mode Off to another mode SHALL end the limit first, then follow their own rules as if it had never been set. A refused one SHALL leave the limit reached. With the limit not reached, none of them SHALL change it.
+With the limit reached, a resume command, a short press that acts as a resume, a badge start, a Boost, and a change from mode Off to another mode SHALL end the limit first, then follow their own rules as if it had never been set. A refused one SHALL leave the limit reached. With the limit not reached, none of them SHALL change it.
 
 #### Scenario: Resume without limit
 - **WHEN** the limit was reached more than 30 s ago, every other gate is open, and the user sends resume
@@ -116,6 +116,14 @@ With the limit reached, a resume command, a short press that acts as a resume, a
 #### Scenario: Boost
 - **WHEN** the limit was reached more than 30 s ago in mode Solar and the user starts a Boost with no surplus
 - **THEN** no limit is in force and `$FE` is sent
+
+#### Scenario: Restart by badge
+- **WHEN** a session limit has ended charging and the driver makes an accepted badge start
+- **THEN** the reached limit ends and the driver needs no separate Resume
+
+#### Scenario: Badge stop before the limit
+- **WHEN** a badge stops and restarts the same connection with 3600 s counted against a 7200 s limit
+- **THEN** that limit remains with 3600 s counted
 
 ### Requirement: Removing or replacing a reached limit reopens its gate
 When a reached limit is removed or replaced, the gate SHALL open and the charge SHALL resume by the rules of a pause by Nova: after the resume dwell, with every gate open, and with no user pause or external stop. Setting a limit of the same kind and unit as a reached limit by state of charge or range, with a target at or below it, SHALL be accepted and SHALL change nothing: the limit stays reached and the gate closed.

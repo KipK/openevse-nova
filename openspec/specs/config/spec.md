@@ -236,7 +236,7 @@ The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appea
 - **THEN** the password field is rendered as "<redacted>"
 
 ### Requirement: Factory reset erases in a safe order
-A factory reset SHALL store mode Off, then erase the session history, then the energy meter, installer, user, system, MQTT, vehicle, access-point password and credentials records in that order, retrying a failed step until it succeeds (the history: 3 times at most), then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused meanwhile, and a step that keeps failing SHALL be reported.
+A factory reset SHALL store mode Off, then erase the session history, then the energy meter, installer, user, system, MQTT, vehicle, RFID, access-point password and credentials records in that order, retrying a failed step until it succeeds (the history: 3 times at most), then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused meanwhile, and a step that keeps failing SHALL be reported.
 
 #### Scenario: Reset interrupted after mode Off is stored
 - **WHEN** power is lost after the Off user record is stored and before the installer record is erased
@@ -265,6 +265,10 @@ A factory reset SHALL store mode Off, then erase the session history, then the e
 #### Scenario: History that cannot be erased
 - **WHEN** the erase of a history sector fails 3 times in a row during a factory reset
 - **THEN** the reset goes on with the next step, and the warning "reset stalled" is not exposed
+
+#### Scenario: Badges erased
+- **WHEN** a factory reset finishes after badges and remote start were set
+- **THEN** the list is empty, both options are off and commissioning is still required
 
 ### Requirement: A Wi-Fi join stores the station network only after it joined
 The station SHALL try the network of a Wi-Fi join before it is written. Nova SHALL adopt that network, without a restart, only once its `system` record is written. A failed join or a refused write SHALL leave the stored network unchanged and the station back on it.
@@ -857,3 +861,33 @@ Who writes the display SHALL be an optional entry of the system record: the cont
 #### Scenario: Screen that stays lit
 - **WHEN** the installer chose that the screen stays lit and Nova restarts
 - **THEN** it still stays lit; an older image that reads the record turns it off at rest
+
+### Requirement: Access and badges are stored together
+Nova SHALL store required access, remote start and up to 16 badges in one fixed RFID record. Each badge SHALL have a distinct number of 4, 7 or 10 bytes including leading zeros and a distinct nonblank name of 1 to 20 UTF-8 bytes without control characters. Changes SHALL apply only after a successful store. A tap for charging SHALL write no RFID record.
+
+#### Scenario: Full list
+- **WHEN** 16 badges with 10-byte numbers and 20-byte names are stored and Nova restarts
+- **THEN** all remain usable and a seventeenth is refused
+
+#### Scenario: Exact match
+- **WHEN** a number shares its first 4 bytes with a stored 7-byte number but has only 4 bytes
+- **THEN** it does not match that badge
+
+#### Scenario: Failed removal
+- **WHEN** storage fails while deleting a badge
+- **THEN** the page reports failure and the original list stays in force
+
+### Requirement: First use and damaged settings
+An absent record SHALL mean both options off and an empty list. An unreadable record SHALL block access, disable remote start and report an error until the installer explicitly resets access. It SHALL NOT keep an image from being confirmed. Before image confirmation Nova SHALL refuse RFID changes and create no RFID item, even through another store or reset.
+
+#### Scenario: Older installation
+- **WHEN** a charger without an RFID record starts without a reader
+- **THEN** charging is unchanged and no RFID warning is raised
+
+#### Scenario: Corruption
+- **WHEN** the newest RFID record fails its integrity check
+- **THEN** no older list is used and access stays blocked until explicitly reset
+
+#### Scenario: Trial boot
+- **WHEN** a user stores Off on a trial image upgrading from a version without RFID and that image rolls back
+- **THEN** the old image reads Off and finds no new RFID item

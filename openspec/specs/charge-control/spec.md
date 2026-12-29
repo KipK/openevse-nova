@@ -101,7 +101,7 @@ In mode Off the target SHALL be pause from the call that accepts the command. Wh
 - **THEN** `$FS` is sent again within 1000 ms
 
 ### Requirement: Explicit pause and resume commands
-A pause command in any mode but Off SHALL pause at once until a resume and SHALL NOT be persisted. A resume command SHALL be refused while the mode is Off, any gate is closed (listed in the reason; exceptions: a wait for the sun or the schedule, a reached session limit) or the controller is disabled. An accepted resume SHALL end a user pause or an external stop and request an immediate resume, cancelled by a closing gate, a new external stop, a pause or mode Off.
+A pause command in any mode but Off SHALL pause at once until a resume and SHALL NOT be persisted. A resume command SHALL be refused while the mode is Off, any gate is closed (listed in the reason; except a wait for the sun or the schedule, a reached session limit, RFID with remote start on) or the controller is disabled. An accepted resume SHALL end a user pause or an external stop and request an immediate resume, cancelled by a closing gate, a new external stop, a pause or mode Off.
 
 #### Scenario: User pause
 - **WHEN** the controller charges in mode Normal and the user sends pause
@@ -175,7 +175,7 @@ After each resync, when the controller settings show its button enabled, Nova SH
 - **THEN** no control frame is sent and the press is reported
 
 ### Requirement: Nova resumes only what it paused or the user resumes
-Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in a mode other than Off with every gate open and no user pause, and either after an accepted resume, Boost or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 30000 ms) since they last reopened. Pausing SHALL never wait.
+Nova SHALL end a pause (by `$FE`, or by releasing the boot lock while a pause is held) only in a mode other than Off with every gate open and no user pause, and either after an accepted resume, badge start, Boost or mode change from Off, or, with no external stop, when Nova paused it itself and every gate has stayed open for the resume dwell (default 30000 ms) since they last reopened. Pausing SHALL never wait.
 
 #### Scenario: Resume after Off
 - **WHEN** Nova paused the controller for mode Off more than 30000 ms ago and the user sets mode Normal with every gate open
@@ -248,7 +248,7 @@ A link cut alone SHALL NOT change who paused the controller. Each resume decisio
 - **THEN** exactly one `$FE` is sent, the status becomes "paused externally", and a later resume command sends one more `$FE`
 
 ### Requirement: Minimum off time before a resume
-Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 30000 ms of the start of the off time, whatever the path (command, button, Boost, mode change, slot start, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change from Off and a Boost SHALL be accepted and their resume deferred. Pausing SHALL never wait.
+Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 30000 ms of the start of the off time, whatever the path (command, button, badge, Boost, mode change, slot start, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change from Off, a badge start and a Boost SHALL be accepted and their resume deferred. Pausing SHALL never wait.
 
 #### Scenario: Resume right after a pause
 - **WHEN** the user sends pause at t = 0 and resume at t = 10000 ms with every gate open
@@ -451,7 +451,7 @@ For any sequence of controller bytes, ticks, commands and clock settings, Nova S
 - **THEN** every invariant holds against the fake controller's own record of who stopped it, and no evaluation panics
 
 ### Requirement: A resume cancelled without a final answer keeps the external stop
-A resume decision that ended an external stop and is cancelled (closing gate, mode Off, pause) before its `$FE` got a final answer (`$OK` or `$NK`) SHALL leave the external stop latched, whether or not that `$FE` was sent. A resume that waits for the sun or the schedule is not cancelled. A later active state reading SHALL still end it.
+A resume decision that ended an external stop and is cancelled (closing gate, mode Off, pause) before its `$FE` got a final answer (`$OK` or `$NK`) SHALL leave the external stop latched, whether or not that `$FE` was sent. A resume that waits for the sun or the schedule is not cancelled, nor is a badge start held by a permitted current below 6000 mA. A later active state reading SHALL still end it.
 
 #### Scenario: Resume cancelled after its `$FE` got no answer
 - **WHEN** the controller went to sleep by itself, the user sends resume with every gate open, the `$FE` is sent and gets no reply (timeout) or a bare `$NK`, and a gate closes before `$FE` is sent again, then Nova's `$FS` is accepted with the controller still in state 0xFE
@@ -464,6 +464,10 @@ A resume decision that ended an external stop and is cancelled (closing gate, mo
 #### Scenario: Cloud after an unanswered `$FE`
 - **WHEN** a resume of an external stop is accepted in mode Solar, its `$FE` is sent and not answered, and the surplus is lost
 - **THEN** the solar cap is 6000 mA and the gate stays open until the outcome is read, 15000 ms at most, so the resume is not cancelled
+
+#### Scenario: Load shedding during a badge start
+- **WHEN** a badge ends an external stop during the minimum off time and load shedding closes before the `$FE`
+- **THEN** the pause is Nova's own, and one `$FE` follows the return of power by the usual resume rules
 
 ### Requirement: A firmware update hold closes a gate
 Nova SHALL take the firmware update hold as a level input, an upload number or none, read before every input call, command calls included. It SHALL keep the gate "firmware update" closed while a number is given. The state SHALL show the number in force and the time Nova first saw it.
@@ -771,7 +775,7 @@ While a charge waits for the sun, until its `$FE` is sent, a pause command SHALL
 - **THEN** it is a resume again, and the charge waits for the sun
 
 ### Requirement: The boot lock does not outlast a wait
-When Nova pauses a controller that shows its boot lock, only for a reached session limit or a wait for the sun or the schedule, with no user pause, no external stop, and a button that Nova owns or that is absent, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. A controller whose delay timer is enabled SHALL keep its lock. The pause SHALL go on: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
+When Nova pauses a controller that shows its boot lock, only for RFID, a reached session limit or a wait for the sun or the schedule, with no user pause, no external stop and a button that Nova owns or that is absent, Nova SHALL ask for the release of the lock while the controller sleeps, once the minimum off time has passed. A controller whose delay timer is enabled SHALL keep its lock. The pause SHALL go on: `$FE` SHALL follow only by the resume rules. In every other case the lock SHALL stay.
 
 #### Scenario: Power cut with a limit reached
 - **WHEN** power returns with a session limit reached, and the controller starts in state 0x00 with its boot lock
@@ -808,6 +812,14 @@ When Nova pauses a controller that shows its boot lock, only for a reached sessi
 #### Scenario: Button present and not owned during a wait
 - **WHEN** the controller has a button that Nova does not own, and power returns in mode Scheduled before a slot
 - **THEN** no `$SB` is sent before the resume
+
+#### Scenario: Power returns with RFID required
+- **WHEN** Nova pauses a locked controller for RFID alone or alongside a schedule wait, with an absent button and no delay timer
+- **THEN** after confirmed sleep and the minimum off time the usual sleeping release allows vehicle detection, with no wake or grant
+
+#### Scenario: A second protection
+- **WHEN** RFID and a load shedding stop both hold the locked controller
+- **THEN** Nova keeps the boot lock
 
 ### Requirement: A temporary limit ends at a wall-clock time
 A temporary limit SHALL end at an absolute wall-clock time and SHALL be refused while the wall clock is not set. When restored after a restart, a temporary limit above the permanent limit (a "raising temporary limit") SHALL be dropped (a wrong wall clock could otherwise extend it); a lower one SHALL apply as the lower of the permanent and temporary limits until a plausible wall clock (not earlier than the time the limit was set) is known, then until its end time. It SHALL never be extended.
@@ -873,3 +885,60 @@ While the button is absent, a controller that reports an active state on its own
 #### Scenario: Wake during a user pause
 - **WHEN** the button is absent, the user paused the charge and the controller reports state 0x03 on its own
 - **THEN** the user pause stays and `$FS` is sent again within 1000 ms
+
+### Requirement: Access and Resume are decided together
+Nova SHALL apply a badge start or an eligible remote Resume together with any new permission, or refuse both. A badge start SHALL count as an explicit resume decision, including after a user pause or external stop, and SHALL respect the selected mode without starting Boost. Revocation SHALL take effect in the same control turn, including during a start.
+
+#### Scenario: Reached limit
+- **WHEN** a limit has been reached in Normal and an eligible badge starts charging again
+- **THEN** the reached limit ends and the driver needs no additional command
+
+#### Scenario: Offline start after a pause
+- **WHEN** a connected car in Normal is paused by the user or externally, the minimum off time has elapsed, all other conditions allow charging and a valid start tap arrives
+- **THEN** the pause ends and Nova requests a start without waiting for automatic resume dwell or any network command
+
+#### Scenario: Reset takes priority
+- **WHEN** a factory reset takes the command latch before a badge wake has been sent
+- **THEN** the pending wake is cancelled and no later tap starts the charge during the reset
+
+#### Scenario: Remote Resume refused
+- **WHEN** an eligible LAN client resumes a connected car with a reached limit during minimum off time or in Off
+- **THEN** the command is refused, the limit remains and no grant survives
+
+#### Scenario: Remote Resume at night
+- **WHEN** remote start is enabled, a connected car has reached its limit in Solar and a permitted Resume arrives after minimum off time without sun
+- **THEN** the limit ends, permission is granted and the charge waits for sun
+
+#### Scenario: Revoked during start
+- **WHEN** the granting badge is removed from the list before a pending wake is sent
+- **THEN** the target becomes pause and no wake is sent
+
+#### Scenario: Controller already charging
+- **WHEN** Nova restarts with RFID required and finds a charging controller after sync
+- **THEN** the normal pause path requests sleep and a new badge start still respects the minimum off time
+
+### Requirement: What refuses a badge start
+A factory reset, a disabled controller, a link that is not up, stale state and any closed gate SHALL refuse a badge start, except RFID itself, a reached session limit, a wait for the schedule and a permitted current below 6000 mA. A refusal SHALL change nothing. With the current below 6000 mA permission SHALL be granted and the pause SHALL become Nova's own.
+
+#### Scenario: Badge during load shedding
+- **WHEN** load shedding holds in Normal a car whose connection Nova reads, a known badge is presented to start and power returns an hour later
+- **THEN** permission is granted at the tap and the car starts by the usual automatic resume, with no second tap
+
+#### Scenario: Remote Resume during load shedding
+- **WHEN** remote start is enabled and an eligible client resumes while load shedding holds the charge
+- **THEN** the command is refused and no permission is given
+
+#### Scenario: Refused local start
+- **WHEN** a badge is presented to start in Off, during a factory reset or with a controller fault
+- **THEN** no new permission is stored, no limit is cleared and no start is queued
+
+### Requirement: A badge restart respects minimum off time
+Nova SHALL defer an otherwise permitted badge start during the 30000 ms minimum off time until that time ends, as for a start from Off. No further tap SHALL be needed. A badge stop SHALL cancel any pending start and close the RFID gate immediately. If the wake was already sent, the normal pause path SHALL request sleep again.
+
+#### Scenario: Stop and restart
+- **WHEN** a badge stops charging at t = 0 and requests a restart at t = 10000 ms in Normal with no other impediment
+- **THEN** no wake is sent before t = 30000 ms and the car starts then without a third tap
+
+#### Scenario: Cancel a deferred start
+- **WHEN** the driver taps to stop before the deferred wake
+- **THEN** the pending decision and permission are cleared and no wake is sent when the timer expires

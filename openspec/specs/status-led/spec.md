@@ -45,7 +45,7 @@ With the home network connected the LEDs SHALL be steady; else, with the access 
 - **THEN** the LEDs are steady red
 
 ### Requirement: The LEDs rest when nothing changes
-After the rest delay without a new colour, a press of the front button that Nova receives, a new warning event of the charger or a change of an LED setting, the LEDs SHALL go to the rest brightness, which may be 0 % and SHALL never exceed the normal one. Any of these SHALL bring back the normal brightness for the delay. A change of the network and the blinking itself SHALL NOT. The time of the day SHALL have no effect.
+After the rest delay without a new colour, a press of the front button that Nova receives, a badge tap while RFID is required, a new warning event of the charger or a change of an LED setting, the LEDs SHALL go to the rest brightness, which may be 0 % and SHALL never exceed the normal one. Any of these SHALL bring back the normal brightness for the delay. A change of the network and the blinking itself SHALL NOT. The time of the day SHALL have no effect.
 
 #### Scenario: Long charge
 - **WHEN** the rest delay is 60 s, the rest brightness 0 % and a charge goes on for 60 s without a change
@@ -66,6 +66,10 @@ After the rest delay without a new colour, a press of the front button that Nova
 #### Scenario: Rest brighter than normal
 - **WHEN** the brightness is 20 % and the rest brightness 50 %
 - **THEN** the LEDs rest at 20 %
+
+#### Scenario: Badge at night
+- **WHEN** RFID is required and a driver taps while the charger rests
+- **THEN** the LEDs return to normal brightness within 1000 ms, the Nova backlight wakes by the usual rule and holding the badge there does not repeat the wake
 
 ### Requirement: A fault stays visible
 During a fault, the LEDs SHALL stay at the normal brightness, and at 10 % at least. The rest delay SHALL start again when the fault ends.

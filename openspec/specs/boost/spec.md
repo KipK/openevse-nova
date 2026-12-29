@@ -80,7 +80,7 @@ A Boost SHALL be accepted when a resume would be, judged as if the Boost already
 - **THEN** it is refused with reason "nothing to boost"
 
 ### Requirement: What ends a Boost
-A Boost SHALL end at its time if it has one, at a stop command, at a change of mode, at a pause by command or by the button, when the vehicle is unplugged, and at any restart of Nova. A fault, a link cut, a controller reboot, load shedding, a slot edge, or a session limit reached SHALL NOT end it.
+A Boost SHALL end at its time if it has one, at a stop command, at a change of mode, at a pause by command or by the button, at a badge stop, when the vehicle is unplugged, and at any restart of Nova. A fault, a link cut, a controller reboot, load shedding, a slot edge, or a session limit reached SHALL NOT end it.
 
 #### Scenario: Unplugged
 - **WHEN** a Boost of 14400 s runs, the car is unplugged after 3600 s, and another car is plugged in
@@ -101,6 +101,10 @@ A Boost SHALL end at its time if it has one, at a stop command, at a change of m
 #### Scenario: Same mode again
 - **WHEN** a Boost runs in mode Solar and a client sets mode Solar again
 - **THEN** the Boost goes on
+
+#### Scenario: Stop at the charger
+- **WHEN** the driver stops a boosted charge by badge
+- **THEN** the Boost ends in the same control turn, the target is pause and a later slot cannot restart the car without new permission
 
 ### Requirement: The end of a Boost gives the charge back to the mode
 When a Boost ends without a pause, the mode SHALL decide in the same control turn, or as in "A start in progress finishes first": in a slot the charge SHALL go on without a pause; when the sun decides, "A charge handed over by the clock needs sun at once" SHALL apply; otherwise the charge SHALL pause.

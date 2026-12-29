@@ -352,3 +352,14 @@ While the firmware update gate is closed within its bound, a console `$FE`, `$FD
 #### Scenario: Update hold raised while a console resume waits
 - **WHEN** an installer's console `$FE` was accepted and waits for the link, and an update hold is raised before the link picks it
 - **THEN** no `$FE` frame is written and the answer is 409 `command_refused` with reason `firmware_update`
+
+### Requirement: The console cannot grant access
+While the RFID gate is closed Nova SHALL refuse a console `$FE` at submission and again before transmission with 409 `command_refused` and reason `rfid`. A console command SHALL never count as a remote Resume.
+
+#### Scenario: Diagnostic wake
+- **WHEN** remote start is enabled and an installer asks the console to wake a car without permission
+- **THEN** the request is refused and no wake is sent
+
+#### Scenario: Revoked before transmission
+- **WHEN** the gate closes while a console wake waits behind a poll
+- **THEN** the wake is refused before it leaves the link
