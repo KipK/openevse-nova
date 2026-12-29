@@ -191,13 +191,18 @@ fn scenario_slot_ends_no_answer() {
     next_slot_starts(&mut house);
 }
 
-/// A line that loses most frames: the start is answered or the link goes down before the 15 s, so only
-/// an answer that no known controller gives (`House::start_unanswered`) reaches them. Whatever is lost,
-/// the pause is Nova's.
+/// A line that loses most frames: before the 15 s the start is answered, the link goes down or the last
+/// reading is too old, so only an answer that no known controller gives (`House::start_unanswered`)
+/// reaches them. Whatever is lost, the pause is Nova's.
 #[test]
 fn a_noisy_line_leaves_no_start_without_an_answer_for_15_s() {
     for seed in 1u32..=300 {
         let mut house = stopped_at_the_end_of_a_slot();
+        let from = house.h.sent.len();
+        house.h.ctl.override_next("FE", Override::Mute);
+        house.command(Command::Resume);
+        let fe = house.h.index_of(from, "FE").expect("a start");
+        let sent_ms = house.h.sent[fe].at_ms;
         let mut random = seed;
         house.h.noise = core::iter::repeat_with(|| {
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -205,17 +210,16 @@ fn a_noisy_line_leaves_no_start_without_an_answer_for_15_s() {
         })
         .take(60)
         .collect();
-        let from = house.h.sent.len();
-        house.command(Command::Resume);
-        let mut down = false;
+        let mut stopped = false;
         house.run_with(20_000, |house| {
-            down |= house.closed().contains(&Gate::HeartbeatUnavailable);
-            let started = house.h.index_of(from, "FE").map(|i| house.h.sent[i].at_ms);
-            if let Some(sent_ms) = started.filter(|ms| house.h.now >= ms + 15_000) {
-                let read = house.h.active_read_ms.last();
-                let answered = read.is_some_and(|at_ms| *at_ms >= sent_ms);
-                assert!(down || answered, "seed {seed}, start at {sent_ms}");
-            }
+            stopped |= house
+                .closed()
+                .iter()
+                .any(|gate| matches!(gate, Gate::HeartbeatUnavailable | Gate::ControllerFault));
+            let read = house.h.active_read_ms.last();
+            let answered = read.is_some_and(|at_ms| *at_ms >= sent_ms);
+            let waited_ms = house.h.now - sent_ms;
+            assert!(stopped || answered || waited_ms < 15_000, "seed {seed}");
         });
         house.h.noise.clear();
         house.run(60_000);
