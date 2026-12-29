@@ -181,6 +181,7 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | Flash layout | Same partition tables as the upstream WiFi firmware, so you can switch firmware over the air in both directions |
 
 **Update the controller first if its firmware is older than 8.2.3.** Nova is not tested with older versions.
+The standard builds up to 8.2.0 have no heartbeat supervision, and Nova does not charge without it.
 Versions up to 8.2.1 also lack the boot lock, which keeps a controller that has just restarted from charging before Nova
 is ready. Nova cannot update the controller: see the
 [`open_evse`](https://github.com/OpenEVSE/open_evse) project.

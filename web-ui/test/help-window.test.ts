@@ -124,6 +124,7 @@ const pages: Record<string, [string, Topic][]> = {
   '#network': [['Help: Extra host names', 'extra_host_names']],
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
   '#access': [['Help: Badges', 'badge']],
+  '#status': [['Help: Controller firmware', 'old_controller']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
 
@@ -137,6 +138,10 @@ describe('the "?" buttons', () => {
     }));
     // Mode Solar offers Boost, which has its own "?".
     await start('#measurements', { state: { ...stateFixture('sheddingActive'), mode: 'solar' } });
+    // An old controller has its "?" on Charger status.
+    const info = infoFixture();
+    info.controller.firmware = '7.1.3';
+    fake.ws.last.sendInfo({ ...info, build: 'main', phases: 3 });
     for (const [hash, table] of Object.entries(pages)) {
       await go(hash);
       if (hash === '#charge') {

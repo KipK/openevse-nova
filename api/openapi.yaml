@@ -293,7 +293,7 @@ paths:
                       app: 0
                       other: 0
                     controller:
-                      firmware: 8.2.1
+                      firmware: 8.2.3
                       rapi: 5.1.0
                       health:
                         fault_counts: {gfci: 0, ground: 0, stuck_relay: 0}
@@ -10572,7 +10572,7 @@ components:
               app: 0
               other: 0
             controller:
-              firmware: 8.2.1
+              firmware: 8.2.3
               rapi: 5.1.0
               health:
                 fault_counts: {gfci: 0, ground: 0, stuck_relay: 0}

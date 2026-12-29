@@ -33,6 +33,12 @@ export function voltageSource(measurements: HealthState['measurements'] | undefi
   return source === 'measured' || source === 'nominal' ? source : null;
 }
 
+/** Whether the controller is older than 8.2.3, the first version with all that Nova needs. False if unreadable. */
+export function controllerTooOld(firmware = ''): boolean {
+  const [, major, minor, patch] = /^D?(\d+)\.(\d+)\.(\d+)/.exec(firmware) ?? [];
+  return Number(major) * 1e6 + Number(minor) * 1e3 + Number(patch) < 8_002_003;
+}
+
 export type Layer = 'browser' | 'nova' | 'controller' | 'syncing' | 'charger';
 
 /** Lowest current a vehicle can charge at: a lower cap is a pause. */

@@ -194,3 +194,34 @@ describe('Controller faults have a name', () => {
     expect(names).not.toContain(unknown);
   });
 });
+
+describe('Charger status and an old controller', () => {
+  const warnings = () => screen.getByText('Warnings').closest('div')!;
+  async function version(firmware: string) {
+    const info = infoFixture();
+    info.controller.firmware = firmware;
+    fake.ws.last.sendInfo(info);
+    await tick();
+  }
+
+  it('scenario_old_controller', async () => {
+    await start('charging', undefined, '#status');
+    for (const firmware of ['7.1.3.EU', 'D7.1.3', '8.2.1']) {
+      await version(firmware);
+      expect(warnings().textContent).toContain(`Controller too old (${firmware}): 8.2.3 or later needed`);
+      expect(warnings().textContent).not.toContain('No warnings');
+      expect(warnings().classList).toContain('alert');
+      expect(within(warnings()).getByRole('button', { name: /Controller firmware/ })).toBeTruthy();
+    }
+  });
+
+  it('scenario_recent_or_unreadable_version', async () => {
+    await start('charging', undefined, '#status');
+    expect(warnings().textContent).not.toContain('too old');
+    for (const firmware of ['8.2.3', '8.2.3.T2', '8.10.0', 'D9.0.0.legacy', '10.0.0', 'unknown', '']) {
+      await version(firmware);
+      expect(warnings().textContent, firmware).not.toContain('too old');
+      expect(warnings().classList, firmware).not.toContain('alert');
+    }
+  });
+});

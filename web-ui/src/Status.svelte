@@ -1,8 +1,9 @@
 <script lang="ts">
+  import Help from './Help.svelte';
   import Icon from './Icon.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
-  import { energyView, measurementView } from './lib/health';
+  import { controllerTooOld, energyView, measurementView } from './lib/health';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
@@ -15,6 +16,8 @@
   const link = $derived(health.layer === 'nova' ? undefined : state?.link);
   const missing = $derived(t('charge.missing'));
   const safety = $derived(info?.controller?.health);
+  const controller = $derived(info?.controller?.firmware);
+  const tooOld = $derived(controllerTooOld(controller));
   const counts = ['gfci', 'ground', 'stuck_relay'] as const;
   const checks = ['diode', 'vent', 'ground', 'stuck_relay', 'gfi_self_test', 'temperature', 'over_current', 'boot_lock'] as const;
 </script>
@@ -49,13 +52,19 @@
   <dl class="rows summary">
     {@render row('link', link ? t('status.' + link) : missing, link === 'up')}
     {@render row('clock', state ? t('status.' + state.clock.state) : missing, state?.clock.state === 'synced')}
-    <div class:alert={!offline && state?.warnings.length}>
+    <div class:alert={!offline && (tooOld || state?.warnings.length)}>
       <dt>{t('status.alerts')}</dt>
       <dd>
+        {#if tooOld}
+          <div class="with-help">
+            {t('status.old_controller', { version: controller! })}
+            <Help topic="old_controller" label={t('status.controller')} />
+          </div>
+        {/if}
         {#if !state}
           {missing}
         {:else if !state.warnings.length}
-          {t('status.none')}
+          {#if !tooOld}{t('status.none')}{/if}
         {:else}
           {#each state.warnings as warning (warning)}
             <div>{t('warning.' + warning)}</div>
@@ -102,7 +111,7 @@
         {@render row('id', info?.device_id)}
         {@render row('version', info?.firmware_version)}
         {@render row('build', info?.build)}
-        {@render row('controller', info?.controller?.firmware)}
+        {@render row('controller', controller)}
       </dl>
     </section>
   </div>

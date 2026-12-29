@@ -68,6 +68,10 @@
     border-radius: var(--radius) var(--radius) 0 0;
     background: var(--paper);
     color: var(--ink);
+    /* Not those of the line that holds the "?". */
+    font-weight: 400;
+    text-align: start;
+    overflow-wrap: break-word;
   }
   dialog::backdrop { background: color-mix(in srgb, var(--ink) 45%, transparent); }
   header {

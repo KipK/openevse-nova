@@ -407,7 +407,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
                 settings("nova-a1b2c3"),
                 FlashErases::default(),
                 Some(ControllerVersion {
-                    firmware: "8.2.1",
+                    firmware: "8.2.3",
                     rapi: "5.1.0",
                     health: h.ch.controller_health(),
                 }),

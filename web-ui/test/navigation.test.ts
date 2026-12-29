@@ -86,7 +86,7 @@ it('scenario_network_changes_while_status_is_open', async () => {
   fake.ws.last.sendInfo(info);
   await tick();
   expect(screen.queryByText('-78 dBm')).toBeNull();
-  expect(screen.queryByText('8.2.1')).toBeNull();
+  expect(screen.queryByText('8.2.3')).toBeNull();
   expect(screen.getByText('<b>local</b>')).toBeTruthy();
   noExtraRequests();
 });

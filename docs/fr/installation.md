@@ -8,7 +8,9 @@
 
 ## Avant d’installer Nova
 
-Votre borne contient deux programmes : Nova, et celui du **contrôleur**, la carte qui gère la sécurité électrique. Nova a besoin d’un contrôleur en **version 8.2.3 ou plus récente**. Si le vôtre est plus ancien, faites-le d’abord mettre à jour : Nova ne peut pas le faire. Une fois Nova en marche, la version est indiquée à **Version du contrôleur** dans **Réglages** > **État de la borne**.
+Votre borne contient deux programmes : Nova, et celui du **contrôleur**, la carte qui gère la sécurité électrique. Nova a besoin d’un contrôleur en **version 8.2.3 ou plus récente**. Si le vôtre est plus ancien, faites-le d’abord mettre à jour : Nova ne peut pas le faire. Une fois Nova en marche, la version est indiquée à **Version du contrôleur** dans **Réglages** > **État de la borne**, avec un avertissement si elle est trop ancienne.
+
+Avec une version plus ancienne, la charge peut rester bloquée. Ou, après une coupure de courant, elle peut partir avant que Nova n’applique vos réglages : badge, programmation, limite de courant.
 
 Si une ancienne borne lance la charge toute seule avec une minuterie réglée sur son propre écran, désactivez cette minuterie. Utilisez plutôt la [programmation](scheduled-charging.md) de Nova.
 

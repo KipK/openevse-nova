@@ -244,6 +244,7 @@
   "status.build": "Build",
   "status.controller": "Controller firmware",
   "status.alerts": "Warnings",
+  "status.old_controller": "Controller too old ({version}): 8.2.3 or later needed",
   "status.none": "No warnings",
   "charge.warnings.one": "{count} warning",
   "charge.warnings.other": "{count} warnings",

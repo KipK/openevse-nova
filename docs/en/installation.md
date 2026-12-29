@@ -8,7 +8,9 @@
 
 ## Before you install Nova
 
-Your charger holds two programs: Nova, and the one of the **controller**, the board that handles the electrical safety. Nova needs a controller of **version 8.2.3 or later**. If yours is older, have it updated first: Nova cannot do it. Once Nova runs, the version is under **Controller firmware** in **Settings** > **Charger status**.
+Your charger holds two programs: Nova, and the one of the **controller**, the board that handles the electrical safety. Nova needs a controller of **version 8.2.3 or later**. If yours is older, have it updated first: Nova cannot do it. Once Nova runs, the version is under **Controller firmware** in **Settings** > **Charger status**, with a warning if it is too old.
+
+With an older version, charging can stay blocked. Or, after a power cut, it can start before Nova applies your settings: badge, schedule, current limit.
 
 If an older charger starts charging by itself with a timer set on its own display, turn that timer off. Use Nova's [schedule](scheduled-charging.md) instead.
 

@@ -1461,7 +1461,7 @@ fn no_info_document_holds_a_stored_password() {
         settings("nova-010101"),
         FlashErases::default(),
         Some(ControllerVersion {
-            firmware: "8.2.1",
+            firmware: "8.2.3",
             rapi: "5.1.0",
             health: unread_health(),
         }),

@@ -244,6 +244,7 @@
   "status.build": "Build",
   "status.controller": "Version du contrôleur",
   "status.alerts": "Avertissements",
+  "status.old_controller": "Contrôleur trop ancien ({version}) : 8.2.3 minimum",
   "status.none": "Aucun avertissement",
   "charge.warnings.one": "{count} alerte",
   "charge.warnings.other": "{count} alertes",
