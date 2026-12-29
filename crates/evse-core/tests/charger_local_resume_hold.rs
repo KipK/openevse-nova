@@ -12,6 +12,7 @@ use charger_support::{by_nova, ChargerHarness, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, TapEffect, MIN_OFF_MS,
 };
+use evse_core::constraints::Gate;
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
 
@@ -323,10 +324,34 @@ fn a_press_consumed_by_a_local_wake_is_not_taken_back() {
     assert_eq!(h.ctl.state, 0x03);
 }
 
+/// A gate that is more than a wait closes before the `$FE`: the next press asks for the start again
+/// and is refused, it does not pause.
+#[test]
+fn a_press_after_a_resume_that_a_gate_stopped_is_refused() {
+    let mut h = paused_by_the_button();
+    let (from, events) = (h.sent.len(), h.events.len());
+    let an = h.ctl.press_button(h.now, false);
+    h.receive(&an);
+    h.set_installer_max(0);
+    let an = h.ctl.press_button(h.now, false);
+    h.inject(&an);
+    let actions = button_events(&h, events);
+    let [ButtonAction::Resumed, ButtonAction::ResumeRefused(gates)] = actions[..] else {
+        panic!("{actions:?}");
+    };
+    assert!(gates.contains(Gate::InstallerConfigInvalid));
+    assert_eq!(wake_frames(&h, from), 0);
+    // The first press ended the user pause: the charge starts by itself once allowed.
+    h.set_installer_max(32_000);
+    h.advance(120_000);
+    assert_eq!(h.count(from, "FE"), 1);
+    assert_eq!(h.ctl.state, 0x03);
+}
+
 #[test]
 fn a_reboot_after_a_press_without_the_hold_still_resumes() {
-    // Control: without the hold the press's resume survives the reboot (charge-control
-    // D5: a cancelled resume leaves no pause), so Nova releases the boot lock.
+    // Control: without the hold the press's resume survives the reboot, so Nova releases the
+    // boot lock.
     let mut h = paused_by_the_button();
     let from = h.sent.len();
     let an = h.ctl.press_button(h.now, false);

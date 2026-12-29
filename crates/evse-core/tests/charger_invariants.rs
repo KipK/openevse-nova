@@ -2177,11 +2177,10 @@ fn regression_unseen_reboot_from_the_enable_0x00_phase_starts_the_window() {
     );
 }
 
-/// Regression (CI 48844887270, "FE at 65000 ends an external stop of 5000 without a
-/// resume"): on a cut line Nova's user-pause `$FS` is lost; the line comes back and, in the
+/// Regression (CI 48844887270, a `$FE` at 65000 for a stop at 5000 that no resume had ended): on a cut line Nova's user-pause `$FS` is lost; the line comes back and, in the
 /// same ms, a press sleeps the charging controller. Its `$AT FE` reaches Nova with that
 /// `$FS` still pending, which reads the same as the `$FS` with its reply lost: the sleep is
-/// Nova's (spec "Unexplained stops are respected", design D5 "Attribution"), and Off → Normal
+/// Nova's (spec "Pause ownership survives a link cut", design D5 "Attribution"), and Off → Normal
 /// may resume it once the minimum off time has run. The oracle ordered run frames against
 /// transitions by ms only, so a `$FS` sent in the press's ms did not count as before it.
 /// Either way it is a user pause (change `m4-unlock-every-pause`, D1), which Off → Normal ends once.
@@ -2669,4 +2668,37 @@ fn regression_a_late_at_does_not_tell_the_outcome_of_a_wake() {
     let counts = RefCell::new(Counts::default());
     run_harness(h, ops, &counts).unwrap();
     assert_eq!(counts.into_inner().cases, 1);
+}
+
+/// Accepted limit (owner, 2026-12-29): the first reading of a run is the 0x00 of a wake that the
+/// previous one sent. The relay closes unseen and a reboot opens it: the minimum off time runs from
+/// Nova's start at 60 s, not from the opening at 64 s.
+#[test]
+fn a_reboot_after_an_unseen_wake_of_the_previous_run_does_not_restart_the_off_time() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.boot_lock_enabled = false;
+    let mut h = harness(ctl, false, 0);
+    h.start();
+    for op in [
+        Op::Cmd(Command::SetMode(Mode::Off)),
+        Op::Advance(60_000),
+        Op::Cmd(Command::SetMode(Mode::Normal)),
+        Op::RestartNova,
+        Op::Cut(4_000),
+        Op::Reboot {
+            asleep: true,
+            notice: true,
+            boot_lock: true,
+        },
+    ] {
+        apply(&mut h, op);
+    }
+    assert_eq!((h.nova_start_ms, h.first_seen_state), (60_000, Some(0x00)));
+    let opened = h.ctl.transitions.iter().find(|t| t.cause == Cause::Boot);
+    assert_eq!(opened.map(|t| (t.from, t.at_ms)), Some((0x03, 64_000)));
+    let from = h.sent.len();
+    h.advance(60_000);
+    let sb = h.index_of(from, "SB").expect("its lock is released");
+    assert_eq!(h.sent[sb].at_ms, 90_000);
 }

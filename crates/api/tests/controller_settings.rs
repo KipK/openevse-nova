@@ -528,6 +528,36 @@ fn scenario_start_not_heard() {
     }
 }
 
+/// The controller restarts unheard during a shedding pause, starts its charge, and is stopped at its
+/// own button: only the report of that stop arrives, over a link that is down. It is held.
+#[test]
+fn a_stop_at_the_button_after_a_start_not_heard_is_a_user_pause() {
+    let mut h = idle(false);
+    shed_above_9_kw(&mut h);
+    h.ctl.ev_flag = true;
+    h.ctl.state = 0x03;
+    h.ctl.awake_state = 0x03;
+    read_house(&mut h, 12_000);
+    h.advance(10_000);
+    assert_eq!((h.ctl.state, h.status()), (0xFE, by_nova(PauseCause::Gate)));
+    restart(&mut h);
+    h.ctl.mute = true;
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    assert!(h.ch.controller_restarting());
+    let _lost = h.ctl.reboot(h.now, 0x03);
+    let stop = h.ctl.press_button(h.now, false);
+    assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
+    h.receive(&stop);
+    h.ctl.mute = false;
+    let from = h.sent.len();
+    for _ in 0..40 {
+        read_house(&mut h, 1_000);
+        h.advance(5_000);
+    }
+    assert_eq!((h.health(), h.status()), (Health::Up, BY_USER));
+    assert_eq!(h.wakes_from(from).count(), 0);
+}
+
 // ---- random operations -----------------------------------------------------------------------
 
 /// What happens around the commands.
@@ -613,6 +643,16 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+fn shed_above_9_kw(h: &mut ChargerHarness) {
+    h.grid = Some(Grid::new(Settings {
+        enabled: true,
+        power_limit_w: 9_000,
+        rise_filter_s: 0,
+        ..Settings::DISABLED
+    }));
+    read_house(h, 1_000);
+}
+
 /// The next control turn reads `power_w` from the grid meter.
 fn read_house(h: &mut ChargerHarness, power_w: i32) {
     let reading = RawReading::live(Ok(power_w * 1_000), h.now);
@@ -659,9 +699,30 @@ struct Reached {
     pause: bool,
     shed: bool,
     start: bool,
-    /// A press woke the controller before the pause was confirmed again after a command: Nova undoes it,
-    /// as during a cut. How many resumes were decided before it.
-    undone_press: Option<usize>,
+    undone_press: Option<UndonePress>,
+}
+
+/// A press ended a user pause before Nova confirmed the pause again after a command: Nova undoes the
+/// wake, as during a cut, and goes on with the pause.
+struct UndonePress {
+    /// Before the press.
+    transitions: usize,
+    pauses: usize,
+    resumes: usize,
+}
+
+impl UndonePress {
+    /// Nova's `$FS` followed the wake, and nothing replaced that pause since: no resume, no other pause,
+    /// no sleep but Nova's, which it asks for again after a restart of the controller.
+    fn holds(&self, h: &ChargerHarness) -> bool {
+        let mut sleeps = h.ctl.transitions[self.transitions..]
+            .iter()
+            .filter(|t| t.to == 0xFE)
+            .peekable();
+        sleeps.peek().is_some()
+            && sleeps.all(|t| t.cause == Cause::Nova)
+            && (h.pauses.len(), h.resumes.len()) == (self.pauses, self.resumes)
+    }
 }
 
 fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
@@ -699,8 +760,13 @@ fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
                 reached.pause |= matches!(during, Around::Pause);
                 reached.shed |= h.grid.is_some() && matches!(during, Around::House(12_000));
             }
-            if matches!(during, Around::Press) && h.ctl.state == 0xFE {
-                reached.undone_press = Some(h.resumes.len());
+            let wakes = matches!(during, Around::Press) && h.ctl.state == 0xFE;
+            if wakes && h.user_pause_truth().is_some() {
+                reached.undone_press = Some(UndonePress {
+                    transitions: h.ctl.transitions.len(),
+                    pauses: h.pauses.len(),
+                    resumes: h.resumes.len(),
+                });
             }
             happen(h, during);
             h.pump();
@@ -755,13 +821,7 @@ struct Seen {
 fn run(boot_lock: bool, shed: bool, ops: Vec<Op>, seen: &mut Seen) -> Result<(), TestCaseError> {
     let mut h = idle(boot_lock);
     if shed {
-        h.grid = Some(Grid::new(Settings {
-            enabled: true,
-            power_limit_w: 9_000,
-            rise_filter_s: 0,
-            ..Settings::DISABLED
-        }));
-        read_house(&mut h, 1_000);
+        shed_above_9_kw(&mut h);
     }
     h.ctl.ev_flag = true;
     h.ctl.other_level_max_a = 32;
@@ -784,7 +844,7 @@ fn run(boot_lock: bool, shed: bool, ops: Vec<Op>, seen: &mut Seen) -> Result<(),
             h.status() != BY_USER
                 || h.user_pause_truth().is_some()
                 || pressed_asleep(&h)
-                || reached.undone_press == Some(h.resumes.len()),
+                || reached.undone_press.as_ref().is_some_and(|p| p.holds(&h)),
             "a pause that nobody asked for, after {}",
             context
         );

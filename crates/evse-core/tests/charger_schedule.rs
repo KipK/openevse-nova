@@ -205,8 +205,18 @@ fn a_noisy_line_leaves_no_start_without_an_answer_for_15_s() {
         })
         .take(60)
         .collect();
+        let from = house.h.sent.len();
         house.command(Command::Resume);
-        house.run(20_000);
+        let mut down = false;
+        house.run_with(20_000, |house| {
+            down |= house.closed().contains(&Gate::HeartbeatUnavailable);
+            let started = house.h.index_of(from, "FE").map(|i| house.h.sent[i].at_ms);
+            if let Some(sent_ms) = started.filter(|ms| house.h.now >= ms + 15_000) {
+                let read = house.h.active_read_ms.last();
+                let answered = read.is_some_and(|at_ms| *at_ms >= sent_ms);
+                assert!(down || answered, "seed {seed}, start at {sent_ms}");
+            }
+        });
         house.h.noise.clear();
         house.run(60_000);
         assert_eq!(house.h.status(), WAITS, "seed {seed}");

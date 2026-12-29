@@ -276,6 +276,8 @@ pub struct ChargerHarness {
     pub first_seen_state: Option<u8>,
     /// Index in the fake's transitions of the first one after that first reading.
     pub first_seen_transition: usize,
+    /// That first reading showed a wake of the previous run under way: 0x00, no boot lock.
+    first_seen_waking: bool,
     /// Drain events after every call (the default); off for overflow scenarios.
     pub drain: bool,
     /// Deliver the controller's answer to a frame as one rx chunk (merged lines).
@@ -427,6 +429,7 @@ impl ChargerHarness {
             sleeps_read: Vec::new(),
             nova_start_ms: 0,
             first_seen_state: None,
+            first_seen_waking: false,
             first_seen_transition: 0,
             drain: true,
             merge_rx: false,
@@ -1195,6 +1198,7 @@ impl ChargerHarness {
         if self.first_seen_state.is_none() && self.ch.link().snapshot().state.is_some() {
             self.first_seen_state = Some(self.ctl.state);
             self.first_seen_transition = self.ctl.transitions.len();
+            self.first_seen_waking = self.ctl.state == 0x00 && !self.ctl.boot_locked;
             self.judge_handover();
             self.judge_first_reading();
         }
@@ -1591,6 +1595,20 @@ impl ChargerHarness {
             .map(|(_, t)| t.at_ms)
     }
 
+    /// Accepted limit (owner, 2026-12-29): the relay closed from the 0x00 that this run read first and
+    /// opened at `opened_ms`, with no awake state read in between, so the off time runs from Nova's
+    /// start only.
+    fn ends_an_unseen_wake_of_the_previous_run(&self, opened_ms: u64) -> bool {
+        let read = self.nova_start_ms..=opened_ms;
+        self.first_seen_state.is_some()
+            && self.first_seen_waking
+            && matches!(
+                &self.ctl.transitions[self.first_seen_transition..],
+                [closes, opens, ..] if closes.to == 0x03 && opens.at_ms == opened_ms
+            )
+            && !self.active_read_ms.iter().any(|at_ms| read.contains(at_ms))
+    }
+
     /// A temporary limit runs now.
     fn temporary_active(&self) -> bool {
         self.temporary
@@ -1933,7 +1951,10 @@ impl ChargerHarness {
             );
             // With the oracles of `crash`, they judge the relay openings.
             let opened_ms = match self.crashes {
-                None => self.last_relay_open_ms().unwrap_or(0),
+                None => self
+                    .last_relay_open_ms()
+                    .filter(|opened_ms| !self.ends_an_unseen_wake_of_the_previous_run(*opened_ms))
+                    .unwrap_or(0),
                 Some(_) => 0,
             };
             let window_from = opened_ms.max(self.nova_start_ms);

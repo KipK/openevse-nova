@@ -857,7 +857,7 @@ fn a_badge_start_under_load_shedding_is_kept() {
     assert_eq!(fe(&house, from), 1);
 }
 
-/// The start ends an unexplained stop, although a cancelled start would give it back.
+/// The start ends an unexplained stop for good, before its own current allows it.
 #[test]
 fn a_badge_start_under_load_shedding_ends_an_unexplained_stop() {
     let mut house = charging();

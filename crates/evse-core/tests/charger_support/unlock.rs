@@ -54,6 +54,11 @@ impl ChargerHarness {
                 "unlock at {now} with {gate:?} closed"
             );
         }
+        assert!(
+            self.installer_max_ma >= MIN_LIMIT_MA,
+            "unlock at {now} with an installer maximum of {} mA",
+            self.installer_max_ma
+        );
         assert!(self.no_press_acts(), "unlock at {now}, not its button");
         assert!(self.ctl.boot_locked, "second unlock of a boot at {now}");
         // By the order of the frames, within one ms too: the `$GS` behind the last status reading

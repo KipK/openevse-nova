@@ -595,8 +595,8 @@ impl Charger {
     /// gives core 0's upload number, 0 for none, before every input call (a level, like
     /// [`Charger::hold_local_resume`]). While a number is given and less than
     /// [`HOLD_MAX_MS`] has passed since the charger first saw it, the gate "firmware update"
-    /// is closed: the target is a pause, resumes are refused, a pending resume decision is
-    /// cancelled and the debug console's `$FE`, `$FD` and `$FR` are refused. A new number
+    /// is closed: the target is a pause, resumes are refused, a pending resume decision becomes
+    /// Nova's own pause and the debug console's `$FE`, `$FD` and `$FR` are refused. A new number
     /// restarts the bound; the same number given again after a 0 does not. That relies on
     /// the firmware's upload numbers (`mailbox.next_upload()`) being unique within a boot:
     /// the same number again is the same upload, a retry of a stale value, never a new one.
@@ -1327,19 +1327,9 @@ impl Charger {
             let newly = self.obs.last_rc.is_none_or(|p| {
                 p.sent_at_ms != c.sent_at_ms || p.op != c.op || p.outcome != c.outcome
             });
-            if newly {
-                match (c.op, c.outcome) {
-                    (RunOp::Sleep, RunOutcome::Accepted)
-                        if state.is_some_and(|s| s.value == STATE_SLEEPING) =>
-                    {
-                        self.run.pause_accepted_while_sleeping();
-                    }
-                    (RunOp::Sleep, _) => {}
-                    (RunOp::Enable, outcome) => {
-                        self.run.resume_answered();
-                        self.wake.enable_answered(outcome == RunOutcome::Accepted);
-                    }
-                }
+            if newly && c.op == RunOp::Enable {
+                self.run.resume_answered();
+                self.wake.enable_answered(c.outcome == RunOutcome::Accepted);
             }
         }
         if let Some(o) = state.filter(|o| Some(*o) != self.obs.last_state) {
@@ -1386,8 +1376,9 @@ impl Charger {
             self.run
                 .asleep_with_the_relay(now, o.value == STATE_SLEEPING && relay_closed);
             if o.value == STATE_SLEEPING && self.run.in_cut {
+                // A restart explains a wake, not a stop.
                 self.run
-                    .sleep_reported_while_down(rc, was_asleep, no_local_press);
+                    .sleep_reported_while_down(rc, was_asleep, self.no_local_press());
             }
         }
         self.obs.last_rc = rc;
@@ -2020,12 +2011,7 @@ impl Charger {
                 if something {
                     // A second press before the frame is taken keeps the first one's undo:
                     // it is what the hold must restore.
-                    // Unless that one ended nothing: this one may.
-                    self.button_resume_undo = self
-                        .button_resume_undo
-                        .filter(|first| *first == UserIntent::Pause)
-                        .or(self.run.before_resume())
-                        .or(self.button_resume_undo);
+                    self.button_resume_undo = self.button_resume_undo.or(self.run.before_resume());
                     self.end_reached_limit();
                     self.wake.user_resume();
                     self.decide_resume();

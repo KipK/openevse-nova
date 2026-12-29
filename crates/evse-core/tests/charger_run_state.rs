@@ -1438,9 +1438,11 @@ fn scenario_own_pause_lost_then_a_reboot_into_the_boot_lock() {
     assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
     assert_eq!(h.wakes_from(from).count(), 0);
     assert_eq!(h.ctl.state, 0xFE);
+    let from = h.sent.len();
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(3 * MIN_OFF_MS);
-    assert_eq!(h.ctl.state, 0x03, "leaving Off starts it");
+    assert_eq!(h.count(from, "FE"), 1, "leaving Off starts it");
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
 // ---- `m2-stop-while-resyncing`: the cut lasts until the link is synced or a reboot is handled
@@ -2117,9 +2119,15 @@ fn scenario_pause_after_a_boot_lock_release_whose_relay_closure_was_not_seen() {
 fn pause_after_a_boot_lock_release_of_a_controller_last_read_asleep() {
     let mut h = charging_local_button();
     local_stop(&mut h);
-    let boot = h.ctl.boot(h.now, true);
-    h.inject(&boot);
-    h.advance(60_000);
+    h.advance(61_000);
+    // Its `$AT 00` is lost: read, it would start the off time.
+    let notice = h.ctl.reboot(h.now, 0xFE);
+    h.receive(&notice);
+    // Up to the resync, before the `$FS` of the pause: with it accepted, the link would read again
+    // before another one.
+    while h.health() != Health::Up {
+        assert!(h.step());
+    }
     let _lost = h.ctl.press_button(h.now, false);
     assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
     h.ctl.drop_next_at = true;
@@ -2133,8 +2141,13 @@ fn pause_after_a_boot_lock_release_of_a_controller_last_read_asleep() {
     h.set_installer_max(0);
     h.advance_until(3000, |h| h.index_of(from, "FS").is_some());
     assert!(!h.ctl.drop_next_at, "the `$AT fe` was lost");
-    let fs = h.index_of(from, "FS").unwrap();
-    let fs_at = h.sent[fs].at_ms;
+    let frames = h.bodies_from(from);
+    assert_eq!(
+        frames[..4],
+        ["SY", "SC 16 V", "SB", "FS"],
+        "no reading between"
+    );
+    let fs_at = h.sent[from + 3].at_ms;
     h.set_installer_max(32_000);
     assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
 }

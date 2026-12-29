@@ -380,11 +380,6 @@ impl RunLatches {
         self.nova_paused = true;
     }
 
-    /// Nova's `$FS` accepted while the controller already sleeps.
-    pub(crate) fn pause_accepted_while_sleeping(&mut self) {
-        self.nova_paused = true;
-    }
-
     /// Nova's `$FE` got a final answer (`$OK` or `$NK`): the resume decision is consumed,
     /// whether or not the controller woke up. Nova does not repeat it on its own (review
     /// S2); a new decision (command, button, a new Nova pause and its dwell) does.

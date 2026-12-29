@@ -350,7 +350,8 @@ pub enum PauseCause {
     /// `resume_at_ms` is its end. At power-on with the boot lock this holds the
     /// controller in 0x00 for up to 60000 ms.
     MinOffTime,
-    /// Nova decided to resume and the controller has not answered `$FE` yet.
+    /// Nova decided to resume: until the controller answers `$FE`, and then until the next reading
+    /// shows whether it woke.
     Resuming,
 }
 
