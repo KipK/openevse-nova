@@ -40,6 +40,7 @@ describe('fixtures', () => {
     for (const [name, s] of Object.entries<any>(fixtures.states)) {
       const caps = Object.values<number | null>(s.limits.caps).filter((c): c is number => c !== null);
       // permitted_ma is the minimum of the active caps (the contract's Caps description); a closed installer record has no cap
+      if (s.vehicle_wake === 'short') caps.push(8000);
       if (caps.length) expect(Math.min(...caps), name).toBe(s.limits.permitted_ma);
       expect(['claimed', 'unclaimed', 'recovery_required']).toContain(s.installer.pin_status);
     }

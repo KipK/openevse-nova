@@ -91,7 +91,7 @@ A wake SHALL be watched from an accepted or unanswered `$FE` or `$SB`, a fault r
 ## ADDED Requirements
 
 ### Requirement: Leaving mode Off is a resume
-A mode change from Off to another mode accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop; with a gate closed other than for lack of sun or for the schedule it SHALL end only a user pause. No other mode change SHALL end a pause, except as "Choosing mode Solar or Scheduled ends a user pause" says. Nova SHALL NOT change the persisted mode itself. A resume decision cancelled before its `$FE` (not one that waits for the sun or the schedule) SHALL leave the external stop latched.
+A mode change from Off to another mode accepted with every other gate open, on a controller not reported disabled, SHALL count as a resume decision that also ends an external stop; with a gate closed other than for lack of sun or for the schedule it SHALL end only a user pause. Nova SHALL NOT change the persisted mode itself. A resume decision cancelled before its `$FE` (not one that waits for the sun or the schedule) SHALL leave the external stop latched.
 
 #### Scenario: Normal after Off resumes an external stop
 - **WHEN** the status is "paused externally" because Nova started with the controller asleep, and the user sets mode Off then mode Normal more than 30000 ms after the off time started, with every gate open

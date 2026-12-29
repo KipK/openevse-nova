@@ -1,3 +1,20 @@
+## MODIFIED Requirements
+
+### Requirement: State lists every current cap
+The state SHALL include `limits.caps` with one member per cap source (`comms_loss`, `cable`, `controller_max`, `installer`, `user`, `load_shedding`, `solar`), each the value in mA that entered the minimum, stale-safe values included, or null when that cap is not active. The minimum of the non-null members SHALL equal `permitted_ma`, except while `vehicle_wake` is `short`: `permitted_ma` is then the lower of it and 8000, and `binding` still names the lowest cap.
+
+#### Scenario: Cable below the user limit
+- **WHEN** the cable rating is 13000 mA, the user limit 16000 mA and the installer maximum 32000 mA, link up, shedding disabled, mode Normal
+- **THEN** `caps` has cable 13000, user 16000, installer 32000, `comms_loss` null, `load_shedding` null, `solar` null, and `permitted_ma` is 13000
+
+#### Scenario: Caps agree with the permitted current
+- **WHEN** any combination of cap inputs is resolved, without a short charge at plug-in
+- **THEN** the minimum of the non-null caps equals `permitted_ma`
+
+#### Scenario: Load shedding binds
+- **WHEN** the load shedding cap is 11000 mA and every other cap is higher
+- **THEN** `caps.load_shedding` is 11000, `binding` is `load_shedding` and `permitted_ma` is 11000
+
 ## ADDED Requirements
 
 ### Requirement: Wake options in the API

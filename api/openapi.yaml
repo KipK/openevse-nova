@@ -8193,7 +8193,8 @@ components:
       description: |
         Every current cap, each the value in mA that entered the minimum (a stale reading's safe
         value included) or `null` when that cap is not active. The minimum of the non-null members
-        equals `limits.permitted_ma`, so a client never recomputes caps.
+        equals `limits.permitted_ma`, so a client never recomputes caps. Only while `vehicle_wake`
+        is `short` may `permitted_ma` be lower: 8000 at most, which is no cap.
       properties:
         comms_loss:
           type: [integer, "null"]
