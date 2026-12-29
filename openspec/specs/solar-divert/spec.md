@@ -342,14 +342,14 @@ A start SHALL be in progress from the moment a `$FE` or `$SB` of Nova's own is s
 - **THEN** the start stays in progress until the next reading after that time, then `$FS` is sent
 
 ### Requirement: Mode Solar always decides the charge it finds
-Choosing mode Solar during a charge SHALL apply the surplus from the first control turn: lower current at once, hold, then pause, whoever started the charge. When the controller is read awake without a vehicle (state 0x01), there is no charge to hold: choosing mode Solar, or a change of settings that enters it again, SHALL set the solar cap to 0 mA until a steady surplus. A start of Nova's in progress SHALL go on.
+Choosing mode Solar during a charge SHALL apply the surplus from the first control turn: lower current at once, hold, then pause, whoever started the charge. When the controller is read awake without a vehicle (state 0x01), there is no charge to hold: choosing mode Solar, or a change of settings that enters it again, SHALL set the solar cap to 0 mA until a steady surplus. A start of Nova's in progress SHALL go on, and a change of settings SHALL let the short charge of `vehicle-wake` go on.
 
 #### Scenario: No sun
 - **WHEN** a charge runs at 16 A in mode Normal, the grid imports 4000 W and the user chooses Solar
 - **THEN** the current falls to 6 A within one control turn and charging pauses after the hold time
 
 #### Scenario: Car plugged at night
-- **WHEN** the mode is Solar, there is no surplus and a vehicle is plugged in
+- **WHEN** the mode is Solar, the short charge of `vehicle-wake` is off, there is no surplus and a vehicle is plugged in
 - **THEN** no current is offered and no charge starts
 
 #### Scenario: No vehicle yet

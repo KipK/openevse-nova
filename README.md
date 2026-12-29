@@ -294,6 +294,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] MQTT topics and device discovery (optional): Nova appears in Home Assistant by itself, and can be controlled from it ([guide](docs/en/home-assistant.md)); checked with a real Home Assistant, on a charger without a vehicle
 - [x] Settings stored field by field in flash, so that a new optional setting needs no conversion; checked on a dev board and on a test charger
 - [x] Vehicle data over MQTT (battery level, range, time left, the car's own limit), with a charge limit in state of charge or in range, km or miles ([guide](docs/en/vehicle.md)); checked with values sent by hand on a charger without a vehicle, not yet with a real vehicle
+- [x] Vehicles that fall asleep while they wait (optional): Nova briefly switches the signal to the car off when a charge does not start, and can charge for 30 s at plug-in; both off by default ([guide](docs/en/vehicle.md#charging-does-not-resume)); the short charge checked with a real vehicle on a test charger, the wake only with a simulated car
 - [ ] Meter input over the HTTP API
 - [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it
 

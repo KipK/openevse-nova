@@ -364,7 +364,7 @@ While the target is a pause (pause, Off or a closed gate), Nova SHALL send `$SC 
 - **THEN** `$SC 10 V` is the next command sent, ahead of polls and a due pulse; a cap of 0 A gives `$SC 6 V`, and a cap raised back to 16 A sends nothing while paused
 
 ### Requirement: Run state reconciliation
-Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. Nova SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. Nova SHALL send neither `$FS` nor `$FE` to a disabled (0xFF) or faulted controller, SHALL NOT send `$FD`, and SHALL NOT attempt to clear a fault.
+Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 1000 ms while the controller is observed active after it. It SHALL resume with `$FE` only for a run target marked wake, once its current is applied and the boot lock released, while the controller sleeps (0xFE) or was paused by Nova. Except as `vehicle-wake` says, it SHALL send no `$FD`, and neither `$FS` nor `$FE` to a disabled controller (0xFF). It SHALL send neither to a faulted one, nor try to clear a fault.
 
 #### Scenario: Pause requested
 - **WHEN** the target becomes "pause" and the controller state is 0x03
@@ -395,7 +395,7 @@ Nova SHALL pause with `$FS` to match a pause target, re-sent at most once per 10
 - **THEN** `$FE` is sent once in the same generation
 
 #### Scenario: Disabled controller is left alone
-- **WHEN** the controller reports state 0xFF and the target is "pause", then "run at 16 A" with wake
+- **WHEN** the controller reports state 0xFF, not from a `$FD` of `vehicle-wake`, and the target is "pause", then "run at 16 A" with wake
 - **THEN** neither `$FS` nor `$FE` is sent
 
 ### Requirement: A resume with a final answer is not repeated
@@ -455,11 +455,15 @@ Except as "One path carries installer commands" says, the link SHALL offer no op
 - **THEN** no emitted frame body starts with `SC` and ends with `M`, and no `SC <n>` frame without `V` is emitted
 
 ### Requirement: Link output invariants
-For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); every `$SY a b` SHALL have a = configured interval and b = 6.
+For any sequence of inputs, every `$SC <n> V` SHALL have n ≤ the target current in force when sent; no `$FE` SHALL be sent unless the target in force is a fresh current-generation run target marked wake; no `$FS` SHALL be sent from another generation's target (except the immediate re-send after `$AB`); no `$FD` SHALL be sent unless `vehicle-wake` allows it; every `$SY a b` SHALL have a = configured interval and b = 6.
 
 #### Scenario: Random operation sequences
 - **WHEN** random byte streams, ticks, targets (hold, plain, wake), generations, feature requests and controller boots (also split: serial port open, `$AT 00`, `$AB`, with frames buffered until `$AB`) are applied
-- **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165`, `$SY 0 x` or `$FD` is ever emitted
+- **THEN** every invariant holds, no pulse is sent while down or with a stale target, and no `$SY 165` or `$SY 0 x` is ever emitted, nor any `$FD` without a target that asks for a switch-off
+
+#### Scenario: Random operation sequences with switch-offs
+- **WHEN** the same inputs are applied with targets that ask for a switch-off of 10 s or 30 s
+- **THEN** every invariant holds, each `$FD` is the next frame after a `$GS` answer that shows state 0xFE with the relay open, at most 50 ms after it, the relay of the controller is open when it processes it, and no `$FE` follows a `$FD` before the time asked
 
 ### Requirement: Link output invariants for the boot lock release
 For any sequence of inputs, no `$SB` SHALL be sent while the target is hold, absent or of another generation, or a pause (exception: "A paused controller may be unlocked asleep"), after a received `$AT 00` with the boot-lock flag until that reboot is handled, or as a retry into a booting controller without a `$GS` answered since the unanswered `$SB`.

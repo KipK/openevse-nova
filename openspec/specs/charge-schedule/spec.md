@@ -129,10 +129,10 @@ A change to mode Scheduled SHALL be refused, with nothing changed, while the sch
 - **THEN** the schedule gate is closed, nothing charges, and modes Normal, Solar and Off are accepted
 
 ### Requirement: Mode Scheduled charges in the slots
-In mode Scheduled and in a slot, once the delay of "A slot can start after a random delay" has passed, Nova SHALL decide as in mode Normal. Outside every slot, without the sun option, the gate "waiting for the schedule" SHALL be closed. At the end of a slot the charge SHALL pause; at the start of the next one it SHALL resume by the rules of a pause by Nova.
+In mode Scheduled and in a slot, once the delay of "A slot can start after a random delay" has passed, Nova SHALL decide as in mode Normal. Outside every slot, without the sun option, the gate "waiting for the schedule" SHALL be closed, except during the short charge of `vehicle-wake`. At the end of a slot the charge SHALL pause; at the start of the next one it SHALL resume by the rules of a pause by Nova.
 
 #### Scenario: Plugged in the evening
-- **WHEN** the mode is Scheduled with a slot 22:00 to 06:00 and a car is plugged in at 19:00
+- **WHEN** the mode is Scheduled with a slot 22:00 to 06:00, the short charge of `vehicle-wake` is off, and a car is plugged in at 19:00
 - **THEN** it is paused by Nova for the gate "waiting for the schedule", and with no random start window, charging starts between 22:00:00 and 22:01:00
 
 #### Scenario: End of the slot
