@@ -108,8 +108,8 @@ pub fn restart_waits_for_reset(latch: Latch, complete: bool, stalled: bool) -> b
 /// core 1 ran after the snapshot the `config` task last observed may already be answered 200
 /// (core 1 publishes before it wakes the handler), and its change must reach flash before the
 /// reset. The `config` task observes the same snapshot again, which changes nothing. Then
-/// `ConfigManager::user_write_due`: a write in flight, a change of mode due, or a session limit
-/// that became reached.
+/// `ConfigManager::user_write_due`: a write in flight, a change of mode due, a session limit that
+/// became reached, or any change while [`restart_allows_user_write`] allows its write.
 pub fn restart_waits_for_user_write(
     config: &mut ConfigManager,
     latest: Option<(&UserSettings, Option<SessionLimitView>)>,
@@ -119,6 +119,27 @@ pub fn restart_waits_for_user_write(
         config.observe_user(now_ms, settings, limit.map(|view| view.limit));
     }
     config.user_write_due(now_ms)
+}
+
+/// At each check of a restart, before [`restart_waits_for_user_write`]: a user write that waits for
+/// its delay (limits, session limit, schedule) or its rate limit (mode) is due at once, if it starts
+/// while [`RESTART_WRITE_MIN_LEFT_MS`] are left (`m4-restart-saves-settings` D1, D2). `remaining_ms`
+/// is [`SettleWait::remaining_ms`] at `now_ms`. `ready`: the storage can be written, and the
+/// configuration has seen the state as of the request and every command applied since, so that no
+/// older setting is stored.
+pub fn restart_allows_user_write(
+    config: &mut ConfigManager,
+    now_ms: u64,
+    remaining_ms: u64,
+    ready: bool,
+) {
+    config.restart_allows_user_write(last_start_ms(now_ms, remaining_ms).filter(|_| ready));
+}
+
+/// The last moment at which a write may start before a restart; `None` once it has passed.
+fn last_start_ms(now_ms: u64, remaining_ms: u64) -> Option<u64> {
+    let spare_ms = remaining_ms.checked_sub(RESTART_WRITE_MIN_LEFT_MS)?;
+    Some(now_ms.saturating_add(spare_ms))
 }
 
 /// The wait of a restart a user asked for (installer restart, a firmware switch): long enough for
@@ -257,7 +278,7 @@ impl SettleWait {
 }
 
 /// Least time left in the restart's bound to ask for the meter flush, or to start a step of the
-/// session history. An Off commanded during it is stored in that
+/// session history or a user write that is not urgent. An Off commanded during it is stored in that
 /// time, even behind a slow meter store (`m4-restart-waits` D2).
 pub const RESTART_WRITE_MIN_LEFT_MS: u64 = 5_000;
 
@@ -341,11 +362,7 @@ impl EnergyFlush {
         remaining_ms: u64,
     ) -> bool {
         let over = self != EnergyFlush::Undecided && !self.waits(config, t_req_ms);
-        let until_ms = remaining_ms
-            .checked_sub(RESTART_WRITE_MIN_LEFT_MS)
-            .filter(|_| over)
-            .map(|spare_ms| now_ms.saturating_add(spare_ms));
-        config.restart_allows_history(until_ms)
+        config.restart_allows_history(last_start_ms(now_ms, remaining_ms).filter(|_| over))
     }
 }
 

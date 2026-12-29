@@ -25,6 +25,7 @@ None.
 ### Modified Capabilities
 
 - `firmware-runtime`: what a restart stores before it happens.
+- `config`: the rate limit of a change of mode does not apply before a restart.
 
 ## Safety impact
 

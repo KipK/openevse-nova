@@ -543,6 +543,8 @@ struct UserWriter {
     /// After a failure: the next attempt.
     retry_at_ms: Option<u64>,
     failed: bool,
+    /// Until then a restart that waits makes any pending write due (m4-restart-saves-settings D1).
+    restart_until_ms: Option<u64>,
 }
 
 /// What a user write would store now: a [`UserRecord`] that borrows its schedule, because it is
@@ -660,10 +662,14 @@ impl UserWriter {
     /// A mode that buys less, or a limit that becomes reached: at once. Any other change of mode:
     /// at once, at most once per 10000 ms after the last write of a mode that charges. The rest,
     /// the session limit and the schedule included: 30000 ms after the first unsaved change. After
-    /// a failure: [`RETRY_MS`] after it, but never before the floor of a change of mode.
+    /// a failure: [`RETRY_MS`] after it, but never before the floor of a change of mode. A restart
+    /// that waits ([`ConfigManager::restart_allows_user_write`]) lifts the delay and the floor.
     fn due_ms(&self) -> Option<u64> {
         let value = self.pending()?;
         let since = self.dirty_since_ms.unwrap_or(0);
+        if self.restart_until_ms.is_some() {
+            return Some(self.retry_at_ms.unwrap_or(since));
+        }
         let mode = value.settings.mode;
         let mode_changed = self.mode_changed(mode);
         let reaches = self.reaches_limit(value.limit);
@@ -1051,6 +1057,7 @@ impl ConfigManager {
                 last_normal_ms: None,
                 retry_at_ms: None,
                 failed: false,
+                restart_until_ms: None,
             },
             system,
             credentials: credentials.and_then(Result::ok),
@@ -1411,8 +1418,9 @@ impl ConfigManager {
     /// a change of mode is due (to one that buys less, always; another once its rate limit
     /// allows). The restart wait of firmware-integration D5 uses it: an Off acknowledged to a
     /// client must reach flash before Nova restarts, or the stored Normal would resume after the
-    /// dwell. Any other change (limits, the schedule; inside its 30 s window) is not counted, as on
-    /// a power cut. A write that keeps failing stays due; the caller bounds its wait.
+    /// dwell. Any other change (limits, the schedule; inside its 30 s window) is counted only while
+    /// [`ConfigManager::restart_allows_user_write`] allows its write. A write that keeps failing
+    /// stays due; the caller bounds its wait.
     pub fn user_write_due(&self, now_ms: u64) -> bool {
         if self.user.in_flight.is_some() || self.reset.is_some_and(|r| r.off.is_some()) {
             return true;
@@ -1421,7 +1429,8 @@ impl ConfigManager {
             return false;
         };
         let mode = value.settings.mode;
-        self.user.reaches_limit(value.limit)
+        self.user.restart_until_ms.is_some_and(|t| now_ms <= t)
+            || self.user.reaches_limit(value.limit)
             || self.user.mode_changed(mode)
                 && (self.user.mode_urgent(mode) || self.user.due_ms().is_some_and(|t| t <= now_ms))
     }
@@ -1570,6 +1579,13 @@ impl ConfigManager {
         e.due_now = true;
         e.flush_from_ms = Some(now_ms);
         true
+    }
+
+    /// Once a restart is asked, any pending user write is due at once, without its delay or its rate
+    /// limit, if it starts at `until_ms` at the latest (m4-restart-saves-settings D1). The restart
+    /// gives this again, or takes it back with `None`, at each of its checks. Poll again after it.
+    pub fn restart_allows_user_write(&mut self, until_ms: Option<u64>) {
+        self.user.restart_until_ms = until_ms;
     }
 
     /// Whether a row of the history may be given as soon as no operation is due. The `config` task
@@ -1968,6 +1984,8 @@ impl ConfigManager {
         if self.in_flight.is_some() {
             return None;
         }
+        // Here, not where it is read: `next_deadline_ms` must not give a write that is refused.
+        self.user.restart_until_ms = self.user.restart_until_ms.filter(|t| now_ms <= *t);
         let (in_flight, step) = match self.next_op(now_ms) {
             Some(Ok((in_flight, op))) => (in_flight, Step::Run(op)),
             Some(Err(c)) => return Some(Step::Report(c)),

@@ -9,6 +9,9 @@
 //! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` and no step of the session history is in
 //! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
 //! gives the manager the settings and the session limit of the latest publish), then resets.
+//! Once (1) and (4) below are clear, with writable storage and while 5 s of the bound are left, every
+//! unsaved user setting is due at once (`api::reset::restart_allows_user_write`, change
+//! `m4-restart-saves-settings`): a new current or schedule does not wait for its 30 s.
 //! Why: a mode Off answered 200 must reach flash first, or the stored Normal would resume after
 //! the dwell.
 //! Past the bound it resets anyway, as a power cut would (`settings_not_saved` was shown).
@@ -100,8 +103,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use api::queue::Latch;
 use api::reset::{
     AfterFlush, EnergyFlush, FlushInputs, RESTART_HOLD_MAX_MS, RestartKind, SettleCheck,
-    SettleWait, after_log_flush, restart_hold_expired, restart_kind, restart_waits_for_reset,
-    restart_waits_for_user_write,
+    SettleWait, after_log_flush, restart_allows_user_write, restart_hold_expired, restart_kind,
+    restart_waits_for_reset, restart_waits_for_user_write,
 };
 use config::wifi::UnattendedRestart;
 use embassy_sync::signal::Signal;
@@ -266,6 +269,9 @@ impl Waited {
             let latest = latest
                 .as_ref()
                 .map(|(s, limit)| (&s.state.settings, *limit));
+            // With the `now` of `remaining_ms`, as for the history below.
+            let ready = !observation && !publish && !inputs.read_only;
+            restart_allows_user_write(c, now, remaining_ms, ready);
             let user_write = restart_waits_for_user_write(c, latest, now_ms());
             // After the settings above, so a write they made pending defers the flush.
             let energy = flush.holds(c, t_req_ms, inputs);

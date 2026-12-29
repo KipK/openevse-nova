@@ -525,6 +525,21 @@ def test_scenario_installer_restart_during_a_settings_write(unit):
     _assert_restarted_off(unit, console)
 
 
+def test_scenario_restart_right_after_a_new_current_limit(unit):
+    """A new permanent limit, then an installer restart as soon as it is answered: the limit does not wait for its 30 s,
+    it is stored between the request and the restart, and the unit comes back with it (`m4-restart-saves-settings`)."""
+    assert _state(unit["port"])["limits"]["permanent_ma"] != 10_000, "nothing to change"
+    _post(unit, "/api/v1/commands/permanent-limit", b'{"limit_ma": 10000}')
+    console = _restart_and_wait(unit)
+    waited = _settled(console)
+    assert waited["user_write"], "the new limit was not in the restart's way: nothing tested"
+    requested = _offset_of(console, "restart: answer written or abandoned, restart requested")
+    stored = _offset_of(console, "config: UserStored", requested)
+    assert stored < console.find(BANNER, requested), "the restart came before the limit was stored"
+    state = wait_until(lambda: _state(unit["port"]), timeout_s=60, what="the state after the restart")
+    assert state["limits"]["permanent_ma"] == 10_000, state
+
+
 def test_scenario_restart_after_a_completed_factory_reset(unit):
     """A factory reset completes its erase with flash writes succeeding: the restart it requests lands as soon as
     the `config` task saw the state as of the request, well under the 10 s bound (guest time from the reset's

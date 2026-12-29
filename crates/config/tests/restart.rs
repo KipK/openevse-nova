@@ -132,6 +132,8 @@ enum Action {
     Solar(bool, u32, u32),
     /// Save [`schedule`] of this number.
     Schedule(usize),
+    /// A restart waits: user writes are due at once for this long.
+    RestartWaits(u64),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -170,6 +172,7 @@ fn action() -> impl Strategy<Value = Action> {
         3 => prop_oneof![Just(0u32), 1_000u32..=500_000].prop_map(Action::Shedding),
         3 => (any::<bool>(), prop_oneof![Just(300u32), 0u32..=3_600], 5u32..=600)
             .prop_map(|(on, hold, delay)| Action::Solar(on, hold, delay)),
+        2 => (0u64..=5_000).prop_map(Action::RestartWaits),
     ]
 }
 
@@ -1248,6 +1251,10 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                     Err(ScheduleError::ScheduledModeActive) => assert!(active),
                     Err(e) => assert!(sim.m.is_resetting(), "{e:?}"),
                 }
+                sim.write(0, &mut allowed)
+            }
+            Action::RestartWaits(ms) => {
+                sim.m.restart_allows_user_write(Some(sim.now + ms));
                 sim.write(0, &mut allowed)
             }
             Action::Flush(n) => sim.write(n, &mut allowed),

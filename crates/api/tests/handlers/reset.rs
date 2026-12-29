@@ -1036,8 +1036,8 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     );
 }
 
-/// The last check without a published snapshot, and a limit-only change: only what
-/// `user_write_due` counts holds the restart (a limit in its 30 s window is bounded by every cap).
+/// The last check without a published snapshot, and a limit-only change: without
+/// `restart_allows_user_write`, only an urgent write holds the restart.
 #[test]
 fn a_restart_waits_only_for_a_due_user_write() {
     use api::reset::restart_waits_for_user_write as waits;
@@ -1831,6 +1831,9 @@ fn scenario_history_that_cannot_be_erased() {
 
 // ---- the settings that wait for their delay, before a restart (m4-restart-saves-settings) ----
 
+use api::reset::RestartKind;
+use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView};
+
 /// The flash of a unit: the records written, the latest one last.
 type Flash = Vec<(RecordKey, Vec<u8>)>;
 
@@ -1839,129 +1842,334 @@ fn boot(flash: &Flash) -> ConfigManager {
     ConfigManager::load(&stored, [1, 2, 3])
 }
 
-/// A unit at 14 A, everything stored, takes `change` at 100 s and has a restart of `kind` asked
-/// 12 s later. The checks are those of `restart.rs`; each store takes 250 ms. Returns the next boot
-/// and how long the restart waited.
-fn boot_after_a_restart(
-    kind: api::reset::RestartKind,
-    energy: bool,
-    change: impl FnOnce(&mut ConfigManager, &mut UserSettings, u64),
-) -> (ConfigManager, u64) {
-    use api::reset::{restart_waits_for_user_write as waits, EnergyFlush, SettleCheck, SettleWait};
-    use config::Op;
-    use evse_core::charger::EnergyCounters;
-    const CHANGE_MS: u64 = 100_000;
-    const ASKED_MS: u64 = CHANGE_MS + 12_000;
-
-    let installer = Record::Installer(validate_installer(32_000, 1).expect("valid"));
-    let bytes = encode(&installer).expect("encodes").to_vec();
-    let mut flash: Flash = vec![(RecordKey::Installer, bytes)];
-    let mut config = boot(&flash);
-    config.image_confirmed();
-    let mut live = config.boot_settings();
-    live.permanent_ma = 14_000;
-    let mut in_flight: Option<(u64, RecordKey, Vec<u8>)> = None;
-    let mut change = Some(change);
-    let mut wait = SettleWait::new(kind, ASKED_MS);
-    let mut check_at_ms = ASKED_MS;
-    let mut flush = EnergyFlush::default();
-    for now in (0..).step_by(10) {
-        if let Some((_, key, bytes)) = in_flight.take_if(|(end, ..)| *end <= now) {
-            config.done(now, key, true);
-            flash.push((key, bytes));
-        }
-        if now == CHANGE_MS {
-            assert_eq!(boot(&flash).boot_settings().permanent_ma, 14_000);
-            change.take().expect("once")(&mut config, &mut live, now);
-            if energy {
-                let counters = EnergyCounters {
-                    energy_nj: 3_600_000_000_000_000,
-                    charge_ms: 10,
-                    ..EnergyCounters::default()
-                };
-                let _ = config.observe_energy(now, now, &counters, None);
-            }
-        }
-        config.observe_user(now, &live, None);
-        if now == check_at_ms {
-            let remaining_ms = wait.remaining_ms(now);
-            let check = wait.check(now, false, || {
-                let store = in_flight.is_some();
-                let user_write = waits(&mut config, Some((&live, None)), now);
-                let inputs = api::reset::FlushInputs {
-                    others_clear: !store,
-                    ..flush_inputs(remaining_ms)
-                };
-                let energy = flush.holds(&mut config, ASKED_MS, inputs);
-                !(store || user_write || energy)
-            });
-            match check {
-                SettleCheck::CheckAgainIn(ms) => check_at_ms += ms,
-                SettleCheck::Settled | SettleCheck::GaveUp => {
-                    return (boot(&flash), now - ASKED_MS)
-                }
-            }
-        }
-        if in_flight.is_none() {
-            if let Some(Step::Run(Op::Write { key, bytes })) = config.poll_write(now) {
-                in_flight = Some((now + 250, key, bytes.to_vec()));
-            }
-        }
-    }
-    unreachable!("the wait ends")
+/// The state of the charger that the configuration observes.
+struct Live {
+    settings: UserSettings,
+    limit: Option<SessionLimit>,
 }
 
-const KINDS: [api::reset::RestartKind; 2] = [
-    api::reset::RestartKind::Requested,
-    // The one of an update that has switched.
-    api::reset::RestartKind::Unattended,
-];
+type Change = fn(&mut ConfigManager, &mut Live, u64);
 
-/// The current stored after a restart of each kind, `new_ma` set 12 s before it.
-fn currents_after_a_restart(new_ma: u32) -> [u32; 2] {
-    KINDS.map(|kind| {
-        let (next, _) = boot_after_a_restart(kind, false, |_, live, _| live.permanent_ma = new_ma);
-        next.boot_settings().permanent_ma
-    })
+/// A unit at 14 A, everything stored, takes `change` at 100 s and has a restart asked 12 s later.
+/// The checks are those of `restart.rs`.
+struct RestartAfter {
+    kind: RestartKind,
+    change: Change,
+    /// Other changes, this long after `change`.
+    then: Vec<(u64, Change)>,
+    /// 1 kWh is counted with `change`.
+    energy: bool,
+    read_only: bool,
+    /// How long the store of this rank after the request takes, and whether it succeeds.
+    store: fn(usize) -> (u64, bool),
+}
+
+struct Restarted {
+    next: ConfigManager,
+    waited_ms: u64,
+    /// The stores started after the request, and when.
+    stores: Vec<(u64, RecordKey)>,
+}
+
+const CHANGE_MS: u64 = 100_000;
+const ASKED_MS: u64 = CHANGE_MS + 12_000;
+
+impl RestartAfter {
+    fn new(kind: RestartKind, change: Change) -> Self {
+        RestartAfter {
+            kind,
+            change,
+            then: Vec::new(),
+            energy: false,
+            read_only: false,
+            store: |_| (250, true),
+        }
+    }
+
+    fn run(self) -> Restarted {
+        use api::reset::{
+            restart_allows_user_write, restart_waits_for_user_write, EnergyFlush, FlushInputs,
+            SettleCheck, SettleWait,
+        };
+        use evse_core::charger::EnergyCounters;
+
+        let installer = Record::Installer(validate_installer(32_000, 1).expect("valid"));
+        let bytes = encode(&installer).expect("encodes").to_vec();
+        let mut flash: Flash = vec![(RecordKey::Installer, bytes)];
+        let mut config = boot(&flash);
+        config.image_confirmed();
+        let mut live = Live {
+            settings: UserSettings {
+                mode: Mode::Normal,
+                permanent_ma: 14_000,
+                ..config.boot_settings()
+            },
+            limit: None,
+        };
+        let mut in_flight: Option<(u64, bool, RecordKey, Vec<u8>)> = None;
+        let mut stores = Vec::new();
+        let mut wait = SettleWait::new(self.kind, ASKED_MS);
+        let mut check_at_ms = ASKED_MS;
+        let mut flush = EnergyFlush::default();
+        for now in (0..).step_by(10) {
+            if let Some((_, ok, key, bytes)) = in_flight.take_if(|(end, ..)| *end <= now) {
+                config.done(now, key, ok);
+                if ok {
+                    flash.push((key, bytes));
+                }
+            }
+            if now == CHANGE_MS {
+                assert_eq!(boot(&flash).boot_settings().permanent_ma, 14_000);
+                (self.change)(&mut config, &mut live, now);
+                if self.energy {
+                    let counters = EnergyCounters {
+                        energy_nj: 3_600_000_000_000_000,
+                        charge_ms: 10,
+                        ..EnergyCounters::default()
+                    };
+                    let _ = config.observe_energy(now, now, &counters, None);
+                }
+            }
+            for (at, then) in &self.then {
+                if CHANGE_MS + at == now {
+                    then(&mut config, &mut live, now);
+                }
+            }
+            config.observe_user(now, &live.settings, live.limit);
+            if now == check_at_ms {
+                let remaining_ms = wait.remaining_ms(now);
+                let check = wait.check(now, false, || {
+                    let store = in_flight.is_some();
+                    restart_allows_user_write(&mut config, now, remaining_ms, !self.read_only);
+                    let limit = live.limit.map(|limit| SessionLimitView { limit, used: 0 });
+                    let latest = Some((&live.settings, limit));
+                    let user_write = restart_waits_for_user_write(&mut config, latest, now);
+                    let inputs = FlushInputs {
+                        remaining_ms,
+                        read_only: self.read_only,
+                        others_clear: !store,
+                    };
+                    let energy = flush.holds(&mut config, ASKED_MS, inputs);
+                    !(store || user_write || energy)
+                });
+                match check {
+                    SettleCheck::CheckAgainIn(ms) => check_at_ms += ms,
+                    SettleCheck::Settled | SettleCheck::GaveUp => {
+                        return Restarted {
+                            next: boot(&flash),
+                            waited_ms: now - ASKED_MS,
+                            stores,
+                        }
+                    }
+                }
+            }
+            if in_flight.is_none() {
+                if let Some(Step::Run(config::Op::Write { key, bytes })) = config.poll_write(now) {
+                    let (ms, ok) = if now < ASKED_MS {
+                        (250, true)
+                    } else {
+                        (self.store)(stores.len())
+                    };
+                    in_flight = Some((now + ms, ok, key, bytes.to_vec()));
+                    if now >= ASKED_MS {
+                        stores.push((now - ASKED_MS, key));
+                    }
+                }
+            }
+            // The `config` task sleeps until this deadline: one in the past would never let it.
+            if in_flight.is_none() {
+                assert!(config.next_deadline_ms().is_none_or(|t| t > now), "{now}");
+            }
+        }
+        unreachable!("the wait ends")
+    }
+}
+
+/// `Unattended`: also the one of an update that has switched.
+const KINDS: [RestartKind; 2] = [RestartKind::Requested, RestartKind::Unattended];
+
+fn set_16_a(_: &mut ConfigManager, live: &mut Live, _: u64) {
+    live.settings.permanent_ma = 16_000;
+}
+
+fn set_off(_: &mut ConfigManager, live: &mut Live, _: u64) {
+    live.settings.mode = Mode::Off;
 }
 
 /// Test charger, 2026-12-29: 16 A set 12 s before a restart came back as 14 A.
 #[test]
-fn scenario_restart_right_after_a_new_current() {
-    assert_eq!(currents_after_a_restart(16_000), [16_000; 2]);
+fn scenario_restart_right_after_a_new_current_limit() {
+    for kind in KINDS {
+        let after = RestartAfter::new(kind, set_16_a).run();
+        assert_eq!(after.next.boot_settings().permanent_ma, 16_000, "{kind:?}");
+        assert_eq!(after.stores, [(0, RecordKey::User)]);
+        assert_eq!(
+            after.waited_ms,
+            250u64.next_multiple_of(kind.check_every_ms())
+        );
+    }
 }
 
 /// The higher current must not come back.
 #[test]
-fn scenario_restart_right_after_a_lower_current() {
-    assert_eq!(currents_after_a_restart(8_000), [8_000; 2]);
+fn scenario_update_right_after_a_lower_limit() {
+    for kind in KINDS {
+        let after = RestartAfter::new(kind, |_, live, _| live.settings.permanent_ma = 8_000).run();
+        assert_eq!(after.next.boot_settings().permanent_ma, 8_000, "{kind:?}");
+    }
 }
 
 #[test]
 fn scenario_restart_right_after_a_new_schedule() {
     use evse_core::schedule::Schedule;
-    let new = Schedule {
-        goal_wh: Some(5_000),
-        ..Schedule::default()
-    };
-    let goals = KINDS.map(|kind| {
-        let (next, _) = boot_after_a_restart(kind, false, |config, _, now| {
+    for kind in KINDS {
+        let change: Change = |config, _, now| {
+            let new = Schedule {
+                goal_wh: Some(5_000),
+                ..Schedule::default()
+            };
             config.set_schedule(now, &new).expect("valid");
-        });
-        next.schedule().goal_wh
-    });
-    assert_eq!(goals, [Some(5_000); 2]);
+        };
+        let after = RestartAfter::new(kind, change).run();
+        assert_eq!(after.next.schedule().goal_wh, Some(5_000), "{kind:?}");
+    }
 }
 
-/// The meter is saved before a restart, also when a setting still waits for its delay.
 #[test]
-fn scenario_restart_during_a_charge_right_after_a_new_current() {
-    for new_ma in [14_000, 16_000] {
-        let totals = KINDS.map(|kind| {
-            let (next, _) =
-                boot_after_a_restart(kind, true, |_, live, _| live.permanent_ma = new_ma);
-            next.boot_session().total_mwh
-        });
-        assert_eq!(totals, [1_000_000; 2], "14000 mA, then {new_ma}");
+fn scenario_restart_right_after_a_new_session_limit() {
+    const LIMIT: SessionLimit = SessionLimit {
+        value: LimitValue::EnergyWh(10_000),
+        from: 0,
+        reached: false,
+    };
+    for kind in KINDS {
+        let after = RestartAfter::new(kind, |_, live, _| live.limit = Some(LIMIT)).run();
+        assert_eq!(after.next.boot_session_limit(), Some(LIMIT), "{kind:?}");
     }
+}
+
+/// Normal is written 4 s before the request, then Off; Normal again waits for its rate limit.
+#[test]
+fn scenario_restart_right_after_a_mode_held_by_its_rate_limit() {
+    let set_normal: Change = |_, live, _| live.settings.mode = Mode::Normal;
+    for kind in KINDS {
+        let mut after = RestartAfter::new(kind, set_off);
+        after.then = vec![(8_000, set_normal), (9_000, set_off), (10_000, set_normal)];
+        let after = after.run();
+        assert_eq!(after.next.boot_settings().mode, Mode::Normal, "{kind:?}");
+        assert_eq!(after.stores, [(0, RecordKey::User)], "not stored before");
+    }
+}
+
+/// The meter is saved before a restart, also when a setting still waited for its delay.
+#[test]
+fn scenario_restart_with_an_unsaved_limit_and_energy_to_save() {
+    let same: Change = |_, _, _| {};
+    for kind in KINDS {
+        for (change, first) in [(same, None), (set_16_a as Change, Some(RecordKey::User))] {
+            let mut after = RestartAfter::new(kind, change);
+            after.energy = true;
+            let after = after.run();
+            assert_eq!(after.next.boot_session().total_mwh, 1_000_000, "{kind:?}");
+            let keys: Vec<_> = after.stores.iter().map(|(_, key)| *key).collect();
+            let expected: Vec<_> = first.into_iter().chain([RecordKey::Energy]).collect();
+            assert_eq!(keys, expected, "{kind:?}");
+        }
+    }
+}
+
+/// A setting changed between two checks 1 s apart, by the unattended restart that waits for a store.
+#[test]
+fn a_setting_changed_while_the_restart_waits_is_stored() {
+    for kind in KINDS {
+        let mut after = RestartAfter::new(kind, set_16_a);
+        after.store = |_| (3_300, true);
+        after.then = vec![(13_500, |_, live, _| live.settings.permanent_ma = 8_000)];
+        let after = after.run();
+        assert_eq!(after.next.boot_settings().permanent_ma, 8_000, "{kind:?}");
+        assert_eq!(after.stores.len(), 2);
+    }
+}
+
+/// D2: a settings write that starts with 5000 ms left (the first four are refused) and takes 3300 ms,
+/// an Off commanded at its end, itself refused once.
+#[test]
+fn scenario_off_during_the_write_of_a_setting() {
+    let mut after = RestartAfter::new(RestartKind::Requested, set_16_a);
+    after.store = |rank| match rank {
+        4 => (3_300, true),
+        _ => (250, rank > 5),
+    };
+    after.then = vec![(12_000 + 8_290, set_off)];
+    let after = after.run();
+    assert_eq!(after.next.boot_settings().mode, Mode::Off);
+    let starts: Vec<_> = after.stores.iter().map(|(at, _)| *at).collect();
+    assert_eq!(starts, [0, 1_250, 2_500, 3_750, 5_000, 8_300, 9_550]);
+    assert_eq!(after.waited_ms, 9_800);
+}
+
+#[test]
+fn a_user_write_starts_before_a_restart_with_5_s_left_at_least() {
+    use api::reset::{restart_allows_user_write, restart_waits_for_user_write as waits};
+    let now = 100;
+    for (remaining_ms, ready, start_ms, allowed) in [
+        (5_000, true, now, true),
+        (4_999, true, now, false),
+        (5_000, true, now + 1, false),
+        (6_000, true, now + 1_000, true),
+        (6_000, true, now + 1_001, false),
+        (10_000, false, now, false),
+    ] {
+        let mut config = ConfigManager::load(&[], [1, 2, 3]);
+        let mut settings = config.boot_settings();
+        config.observe_user(0, &settings, None);
+        store_due(&mut config, 0);
+        settings.mode = Mode::Solar;
+        config.observe_user(0, &settings, None);
+        store_due(&mut config, 0);
+        settings.mode = Mode::Normal;
+        config.observe_user(now, &settings, None);
+        restart_allows_user_write(&mut config, now, remaining_ms, ready);
+        let case = format!("{remaining_ms} {ready} {start_ms}");
+        // The check that gives the permission; the write may start later.
+        let holds = waits(&mut config, Some((&settings, None)), now);
+        assert_eq!(holds, ready && remaining_ms >= 5_000, "{case}");
+        assert_eq!(config.poll_write(start_ms).is_some(), allowed, "{case}");
+        if !allowed {
+            // Not in the past: the `config` task would never sleep.
+            assert!(
+                config.next_deadline_ms().is_none_or(|t| t > start_ms),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Every write fails: tried while 5 s are left, then the unit restarts with what is stored.
+#[test]
+fn scenario_unsaved_limit_with_storage_that_fails() {
+    for kind in KINDS {
+        let mut after = RestartAfter::new(kind, set_16_a);
+        after.store = |_| (250, false);
+        let after = after.run();
+        assert_eq!(after.next.boot_settings().permanent_ma, 14_000);
+        let last_start = kind.wait_ms() - 5_000;
+        assert!(after.stores.len() > 3, "tried again");
+        assert!(after.stores.iter().all(|(at, _)| *at <= last_start + 1_000));
+        assert!(
+            (last_start..=last_start + 2_000).contains(&after.waited_ms),
+            "{kind:?}: {}",
+            after.waited_ms
+        );
+        // Read-only: nothing to wait for.
+        let mut after = RestartAfter::new(kind, set_16_a);
+        after.read_only = true;
+        assert_eq!(after.run().waited_ms, 0);
+    }
+    // One failure only.
+    let mut after = RestartAfter::new(RestartKind::Requested, set_16_a);
+    after.store = |rank| (250, rank > 0);
+    let after = after.run();
+    assert_eq!(after.next.boot_settings().permanent_ma, 16_000);
+    assert_eq!(after.waited_ms, 1_500);
 }
