@@ -1,0 +1,1118 @@
+//! Vehicle wake through the charger and the controller model. The clock stops at each
+//! exchange so even the two frames of a switch-off can be inspected separately.
+mod charger_support;
+#[path = "../../rapi/tests/link_support/mod.rs"]
+mod link_support;
+
+use charger_support::week::{at, night};
+use charger_support::{by_nova, config, normal, EXTERNAL};
+use evse_core::charger::{
+    ChargeStatus, Charger, Command, LimitValue, Mode, PauseCause, Rejected, StartHint, VehicleWake,
+    WakeOptions,
+};
+use evse_core::constraints::Gate;
+use evse_core::measurement::{Quantity, RawReading};
+use evse_core::schedule::Schedule;
+use evse_core::shedding::{Fallback, Settings as Shedding};
+use link_support::{Cause, FakeController, Override};
+use proptest::prelude::*;
+use rapi::link::{ConsoleRequest, CONSOLE_SEND_WINDOW_MS};
+use rapi::ConsoleCommand;
+
+const BOTH: WakeOptions = WakeOptions {
+    wake_vehicle: true,
+    short_charge: true,
+};
+
+// The regular charger's test oracle excludes both $FD and starts outside a slot.
+// Here the fake's command log and actual relay state are the oracle.
+struct Rig {
+    ch: Charger,
+    ctl: FakeController,
+    now: u64,
+    /// What the house exports without the car, W; `None`: no meter.
+    spare_w: Option<i32>,
+    next_reading_ms: u64,
+    readings: [Option<RawReading>; Quantity::COUNT],
+}
+
+/// Leaves nothing for the car with [`LIMIT_9_KW`].
+const HEAVY_W: i32 = -9_500;
+const LIGHT_W: i32 = -300;
+/// 9 A.
+const SUN_W: i32 = 2_100;
+const LIMIT_9_KW: Shedding = Shedding {
+    enabled: true,
+    power_limit_w: 9_000,
+    refresh_delay_s: 90,
+    fallback: Fallback::Stop,
+    rise_filter_s: 0,
+    ..Shedding::DISABLED
+};
+
+fn charger(mode: Mode, options: WakeOptions) -> Charger {
+    let mut settings = normal(16_000);
+    settings.mode = mode;
+    let mut ch = Charger::new(config(), settings);
+    ch.set_wake_options(options);
+    ch.set_schedule(night());
+    ch.set_wall_clock(0, at(0, 19, 0));
+    ch
+}
+
+impl Rig {
+    fn new(mode: Mode, pilot: u8, options: WakeOptions) -> Self {
+        Self::start(charger(mode, options), pilot)
+    }
+
+    fn start(ch: Charger, pilot: u8) -> Self {
+        let mut ctl = FakeController::idle_v9();
+        ctl.at_events = true;
+        ctl.ev_flag = true;
+        ctl.state = pilot;
+        ctl.awake_state = pilot;
+        let mut rig = Rig {
+            ch,
+            ctl,
+            now: 0,
+            spare_w: None,
+            next_reading_ms: 0,
+            readings: [None; Quantity::COUNT],
+        };
+        rig.run(45_000);
+        rig
+    }
+
+    /// Load shedding and solar charging on one meter, which tells `spare_w` now.
+    fn house(&mut self, spare_w: i32) {
+        self.ch.set_shedding(LIMIT_9_KW);
+        self.ch.set_solar(charger_support::house::option_on());
+        self.spare_w = Some(spare_w);
+        self.next_reading_ms = self.now;
+        self.turn();
+    }
+
+    /// The grid meter tells its power every 10 s. The car draws all that it may.
+    fn read_meter(&mut self) {
+        let Some(spare_w) = self.spare_w else {
+            return;
+        };
+        let car_ma = if self.ctl.state == 3 {
+            i32::from(self.ctl.capacity_a) * 1_000
+        } else {
+            0
+        };
+        self.ctl.gg_ma = Some(car_ma);
+        if self.now >= self.next_reading_ms {
+            self.next_reading_ms = self.now + 10_000;
+            let grid_mw = car_ma * 230 - spare_w * 1_000;
+            let reading = RawReading::live(Ok(grid_mw), self.now);
+            self.readings[Quantity::GridPower.index()] = Some(reading);
+        }
+        let configured = 1 << Quantity::GridPower.index();
+        self.ch.observe_grid(1, configured, &self.readings);
+    }
+
+    fn turn(&mut self) {
+        self.ctl.tick(self.now);
+        self.read_meter();
+        let report = self.ctl.take_wake_at();
+        if !report.is_empty() {
+            self.ch.handle_bytes(self.now, &report);
+        }
+        self.ch.handle_tick(self.now);
+        for _ in 0..64 {
+            let Some(frame) = self.ch.poll_transmit(self.now) else {
+                return;
+            };
+            self.ctl.from_console = self.ch.console_send_by().is_some();
+            let chunks = self.ctl.on_frame_chunks(self.now, frame.as_bytes());
+            self.ctl.from_console = false;
+            for bytes in chunks {
+                self.ch.handle_bytes(self.now, &bytes);
+            }
+        }
+        panic!("link failed to idle at {}", self.now);
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        self.turn();
+        while self.now < end {
+            self.now = (self.now + 250).min(end);
+            self.turn();
+        }
+    }
+
+    fn pilot(&mut self, state: u8) {
+        self.ctl.awake_state = state;
+        if matches!(self.ctl.state, 1..=3) {
+            self.ctl.state = state;
+        }
+        let bytes = self.ctl.at_line();
+        self.ch.handle_bytes(self.now, &bytes);
+        self.turn();
+    }
+
+    /// One reading of state A, then state B again, with no frame between.
+    fn blip(&mut self) {
+        assert_eq!(self.ctl.state, 2);
+        for state in [1, 2] {
+            self.ctl.state = state;
+            self.ctl.awake_state = state;
+            let bytes = self.ctl.at_line();
+            self.ch.handle_bytes(self.now, &bytes);
+        }
+        self.turn();
+    }
+
+    fn console(&mut self, text: &str) {
+        let request = ConsoleRequest {
+            id: 1,
+            command: ConsoleCommand::parse(text.as_bytes()).unwrap(),
+            send_by_ms: self.now + CONSOLE_SEND_WINDOW_MS,
+        };
+        self.ch.console_submit(self.now, request).unwrap();
+        self.turn();
+    }
+
+    /// Nova restarts in mode Normal, the controller goes on.
+    fn restart_nova(&mut self) {
+        let mut ch = Charger::new(config(), normal(16_000));
+        ch.set_wake_options(BOTH);
+        self.ch = ch;
+    }
+
+    /// The slot in force ends, and the minimum off time passes.
+    fn end_slot(&mut self) {
+        self.ch.set_wall_clock(self.now, at(1, 6, 0));
+        self.run(35_000);
+        assert_eq!(self.ctl.state, 0xfe);
+    }
+
+    fn next_slot(&mut self) {
+        self.ch.set_wall_clock(self.now, at(1, 22, 0));
+        self.run(31_000);
+    }
+
+    fn command(&mut self, cmd: Command) {
+        self.ch.command(self.now, cmd).unwrap();
+        self.turn();
+    }
+
+    fn times(&self, frame: &str) -> Vec<u64> {
+        self.ctl
+            .log
+            .iter()
+            .filter_map(|(t, s)| (s == frame).then_some(*t))
+            .collect()
+    }
+
+    fn wake(&self) -> Option<VehicleWake> {
+        self.ch.state(self.now).vehicle_wake
+    }
+
+    fn offer() -> Self {
+        Self::new(Mode::Scheduled, 2, BOTH).offered()
+    }
+
+    /// The same with load shedding on, far from its limit.
+    fn offer_in_a_house() -> Self {
+        let mut rig = Self::new(Mode::Scheduled, 2, BOTH);
+        rig.house(LIGHT_W);
+        rig.run(30_000);
+        rig.offered()
+    }
+
+    /// The slot starts, and Nova offers the charge.
+    fn offered(self) -> Self {
+        let mut rig = self;
+        assert!(rig.ch.state(rig.now).closed.contains(Gate::Schedule));
+        rig.ch.set_wall_clock(rig.now, at(0, 22, 0));
+        rig.run(31_000);
+        assert_eq!(rig.times("FE").len(), 1);
+        rig
+    }
+
+    /// Both tries have failed.
+    fn given_up() -> Self {
+        let mut rig = Self::offer();
+        rig.run(280_000);
+        assert_eq!(rig.wake(), Some(VehicleWake::NoAnswer));
+        assert_eq!(rig.times("FD").len(), 2);
+        rig
+    }
+
+    fn switching() -> Self {
+        let mut rig = Self::offer();
+        rig.run(92_000);
+        assert_eq!(rig.ctl.state, 0xff);
+        assert_eq!(rig.wake(), Some(VehicleWake::Waking));
+        let state = rig.ch.state(rig.now);
+        assert_eq!(state.status, by_nova(PauseCause::Resuming));
+        assert_eq!(state.vehicle_connected, None);
+        assert_eq!(state.energy.presence, Some(true));
+        rig
+    }
+}
+
+#[test]
+fn scenario_vehicle_that_never_starts() {
+    let mut r = Rig::offer();
+    let first = r.times("FE")[0];
+    r.run(280_000);
+    let fs = r.times("FS");
+    let fd = r.times("FD");
+    let fe = r.times("FE");
+    assert_eq!((fs.len(), fd.len(), fe.len()), (3, 2, 3));
+    for (i, off) in [10_000, 30_000].into_iter().enumerate() {
+        assert!((60_000..=62_000).contains(&(fs[i + 1] - fe[i])));
+        assert!((30_000..=31_000).contains(&(fd[i] - fs[i + 1])));
+        assert!((off..=off + 1_000).contains(&(fe[i + 1] - fd[i])));
+    }
+    assert!(r.now >= first + 280_000);
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+    assert_eq!(r.ch.state(r.now).status, ChargeStatus::Connected);
+    r.run(300_000);
+    assert_eq!((r.times("FS"), r.times("FD"), r.times("FE")), (fs, fd, fe));
+    r.pilot(3);
+    assert_eq!(r.wake(), None);
+}
+
+#[test]
+fn scenario_vehicle_that_starts_by_itself_or_at_the_second_offer() {
+    for delay in [7_000, 107_000] {
+        let mut r = Rig::offer();
+        r.run(delay);
+        r.pilot(3);
+        r.run(70_000);
+        assert_eq!(r.wake(), None);
+        assert_eq!(r.times("FD").len(), usize::from(delay > 60_000));
+        assert_eq!(r.ctl.state, 3);
+    }
+}
+
+#[test]
+fn scenario_lost_pause_is_retried() {
+    let mut r = Rig::offer();
+    r.ctl.override_next("FS", Override::Mute);
+    r.run(100_000);
+    assert!(r.times("FS").len() >= 3);
+    assert_eq!(r.times("FD").len(), 1);
+}
+
+#[test]
+fn scenario_user_pause_before_or_during_switch_off() {
+    for before in [true, false] {
+        let mut r = Rig::offer();
+        r.run(if before { 70_000 } else { 92_000 });
+        r.command(Command::Pause);
+        r.run(120_000);
+        assert_eq!(r.wake(), None);
+        assert_eq!(r.ctl.state, 0xfe);
+        assert_eq!(r.ch.state(r.now).status, by_nova(PauseCause::UserPause));
+        assert_eq!(r.times("FE").len(), 1);
+        assert_eq!(r.times("FD").len(), usize::from(!before));
+        r.command(Command::Resume);
+        r.run(15_000);
+        assert_eq!(r.times("FD").len(), 1);
+        assert_eq!(r.times("FE").len(), 2);
+    }
+}
+
+#[test]
+fn scenario_resumed_again_or_boosted_during_switch_off() {
+    for cmd in [Command::Resume, Command::Boost { duration_s: None }] {
+        let mut r = Rig::switching();
+        r.command(cmd);
+        r.run(12_000);
+        assert_eq!(r.times("FD").len(), 1);
+        assert!(r.times("FE")[1] >= r.times("FD")[0] + 10_000);
+    }
+}
+
+#[test]
+fn scenario_update_or_option_turned_off() {
+    for update in [true, false] {
+        let mut r = Rig::switching();
+        if update {
+            r.ch.hold_for_update(r.now, 1);
+        } else {
+            r.ch.set_wake_options(WakeOptions::default());
+        }
+        r.turn();
+        assert_eq!(r.times("FS").len(), 3);
+        assert_eq!(r.wake(), None);
+        r.run(12_000);
+        assert_eq!(r.ctl.state, if update { 0xfe } else { 2 });
+        assert_eq!(r.times("FD").len(), 1);
+    }
+}
+
+#[test]
+fn scenario_start_refused_while_disabled() {
+    let mut r = Rig::switching();
+    r.ctl.override_next("FE", Override::Nk(""));
+    r.run(120_000);
+    assert_eq!(r.ctl.state, 0xfe);
+    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    assert_eq!(r.times("FE").len(), 2);
+}
+
+#[test]
+fn scenario_short_charge_at_night_then_wait_again() {
+    for mode in [Mode::Scheduled, Mode::Solar] {
+        for limit in [6, 16] {
+            let mut r = Rig::new(mode, 1, BOTH);
+            r.ch.set_solar(charger_support::house::option_on());
+            r.command(Command::SetPermanentLimit {
+                limit_ma: limit * 1000,
+            });
+            let plug = r.now;
+            r.pilot(3);
+            r.run(31_000);
+            assert_eq!(r.ctl.state, 3);
+            assert_eq!(u32::from(r.ctl.capacity_a), limit.min(8));
+            let started = r.times("FE")[0];
+            assert!(started >= plug + 30_000);
+            r.run(33_000);
+            assert_eq!(r.ctl.state, 0xfe);
+            let stop = *r.times("FS").last().unwrap();
+            assert!((30_000..=32_000).contains(&(stop - started)));
+            r.run(180_000);
+            assert_eq!(r.times("FE").len(), 1);
+        }
+    }
+}
+
+#[test]
+fn scenario_short_charge_no_request_or_a_slot_takes_over() {
+    for slot in [false, true] {
+        let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+        r.pilot(2);
+        r.run(120_000);
+        assert_eq!(r.ctl.state, 2);
+        if slot {
+            r.ch.set_wall_clock(r.now, at(0, 22, 0));
+        }
+        r.run(55_000);
+        assert_eq!(r.ctl.state, 2);
+        r.run(10_000);
+        assert_eq!(r.ctl.state, 0xfe);
+        r.run(30_000);
+        assert_eq!(r.times("FD").len(), usize::from(slot));
+    }
+}
+
+#[test]
+fn scenario_no_short_charge_at_boot_or_when_disabled_or_paused() {
+    for case in 0..4 {
+        let mut r = Rig::new(Mode::Scheduled, if case == 0 { 3 } else { 1 }, BOTH);
+        match case {
+            0 => {}
+            1 => r.ch.set_schedule(Schedule::default()),
+            2 => r.command(Command::Pause),
+            _ => r.command(Command::SetMode(Mode::Off)),
+        }
+        r.pilot(3);
+        r.run(190_000);
+        assert!(r.times("FE").is_empty());
+    }
+}
+
+#[test]
+fn scenario_options_off() {
+    for options in [
+        WakeOptions::default(),
+        WakeOptions {
+            wake_vehicle: false,
+            ..BOTH
+        },
+    ] {
+        let mut r = Rig::new(Mode::Scheduled, 2, options);
+        r.ch.set_wall_clock(r.now, at(0, 22, 0));
+        r.run(31_000);
+        assert_eq!(r.times("FE").len(), 1);
+        let pauses = r.times("FS").len();
+        r.run(600_000);
+        assert_eq!((r.times("FS").len(), r.times("FD").len()), (pauses, 0));
+        assert_eq!(r.wake(), None);
+    }
+}
+
+#[test]
+fn scenario_try_in_mode_solar() {
+    let mut r = Rig::new(Mode::Solar, 2, BOTH);
+    r.house(LIGHT_W);
+    r.run(60_000);
+    assert_eq!(r.ctl.state, 0xfe);
+    assert!(r.times("FE").is_empty());
+    r.house(SUN_W);
+    r.run(110_000);
+    assert_eq!(r.times("FE").len(), 1);
+    let pauses = r.times("FS").len();
+    r.run(62_000);
+    assert_eq!(r.times("FS").len(), pauses + 1);
+    r.run(150_000);
+    let pause = r.times("FS")[pauses];
+    // A new steady surplus takes 60 s, the dwell 30 s: more than the minimum off time.
+    assert!(r.times("FD")[0] >= pause + 60_000);
+    assert!(r.times("FE")[1] >= r.times("FD")[0] + 10_000);
+
+    // Clouds after a failure: the charge pauses and resumes, without a try.
+    r.run(400_000);
+    assert_eq!(r.times("FD").len(), 2);
+    for _ in 0..5 {
+        let starts = r.times("FE").len();
+        r.house(LIGHT_W);
+        r.run(400_000);
+        assert_eq!((r.ctl.state, r.wake()), (0xfe, None));
+        r.house(SUN_W);
+        r.run(150_000);
+        assert_eq!(r.times("FE").len(), starts + 1);
+    }
+    assert_eq!(r.times("FD").len(), 2);
+}
+
+#[test]
+fn scenario_state_0x01_at_each_start() {
+    let mut r = Rig::offer();
+    let mut starts = 0;
+    for _ in 0..600 {
+        r.run(1_000);
+        if r.times("FE").len() > starts && r.ctl.state == 2 {
+            starts = r.times("FE").len();
+            r.blip();
+        }
+    }
+    assert_eq!((starts, r.times("FD").len()), (3, 2));
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+}
+
+#[test]
+fn scenario_vehicle_not_seen_while_the_controller_sleeps() {
+    let mut r = Rig::offer();
+    r.ctl.ev_flag = false;
+    let pauses = r.times("FS").len();
+    r.run(600_000);
+    assert!(r.times("FD").is_empty());
+    assert!(r.times("FS").len() <= pauses + 2);
+    assert_eq!(r.ctl.state, 2);
+}
+
+#[test]
+fn scenario_asked_by_the_user_after_both_tries() {
+    let mut r = Rig::given_up();
+    // Nothing is paused: the vehicle is not shaken, and the sentence stays.
+    r.command(Command::Resume);
+    r.run(120_000);
+    assert_eq!(r.times("FD").len(), 2);
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+    r.command(Command::Pause);
+    r.run(35_000);
+    assert_eq!(r.wake(), None);
+    r.command(Command::Resume);
+    r.run(110_000);
+    let (fd, fe) = (r.times("FD"), r.times("FE"));
+    assert_eq!((fd.len(), fe.len()), (3, 5));
+    assert!((10_000..=11_000).contains(&(fe[4] - fd[2])));
+}
+
+#[test]
+fn scenario_charged_then_paused_again() {
+    let mut r = Rig::switching();
+    r.ctl.awake_state = 3;
+    r.run(15_000);
+    assert_eq!((r.ctl.state, r.wake()), (3, None));
+    r.end_slot();
+    r.ctl.awake_state = 2;
+    r.next_slot();
+    r.run(280_000);
+    assert_eq!(r.times("FD").len(), 3);
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+}
+
+#[test]
+fn scenario_full_vehicle() {
+    let mut r = Rig::offer();
+    r.pilot(3);
+    r.run(5_000);
+    r.pilot(2);
+    r.run(5_000);
+    r.end_slot();
+    r.next_slot();
+    r.run(130_000);
+    assert_eq!((r.times("FE").len(), r.times("FD").len()), (2, 0));
+    assert_eq!((r.ctl.state, r.wake()), (2, None));
+}
+
+#[test]
+fn scenario_another_vehicle_after_the_start() {
+    let mut r = Rig::offer();
+    let pauses = r.times("FS").len();
+    r.pilot(1);
+    r.run(60_000);
+    assert_eq!(r.ch.state(r.now).energy.presence, Some(false));
+    r.pilot(2);
+    r.run(130_000);
+    assert_eq!((r.times("FS").len(), r.times("FD").len()), (pauses, 0));
+}
+
+#[test]
+fn scenario_start_of_a_vehicles_own_charge_at_plug_in() {
+    let mut r = Rig::new(Mode::Normal, 1, BOTH);
+    r.pilot(2);
+    r.run(130_000);
+    for frame in ["FS", "FD", "FE"] {
+        assert!(r.times(frame).is_empty(), "{frame}");
+    }
+}
+
+#[test]
+fn scenario_load_shedding_during_a_try() {
+    let mut r = Rig::offer_in_a_house();
+    r.run(72_000);
+    let pauses = r.times("FS").len();
+    r.house(HEAVY_W);
+    // The try is held: Nova does not say that it wakes the vehicle.
+    assert_eq!(r.wake(), None);
+    r.run(300_000);
+    assert_eq!((r.times("FE").len(), r.times("FD").len()), (1, 0));
+    r.house(LIGHT_W);
+    let opened = r.now;
+    r.run(45_000);
+    let (fd, fe) = (r.times("FD"), r.times("FE"));
+    assert_eq!((fd.len(), fe.len()), (1, 2));
+    assert!(fd[0] >= opened + 30_000 && fe[1] >= fd[0] + 10_000);
+    assert_eq!(r.times("FS").len(), pauses);
+}
+
+#[test]
+fn scenario_nova_restarts_during_the_pause_of_a_try() {
+    let mut r = Rig::offer();
+    r.run(75_000);
+    assert_eq!((r.ctl.state, r.times("FD").len()), (0xfe, 0));
+    r.restart_nova();
+    r.run(120_000);
+    assert_eq!((r.times("FE").len(), r.times("FD").len()), (1, 0));
+    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    r.command(Command::Resume);
+    r.run(1_000);
+    assert_eq!((r.ctl.state, r.times("FD").len()), (2, 0));
+}
+
+#[test]
+fn scenario_controller_restarts_during_the_pause_of_a_try() {
+    let mut r = Rig::offer();
+    r.run(75_000);
+    let boot = r.ctl.reboot(r.now, 2);
+    r.ch.handle_bytes(r.now, &boot);
+    r.run(45_000);
+    assert_eq!(r.ctl.state, 2);
+    r.end_slot();
+    r.next_slot();
+    r.run(5_000);
+    assert_eq!((r.ctl.state, r.times("FD").len()), (2, 0));
+}
+
+#[test]
+fn scenario_disabled_from_the_console() {
+    for during_a_try in [true, false] {
+        let mut r = if during_a_try {
+            Rig::switching()
+        } else {
+            Rig::new(Mode::Normal, 1, BOTH)
+        };
+        let (pauses, starts) = (r.times("FS"), r.times("FE"));
+        r.run(2_000);
+        r.console("$FD");
+        r.run(60_000);
+        assert_eq!(r.ctl.state, 0xff);
+        assert_eq!(r.ch.state(r.now).status, ChargeStatus::Disabled);
+        assert_eq!(r.wake(), None);
+        assert_eq!((r.times("FS"), r.times("FE")), (pauses, starts));
+    }
+}
+
+/// The pilot is not read in state 0xFF, and the relay is open: Nova asks for nothing, whatever
+/// the start that follows.
+#[test]
+fn scenario_house_load_rises_during_the_switch_off() {
+    let mut r = Rig::offer_in_a_house();
+    r.run(92_000);
+    assert_eq!(r.ctl.state, 0xff);
+    r.house(-6_700);
+    r.run(12_000);
+    let (fd, fe) = (r.times("FD")[0], r.times("FE")[1]);
+    let set: Vec<u32> = r
+        .ctl
+        .log
+        .iter()
+        .filter(|(t, _)| (fd + 1..=fe).contains(t))
+        .filter_map(|(_, s)| s.strip_prefix("SC ")?.strip_suffix(" V")?.parse().ok())
+        .collect();
+    assert!(!set.is_empty() && set.iter().all(|a| *a <= 10), "{set:?}");
+}
+
+/// The relay closes 250 ms after the 0x00, and Nova does not hear of it: the pause that follows
+/// starts the minimum off time all the same.
+#[test]
+fn scenario_local_wake_during_a_switch_off() {
+    let mut r = Rig::offer_in_a_house();
+    r.run(92_000);
+    assert_eq!(r.ctl.state, 0xff);
+    let poll = r.times("GS").last().unwrap() + 5_000;
+    r.now = poll - 100;
+    r.ctl.awake_state = 3;
+    assert!(r.ctl.wake_locally(r.now, Cause::Button));
+    r.ctl.drop_next_at = true;
+    r.now = poll;
+    r.turn();
+    let seen = r.ch.link().snapshot().state.map(|o| o.value);
+    assert_eq!(seen, Some(0x00));
+    let pauses = r.times("FS").len();
+    r.house(HEAVY_W);
+    r.run(3_000);
+    assert!(r.times("FS").len() > pauses);
+    assert_eq!(r.ctl.state, 0xfe);
+    let starts = r.times("FE").len();
+    r.house(LIGHT_W);
+    let refused = r.ch.command(r.now, Command::Resume);
+    assert!(
+        matches!(refused, Err(Rejected::TooSoon { .. })),
+        "{refused:?}"
+    );
+    r.run(25_000);
+    assert_eq!(r.times("FE").len(), starts);
+}
+
+#[test]
+fn scenario_slot_after_a_crash_during_the_switch_off() {
+    let mut r = Rig::switching();
+    r.ch = charger(Mode::Scheduled, BOTH);
+    r.ch.set_wall_clock(r.now, at(0, 21, 50));
+    r.run(35_000);
+    assert_eq!(r.ctl.state, 0xfe);
+    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    r.ch.set_wall_clock(r.now, at(0, 22, 0));
+    r.run(60_000);
+    assert_eq!(r.times("FE").len(), 1);
+    r.command(Command::Resume);
+    r.run(1_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (2, 2));
+}
+
+#[test]
+fn scenario_session_kept_during_a_try() {
+    let mut r = Rig::offer();
+    r.command(Command::SetSessionLimit(LimitValue::EnergyWh(10_000)));
+    let session = |r: &Rig| {
+        let energy = r.ch.state(r.now).energy;
+        let limit = r.ch.session_limit().expect("a limit");
+        (
+            energy.presence,
+            energy.plug_ins,
+            energy.at_plug_in,
+            limit.used,
+        )
+    };
+    let before = session(&r);
+    r.run(92_000);
+    assert_eq!((r.ctl.state, session(&r)), (0xff, before));
+    r.run(12_000);
+    assert_eq!((r.ctl.state, session(&r)), (2, before));
+}
+
+#[test]
+fn scenario_unplugged_during_the_switch_off() {
+    let mut r = Rig::switching();
+    r.ctl.awake_state = 1;
+    r.run(5_000);
+    let state = r.ch.state(r.now);
+    assert_eq!(
+        (state.vehicle_connected, state.energy.presence),
+        (None, Some(true))
+    );
+    r.run(20_000);
+    let state = r.ch.state(r.now);
+    assert_eq!((r.ctl.state, state.energy.presence), (1, Some(false)));
+    assert_eq!(r.wake(), None);
+    r.run(120_000);
+    assert_eq!(r.times("FD").len(), 1);
+}
+
+#[test]
+fn scenario_no_short_charge_after_an_external_stop_or_without_solar() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.ch.set_wall_clock(r.now, at(0, 22, 0));
+    r.run(35_000);
+    assert_eq!(r.ctl.state, 1);
+    let stop = r.ctl.sleep_by_itself(r.now, Cause::Own);
+    r.ch.handle_bytes(r.now, &stop);
+    r.run(2_000);
+    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    r.ch.set_wall_clock(r.now, at(1, 6, 0));
+    r.run(5_000);
+    let starts = r.times("FE");
+    r.pilot(3);
+    r.run(190_000);
+    assert_eq!(r.times("FE"), starts);
+
+    // Solar charging turned off is not a wait for the sun.
+    let mut r = Rig::new(Mode::Solar, 1, BOTH);
+    r.pilot(3);
+    r.run(190_000);
+    assert!(r.times("FE").is_empty());
+}
+
+#[test]
+fn scenario_short_charge_once_per_plug_in() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    for plug_ins in 1..=2 {
+        r.pilot(3);
+        r.run(100_000);
+        assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, plug_ins));
+        r.run(120_000);
+        assert_eq!(r.times("FE").len(), plug_ins);
+        r.pilot(1);
+        r.run(30_000);
+        assert_eq!(r.ch.state(r.now).energy.presence, Some(false));
+    }
+}
+
+#[test]
+fn scenario_nova_restarts_with_a_vehicle_plugged_in() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.pilot(3);
+    r.run(40_000);
+    assert_eq!(r.ctl.state, 3);
+    r.ch = charger(Mode::Scheduled, BOTH);
+    r.ch.set_wall_clock(r.now, at(0, 19, 5));
+    r.run(190_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 1));
+}
+
+#[test]
+fn scenario_load_shedding_before_or_during_the_short_charge() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.house(HEAVY_W);
+    r.pilot(3);
+    r.run(190_000);
+    assert!(r.times("FE").is_empty());
+    // Too late for this plug-in.
+    r.house(LIGHT_W);
+    r.run(120_000);
+    assert!(r.times("FE").is_empty());
+
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.house(LIGHT_W);
+    r.pilot(3);
+    r.run(36_000);
+    assert_eq!(r.ctl.state, 3);
+    let pauses = r.times("FS").len();
+    r.house(HEAVY_W);
+    r.run(2_000);
+    assert_eq!((r.ctl.state, r.times("FS").len()), (0xfe, pauses + 1));
+    // The rest of the 30 s, within the 180 s.
+    r.house(LIGHT_W);
+    r.run(40_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (3, 2));
+    r.run(30_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 2));
+}
+
+/// The decision in force keeps the 8 A, also while a start in progress outlives the 180 s.
+#[test]
+fn scenario_short_charge_that_starts_at_the_end_of_its_time() {
+    for lost in [false, true] {
+        let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+        r.house(HEAVY_W);
+        let plug = r.now;
+        r.pilot(3);
+        // The gate opens in time for a start at 179 s.
+        r.run(148_750);
+        r.house(LIGHT_W);
+        if lost {
+            r.ctl.override_next("FE", Override::Mute);
+        }
+        r.run(60_000);
+        let starts = r.times("FE");
+        assert!(
+            (178_000..180_000).contains(&(starts[0] - plug)),
+            "{starts:?}"
+        );
+        assert!(starts.iter().all(|at| *at < plug + 195_000));
+        assert_eq!(r.ctl.state, 0xfe);
+        let currents = r.ctl.log.iter().filter(|(t, _)| *t >= plug);
+        let mut currents = currents.filter_map(|(_, s)| s.strip_prefix("SC "));
+        assert!(currents.all(|a| matches!(a, "6 V" | "7 V" | "8 V")));
+    }
+}
+
+#[test]
+fn scenario_short_charge_then_a_slot_with_the_vehicle_asleep() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.pilot(3);
+    r.run(41_000);
+    assert_eq!(r.ctl.state, 3);
+    r.pilot(2);
+    r.run(145_000);
+    assert_eq!((r.ctl.state, r.times("FD").len()), (0xfe, 0));
+    r.run(35_000);
+    r.ch.set_wall_clock(r.now, at(0, 22, 0));
+    r.run(31_000);
+    r.run(105_000);
+    let (fd, fe) = (r.times("FD"), r.times("FE"));
+    assert_eq!((fd.len(), fe.len()), (1, 3));
+    assert!((10_000..=11_000).contains(&(fe[2] - fd[0])));
+}
+
+#[test]
+fn scenario_boost_replaces_the_short_charge() {
+    let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
+    r.pilot(3);
+    r.run(35_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
+    r.command(Command::Boost { duration_s: None });
+    r.run(60_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 16));
+    r.command(Command::StopBoost);
+    r.run(100_000);
+    assert_eq!((r.ctl.state, r.times("FE").len()), (0xfe, 1));
+}
+
+/// The sun is there at the end of the short charge: the charge goes on with it.
+#[test]
+fn short_charge_that_the_sun_takes_over() {
+    let mut r = Rig::new(Mode::Solar, 1, BOTH);
+    r.house(LIGHT_W);
+    r.run(60_000);
+    r.house(SUN_W);
+    r.run(20_000);
+    r.pilot(3);
+    r.run(40_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 8));
+    let pauses = r.times("FS").len();
+    r.run(60_000);
+    assert_eq!((r.ctl.state, r.ctl.capacity_a), (3, 9));
+    assert_eq!((r.times("FE").len(), r.times("FS").len()), (1, pauses));
+}
+
+/// What a user, a house and a car do while Nova waits for a slot or the sun.
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Plug(u8),
+    Pause,
+    Resume,
+    Off,
+    On,
+    Boost,
+    StopBoost,
+    House(i32),
+    Limit(u32),
+    StopByItself,
+    Fault,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => (1..=3u8).prop_map(Op::Plug),
+        1 => Just(Op::Pause),
+        2 => Just(Op::Resume),
+        1 => Just(Op::Off),
+        1 => Just(Op::On),
+        1 => Just(Op::Boost),
+        1 => Just(Op::StopBoost),
+        1 => Just(Op::House(HEAVY_W)),
+        2 => Just(Op::House(LIGHT_W)),
+        1 => (6..=16u32).prop_map(|a| Op::Limit(a * 1_000)),
+        1 => Just(Op::StopByItself),
+        1 => Just(Op::Fault),
+    ]
+}
+
+/// The rules of a short charge (D7), from what the test did and what the controller got.
+#[derive(Default)]
+struct ShortOracle {
+    plugged_ms: Option<u64>,
+    charged_ms: u64,
+    off: bool,
+    paused: bool,
+    stopped: bool,
+    heavy: bool,
+    limit_a: u8,
+    /// A Boost runs or has just ended: its own starts are not judged.
+    boost_until_ms: u64,
+    judged: usize,
+}
+
+impl ShortOracle {
+    fn judge(&mut self, r: &Rig, step_ms: u64) {
+        let boost = r.now < self.boost_until_ms;
+        for (at_ms, body) in &r.ctl.log[self.judged..] {
+            if body != "FE" || boost {
+                continue;
+            }
+            let plugged_ms = self.plugged_ms.expect("a start without a vehicle");
+            assert!(
+                *at_ms <= plugged_ms + 195_000,
+                "start at {at_ms}, plugged at {plugged_ms}"
+            );
+            assert!(
+                !self.off && !self.paused && !self.stopped && !self.heavy,
+                "start at {at_ms}"
+            );
+            assert!(
+                r.ctl.capacity_a <= self.limit_a.min(8),
+                "{} A",
+                r.ctl.capacity_a
+            );
+        }
+        self.judged = r.ctl.log.len();
+        if r.ctl.state == 3 && !boost {
+            self.charged_ms += step_ms;
+            assert!(r.ctl.capacity_a <= 8, "{} A at {}", r.ctl.capacity_a, r.now);
+            assert!(
+                self.charged_ms <= 35_000,
+                "charged for {} ms",
+                self.charged_ms
+            );
+        }
+    }
+}
+
+proptest! {
+    /// Spec "The short charge passes over nothing else", "Any sequence".
+    #[test]
+    fn scenario_any_sequence_with_the_short_charge(
+        solar in any::<bool>(),
+        steps in prop::collection::vec((op(), 0..240u64), 1..16),
+    ) {
+        let mode = if solar { Mode::Solar } else { Mode::Scheduled };
+        let mut r = Rig::new(mode, 1, WakeOptions { wake_vehicle: false, ..BOTH });
+        r.house(LIGHT_W);
+        r.run(5_000);
+        let mut o = ShortOracle { limit_a: 16, judged: r.ctl.log.len(), ..Default::default() };
+        for (op, quarters) in steps {
+            let accepted = |r: &mut Rig, cmd| {
+                let done = r.ch.command(r.now, cmd).is_ok();
+                r.turn();
+                done
+            };
+            // What forbids a start is noted before the turn that follows, what allows it too.
+            match op {
+                Op::Plug(state) => {
+                    if state == 1 {
+                        o.plugged_ms = None;
+                        o.charged_ms = 0;
+                    } else if o.plugged_ms.is_none() {
+                        o.plugged_ms = Some(r.now);
+                    }
+                    r.pilot(state);
+                }
+                Op::Pause => o.paused |= accepted(&mut r, Command::Pause) && !o.off,
+                Op::Resume | Op::Boost => {
+                    let before = (o.paused, o.stopped);
+                    (o.paused, o.stopped) = (false, false);
+                    if matches!(op, Op::Boost) {
+                        o.boost_until_ms = u64::MAX;
+                        if !accepted(&mut r, Command::Boost { duration_s: None }) {
+                            (o.paused, o.stopped) = before;
+                            o.boost_until_ms = o.boost_until_ms.min(r.now + 20_000);
+                        }
+                    } else if !accepted(&mut r, Command::Resume) {
+                        (o.paused, o.stopped) = before;
+                    }
+                }
+                Op::Off => {
+                    o.off = true;
+                    o.boost_until_ms = o.boost_until_ms.min(r.now + 20_000);
+                    accepted(&mut r, Command::SetMode(Mode::Off));
+                }
+                Op::On => {
+                    if o.off {
+                        // Off then on is a resume when nothing else holds the charge.
+                        (o.off, o.paused, o.stopped) = (false, false, false);
+                    }
+                    accepted(&mut r, Command::SetMode(mode));
+                }
+                Op::StopBoost => {
+                    o.boost_until_ms = o.boost_until_ms.min(r.now + 20_000);
+                    accepted(&mut r, Command::StopBoost);
+                }
+                Op::House(spare_w) => {
+                    o.heavy = spare_w == HEAVY_W;
+                    r.house(spare_w);
+                }
+                Op::Limit(limit_ma) => {
+                    if accepted(&mut r, Command::SetPermanentLimit { limit_ma }) {
+                        o.limit_a = (limit_ma / 1_000) as u8;
+                    }
+                }
+                Op::StopByItself if matches!(r.ctl.state, 1..=3) => {
+                    let bytes = r.ctl.sleep_by_itself(r.now, Cause::Own);
+                    r.ch.handle_bytes(r.now, &bytes);
+                    o.stopped = true;
+                    r.turn();
+                }
+                Op::Fault if matches!(r.ctl.state, 1..=3) => {
+                    let bytes = r.ctl.enter_fault(r.now, 0x06);
+                    r.ch.handle_bytes(r.now, &bytes);
+                    r.run(2_000);
+                    let bytes = r.ctl.recover(r.now);
+                    r.ch.handle_bytes(r.now, &bytes);
+                    r.turn();
+                }
+                Op::StopByItself | Op::Fault => {}
+            }
+            o.judge(&r, 0);
+            for _ in 0..quarters {
+                r.run(250);
+                o.judge(&r, 250);
+            }
+        }
+        prop_assert!(r.times("FD").is_empty());
+    }
+
+    /// Two switch-offs at most for a vehicle that never charges, whatever the gates do.
+    #[test]
+    fn scenario_two_tries_at_most_without_a_charge_or_a_request(
+        steps in prop::collection::vec((0..4u8, 1..150u64), 1..10),
+    ) {
+        let mut r = Rig::offer_in_a_house();
+        for (op, seconds) in steps {
+            match op {
+                0 => r.house(HEAVY_W),
+                1 => r.house(LIGHT_W),
+                2 if r.ctl.state == 2 => r.blip(),
+                _ => {}
+            }
+            r.run(seconds * 1_000);
+            prop_assert!(r.times("FD").len() <= 2);
+        }
+    }
+
+    #[test]
+    fn crash_during_a_try_never_resumes_by_itself(delay in 0..6_000u64, hint in any::<bool>(), enabled in any::<bool>()) {
+        let mut r = Rig::switching();
+        r.run(delay);
+        let mut ch = Charger::new(config(), normal(16_000));
+        if hint {
+            ch = ch.with_start_hint(StartHint::OwnPause, r.now);
+        }
+        ch.set_wake_options(WakeOptions { wake_vehicle: enabled, ..BOTH });
+        r.ch = ch;
+        r.run(60_000);
+        prop_assert_eq!(r.times("FE").len(), 1);
+        if enabled {
+            prop_assert_eq!(r.ctl.state, 0xfe);
+            prop_assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+            r.command(Command::Resume);
+            r.run(1_000);
+            prop_assert_eq!(r.ctl.state, 2);
+        } else {
+            prop_assert_eq!(r.ctl.state, 0xff);
+            prop_assert_eq!(r.ch.state(r.now).status, ChargeStatus::Disabled);
+        }
+    }
+}

@@ -2,8 +2,8 @@
 //! `installer/host-names` (parts of one record, the stored Wi-Fi network kept, extra host names
 //! validated by `config`), L1, through the [`Rig`] of `installer`.
 use api::installer::{
-    render_display_text, render_host_names, render_led, render_put_display_text, render_put_led,
-    render_restart_required, render_system, render_voltage, stage_system,
+    render_display_text, render_host_names, render_led, render_restart_required, render_system,
+    render_voltage, render_wake, stage_system,
 };
 use api::route::{Call, InstallerCall};
 use config::{decode_system, validate_system, RecordKey, SystemConfig, SystemInput};
@@ -17,6 +17,7 @@ use crate::samples::{error_exchange, exchange, sample, Exchange};
 const SYSTEM: &str = "/api/v1/installer/system";
 pub const VOLTAGE: &str = "/api/v1/installer/voltage";
 pub const HOST_NAMES: &str = "/api/v1/installer/host-names";
+const WAKE: &str = "/api/v1/installer/wake";
 const LED: &str = "/api/v1/installer/led";
 const LED_BODY: &str = r#"{"brightness_pct":20,"rest_brightness_pct":5,"rest_delay_s":120}"#;
 const DISPLAY_TEXT: &str = "/api/v1/installer/display-text";
@@ -66,11 +67,16 @@ pub fn put_part(
         rig.system_results.clear();
         stage_system(&mut rig.config, rig.slots, update)
     });
-    let result = staged.and_then(|()| {
+    let result = staged.and_then(|document| {
         rig.flash_all(flash_ok);
-        rig.system_results.pop().expect("one verdict")
+        rig.system_results.pop().expect("one verdict")?;
+        Ok(document)
     });
-    let ex = exchange(|b| render_restart_required(result, b));
+    let ex = match result {
+        Ok(Some(render)) => exchange(|b| render(rig.config.system(), b)),
+        Ok(None) => exchange(|b| render_restart_required(Ok(()), b)),
+        Err(e) => error_exchange(e),
+    };
     assert_declared("PUT", path, &ex);
     ex
 }
@@ -85,48 +91,16 @@ fn put_names(rig: &mut Rig, names: &str) -> Exchange {
     put_part(rig, HOST_NAMES, &body, true, &mut Vec::new())
 }
 
-/// A `PUT installer/led` as the glue runs it: as [`put_part`], answered with the document.
 pub fn put_led(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
-    let staged = rig.installer_call("PUT", LED, body, |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutSystem(gated), _) = call else {
-            panic!("not a PUT of the system record")
-        };
-        let update = gated.open(authorized)?;
-        rig.system_results.clear();
-        stage_system(&mut rig.config, rig.slots, update)
-    });
-    let ex = match staged {
-        Ok(()) => {
-            rig.flash_all(flash_ok);
-            let result = rig.system_results.pop().expect("one verdict");
-            exchange(|b| render_put_led(result, rig.config.system(), b))
-        }
-        Err(e) => error_exchange(e),
-    };
-    assert_declared("PUT", LED, &ex);
-    ex
+    put_part(rig, LED, body, flash_ok, &mut Vec::new())
 }
 
-/// A `PUT installer/display-text` as the glue runs it: as [`put_led`].
 pub fn put_display_text(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
-    let staged = rig.installer_call("PUT", DISPLAY_TEXT, body, |rig, call, authorized| {
-        let Call::Installer(InstallerCall::PutSystem(gated), _) = call else {
-            panic!("not a PUT of the system record")
-        };
-        let update = gated.open(authorized)?;
-        rig.system_results.clear();
-        stage_system(&mut rig.config, rig.slots, update)
-    });
-    let ex = match staged {
-        Ok(()) => {
-            rig.flash_all(flash_ok);
-            let result = rig.system_results.pop().expect("one verdict");
-            exchange(|b| render_put_display_text(result, rig.config.system(), b))
-        }
-        Err(e) => error_exchange(e),
-    };
-    assert_declared("PUT", DISPLAY_TEXT, &ex);
-    ex
+    put_part(rig, DISPLAY_TEXT, body, flash_ok, &mut Vec::new())
+}
+
+pub fn put_wake(rig: &mut Rig, body: &str, flash_ok: bool) -> Exchange {
+    put_part(rig, WAKE, body, flash_ok, &mut Vec::new())
 }
 
 fn get_part(rig: &mut Rig, path: &str) -> Exchange {
@@ -139,6 +113,7 @@ fn get_part(rig: &mut Rig, path: &str) -> Exchange {
                 InstallerCall::GetSystem(gated) => (gated, render_system),
                 InstallerCall::GetVoltage(gated) => (gated, render_voltage),
                 InstallerCall::GetHostNames(gated) => (gated, render_host_names),
+                InstallerCall::GetWake(gated) => (gated, render_wake),
                 InstallerCall::GetLed(gated) => (gated, render_led),
                 InstallerCall::GetDisplayText(gated) => (gated, render_display_text),
                 other => panic!("{other:?}"),
@@ -168,6 +143,52 @@ fn renamed() -> SystemConfig {
 }
 
 const INVALID_BODY: &str = r#"{"error":{"code":"invalid_body"}}"#;
+
+#[test]
+fn scenario_wake_options_stored() {
+    let mut rig = rig();
+    let off = r#"{"wake_vehicle":false,"short_charge":false}"#;
+    assert_eq!(get_part(&mut rig, WAKE).body, off);
+    let body = r#"{"wake_vehicle":true,"short_charge":false}"#;
+    let ex = put_wake(&mut rig, body, true);
+    sample("InstallerWake", "stored", &ex);
+    assert_eq!((ex.status, ex.body.as_str()), (200, body));
+    let ex = get_part(&mut rig, WAKE);
+    assert_eq!((ex.status, ex.body.as_str()), (200, body));
+    let mut expected = stored_system();
+    expected.wake.wake_vehicle = true;
+    assert_eq!(stored(&rig), expected);
+    assert_eq!(rig.config.system(), &expected);
+}
+
+#[test]
+fn scenario_wake_options_write_failed() {
+    let mut rig = rig();
+    let body = r#"{"wake_vehicle":false,"short_charge":true}"#;
+    let ex = put_wake(&mut rig, body, false);
+    assert_eq!(
+        (ex.status, ex.body.as_str()),
+        (503, r#"{"error":{"code":"storage_error"}}"#)
+    );
+    assert_eq!(stored(&rig), stored_system());
+    assert_eq!(rig.config.system(), &stored_system());
+}
+
+#[test]
+fn wake_options_require_exactly_two_booleans() {
+    let mut rig = rig();
+    for body in [
+        r#"{"wake_vehicle":true}"#,
+        r#"{"short_charge":false}"#,
+        r#"{"wake_vehicle":1,"short_charge":true}"#,
+        r#"{"wake_vehicle":true,"short_charge":null}"#,
+        r#"{"wake_vehicle":true,"short_charge":false,"hostname":"x"}"#,
+    ] {
+        let ex = put_wake(&mut rig, body, true);
+        assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{body}");
+    }
+    assert_eq!(stored(&rig), stored_system());
+}
 
 #[test]
 fn scenario_wi_fi_network_kept() {
@@ -476,7 +497,9 @@ fn an_open_network_page_adds_no_name_of_a_web_site() {
         let update = rig.auth.open(gated, None, rig.h.now);
         assert_eq!(update.as_ref().err(), refusal.as_ref(), "{body}");
         if let Ok(update) = update {
-            stage_system(&mut rig.config, rig.slots, update).expect("staged");
+            assert!(stage_system(&mut rig.config, rig.slots, update)
+                .expect("staged")
+                .is_none());
             rig.flash_all(true);
         }
     }
@@ -575,6 +598,7 @@ fn a_join_store_changes_only_the_wifi_pair() {
     before.led.brightness_pct = 7;
     before.display_text = DisplayText::Fr;
     before.display_off_at_rest = false;
+    before.wake.short_charge = true;
     let mut rig = Rig::bare(Some(32_000), Some(&before));
     store_join(&mut rig, "other", "", true).expect("an open network is stored");
     let expected = SystemConfig {

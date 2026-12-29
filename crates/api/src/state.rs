@@ -7,7 +7,7 @@ use config::{Pages, PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerState, ControllerHealth, LimitValue, LinkStatus, Mode,
     PauseCause, PausedBy, RfidAccess, ScheduleStatus, SessionLimitView, Value, VehicleStatus,
-    VehicleValue,
+    VehicleValue, VehicleWake,
 };
 use evse_core::constraints::{CapSource, CapStatus, ControllerTarget};
 use evse_core::energy::Meter;
@@ -274,6 +274,7 @@ pub struct StateDoc {
     pub(crate) measurements: MeasurementsDoc,
     pub(crate) energy: EnergyView,
     pub(crate) vehicle_connected: Option<bool>,
+    vehicle_wake: Option<&'static str>,
     pub(crate) resume_in_ms: Option<u64>,
     button_owned: bool,
     events_dropped: u32,
@@ -867,6 +868,7 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         // A vehicle seen by a snapshot that core 1 stopped refreshing is not a vehicle seen now
         // (F45): unknown, like the status.
         s.vehicle_connected = None;
+        s.vehicle_wake = None;
         s.controller_capacity_ma = outdated(s.controller_capacity_ma);
         s.temperature_limited_a = None;
     }
@@ -932,6 +934,10 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         },
         energy: ctx.energy,
         vehicle_connected: s.vehicle_connected,
+        vehicle_wake: s.vehicle_wake.map(|wake| match wake {
+            VehicleWake::Waking => "waking",
+            VehicleWake::NoAnswer => "no_answer",
+        }),
         resume_in_ms: s.resume_at_ms.map(|t| t.saturating_sub(now_ms)),
         button_owned: s.button_owned,
         events_dropped: s.events_dropped,

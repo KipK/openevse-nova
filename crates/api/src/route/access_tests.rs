@@ -45,6 +45,8 @@ const WHO: &[(&str, &str, Who)] = &[
     ("PUT", "/api/v1/installer/shedding", Some(&["shedding"])),
     ("GET", "/api/v1/installer/vehicle", Some(&["vehicle"])),
     ("PUT", "/api/v1/installer/vehicle", Some(&["vehicle"])),
+    ("GET", "/api/v1/installer/wake", Some(&["vehicle"])),
+    ("PUT", "/api/v1/installer/wake", Some(&["vehicle"])),
     ("GET", "/api/v1/installer/system", Some(&["network"])),
     ("PUT", "/api/v1/installer/system", Some(&["network"])),
     ("PUT", "/api/v1/installer/ap-password", Some(&["network"])),
@@ -332,6 +334,7 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::GetSystem(_)
             | InstallerCall::GetVoltage(_)
             | InstallerCall::GetHostNames(_)
+            | InstallerCall::GetWake(_)
             | InstallerCall::GetLed(_)
             | InstallerCall::GetDisplayText(_)
             | InstallerCall::GetMqtt(_)

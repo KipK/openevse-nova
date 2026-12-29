@@ -249,6 +249,8 @@ entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {
     6 => display_text: u8 = 0, if dropped "the controller writes its display again";
     /// The display that Nova writes goes dark while the LEDs rest.
     7 => display_off_at_rest: bool = true, if dropped "the display goes dark at rest again";
+    /// Wake after a failed start, then short charge at plug-in.
+    8 => wake: (bool, bool) = (false, false), if dropped "both vehicle wake options are off";
 } }
 
 // ---- key 4: the installer PIN ----

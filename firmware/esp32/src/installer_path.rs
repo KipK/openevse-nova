@@ -1,7 +1,7 @@
 //! The installer path on core 0 (change `m1-firmware-integration`, task 5.5, design D5 "Installer
 //! PUT limits" and "System PUT", D3): `GET`/`PUT /api/v1/installer/limits`, `GET`/`PUT
-//! /api/v1/installer/system`, `installer/voltage`, `installer/host-names`, `installer/led` and
-//! `installer/display-text` (five resources of one record, `m3-settings-by-subject` D9,
+//! /api/v1/installer/system`, `installer/voltage`, `installer/host-names`, `installer/led`,
+//! `installer/display-text` and `installer/wake` (one record, `m3-settings-by-subject` D9,
 //! `m4-status-led` D6, `m4-controller-display` D9, D10), `PUT /api/v1/installer/ap-password` (task
 //! 5.11), the installer energy routes
 //! (`m2-phases-energy-meter` tasks 5.3, 5.4, answered by `energy_path`), `GET`/`PUT
@@ -35,12 +35,12 @@
 //! accepted last, so a superseded value cannot land late.
 //!
 //! System PUT, of `installer/system`, `installer/voltage`, `installer/host-names`,
-//! `installer/led` and `installer/display-text` alike: under the same PUT lock (also `try_lock`,
+//! `installer/led`, `installer/display-text` and `installer/wake` share the same PUT lock (`try_lock`,
 //! 503 `busy` when held), `SYSTEM_RESULT` is reset, `installer::stage_system`, then the next system
 //! completion is the answer (the manager refuses a second system job until the first ends, so it
 //! cannot be another PUT's). The part that the route holds is merged into the stored record at
-//! staging time. Applied at the next restart, but for the LED settings and the display text, which
-//! apply once stored and are answered with their document.
+//! staging time. LED, display text and wake settings apply once stored and return their document.
+//! Other settings apply at the next restart.
 //!
 //! Wi-Fi join store (change `m1-setup-network`, design D5 step 5, task 3.4): the `wifi` task takes
 //! the same PUT lock ([`lock_for_join`], bounded by the join's 5 s window: the one waiter that
@@ -70,16 +70,16 @@ use api::auth::{Access, Authorized};
 use api::error::ApiError;
 use api::installer::{
     self, LimitsView, PutPoll, RESUBMIT_MS, render_display_text, render_host_names, render_led,
-    render_limits, render_put_display_text, render_put_led, render_put_limits, render_put_shedding,
-    render_put_solar, render_restart_required, render_shedding, render_solar, render_system,
-    render_voltage,
+    render_limits, render_put_limits, render_put_shedding, render_put_solar,
+    render_restart_required, render_shedding, render_solar, render_system, render_voltage,
+    render_wake,
 };
 use api::mqtt::resource::{
     MqttView, VehicleResource, render_put_measurements, render_put_mqtt, render_put_vehicle,
     stage_measurements, stage_mqtt, stage_vehicle,
 };
 use api::render::{BufferFull, Reply, STATE_BUF};
-use api::route::{InstallerCall, SystemUpdate};
+use api::route::InstallerCall;
 use config::wifi::StageTry;
 use config::{Installer, SystemConfig};
 use embassy_futures::select::select;
@@ -195,7 +195,7 @@ pub async fn answer(
             let result = put_limits(gated.open(&authorized)?).await;
             render_put_limits(result, buf)
         }
-        // The three documents of the system record (`m3-settings-by-subject` D9).
+        // The documents of the system record.
         InstallerCall::GetSystem(gated) => {
             gated.open(&authorized)?;
             render_system(&system_now()?, buf)
@@ -208,7 +208,6 @@ pub async fn answer(
             gated.open(&authorized)?;
             render_host_names(&system_now()?, buf)
         }
-        // The fourth document of the record (`m4-status-led` D6).
         InstallerCall::GetLed(gated) => {
             gated.open(&authorized)?;
             render_led(&system_now()?, buf)
@@ -217,29 +216,23 @@ pub async fn answer(
             gated.open(&authorized)?;
             render_display_text(&system_now()?, buf)
         }
+        InstallerCall::GetWake(gated) => {
+            gated.open(&authorized)?;
+            render_wake(&system_now()?, buf)
+        }
         InstallerCall::PutSystem(gated) => {
             // The lock first: the parsed document (about 500 B) is then never held across an
             // `.await`, so it does not grow the nine connection futures (design D14). Held: 503.
             let _serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
             let update = gated.open(&authorized)?;
-            // The light's settings and who writes the controller's display apply once stored (the
-            // `led` task reads the stored record), so their answer is the document; the other parts
-            // apply at the next restart.
-            let applied: Option<RenderStored> = match update {
-                SystemUpdate::Led(_) => Some(render_put_led),
-                SystemUpdate::DisplayText { .. } => Some(render_put_display_text),
-                SystemUpdate::Names { .. }
-                | SystemUpdate::Voltage { .. }
-                | SystemUpdate::ExtraHostNames(_) => None,
-            };
             SYSTEM_RESULT.reset();
-            with_config(|c| installer::stage_system(c, &SLOTS, update))
+            let document = with_config(|c| installer::stage_system(c, &SLOTS, update))
                 .unwrap_or(Err(ApiError::Busy))?;
             CONFIG_WAKE.signal(());
-            let result = SYSTEM_RESULT.wait().await;
-            match applied {
-                Some(render) => render(result, &system_now()?, buf),
-                None => render_restart_required(result, buf),
+            SYSTEM_RESULT.wait().await?;
+            match document {
+                Some(render) => render(&system_now()?, buf),
+                None => render_restart_required(Ok(()), buf),
             }
         }
         InstallerCall::PutApPassword(gated) => {
@@ -401,10 +394,6 @@ pub async fn answer(
     // left when the heap has no room for the large one.
     rendered.map_err(|_| ApiError::Busy)
 }
-
-/// The answer of a system PUT that applies once stored: `render_put_led` or
-/// `render_put_display_text`.
-type RenderStored = fn(Result<(), ApiError>, &SystemConfig, &mut [u8]) -> Result<Reply, BufferFull>;
 
 /// A copy of the stored system record, so that its documents are rendered outside the config lock
 /// (design D3), with its revision observed: the client is about to read it.

@@ -17,6 +17,7 @@ SECONDS = {
     "test_solar": 1600,  # measured on a developer host, 2026-12-23
     "test_session_limit": 875,  # measured on a developer host, 2026-12-24: its limits count in real time
     "test_schedule": 2400,  # measured on a developer host, 2026-12-28: its slots count in real time
+    "test_vehicle_wake": 1100,  # estimate, six boots and real-time waits for the vehicle
     "test_vehicle": 300,  # measured on a developer host, 2026-12-26
     "test_session_history": 390,  # measured on a developer host, 2026-12-28
     "test_rfid": 300,  # measured on a developer host, 2026-12-28: minimum off times count in real time

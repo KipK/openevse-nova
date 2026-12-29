@@ -8,7 +8,7 @@ import { toSolarUpdate, type SolarForm, type SolarSettings } from './solar';
 
 type Connection = ReturnType<typeof createConnection>;
 /** The documents of the system record: each page writes its own. */
-export type SystemPart = 'system' | 'voltage' | 'host-names' | 'led' | 'display-text';
+export type SystemPart = 'system' | 'voltage' | 'host-names' | 'led' | 'display-text' | 'wake';
 type SystemFields = {
   nominal_voltage_mv: number;
   hostname: string;
@@ -21,6 +21,8 @@ type SystemFields = {
   display_text: string;
   /** The screen that Nova writes goes dark with the light at rest. */
   off_at_rest: boolean;
+  wake_vehicle: boolean;
+  short_charge: boolean;
 };
 /** The Wi-Fi pair is read-only here: the network is set by `wifi-join` only (the PUT refuses it with 400). */
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };

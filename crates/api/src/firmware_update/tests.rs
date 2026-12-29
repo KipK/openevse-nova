@@ -44,12 +44,13 @@ fn ota_4mb() -> OtaState {
     ota(SLOT_4MB, 4 * 1024 * 1024)
 }
 
+/// As in the firmware (`ota`), including two HTTP reply buffers in both reserves.
 fn heap_ok() -> Heap {
     Heap {
         free_bytes: 105_000,
-        work_block_bytes: 7_000,
-        reserve_full_bytes: 40_000,
-        reserve_held_bytes: 40_000,
+        work_block_bytes: 5_544,
+        reserve_full_bytes: 57_440,
+        reserve_held_bytes: 45_152,
     }
 }
 
@@ -475,13 +476,6 @@ fn scenario_image_larger_than_free_ram() {
     let st = Statics::new();
     let mut unit = st.unit();
     unit.ota = Some(ota(SLOT_16MB, 16 * 1024 * 1024));
-    // The firmware's figures: `ota::UPDATE_HEAP_BYTES` and `ota::HEAP_RESERVE_BYTES` (task 4.1).
-    unit.heap = Heap {
-        free_bytes: 105_000,
-        work_block_bytes: 5_544,
-        reserve_full_bytes: 55_329,
-        reserve_held_bytes: 55_329,
-    };
     let upload = s.upload(&c.request(1_848_192), &unit).unwrap();
     assert_eq!(upload.total_bytes(), 1_848_192);
     assert!(u64::from(upload.total_bytes()) > u64::from(unit.heap.free_bytes));
@@ -2065,21 +2059,15 @@ mod update_hold {
 
     #[test]
     fn the_heap_rule_uses_the_held_or_the_full_reserve() {
-        let h = Heap {
-            free_bytes: 105_000,
-            work_block_bytes: 5_544,
-            reserve_full_bytes: 56_512,
-            reserve_held_bytes: 44_224,
-        };
-        assert_eq!(h.reserve_bytes(true), 44_224);
-        assert_eq!(h.reserve_bytes(false), 56_512);
-        // Needs 49,768 B with proof, 62,056 B without (`m2-session-limits` D9).
+        let h = heap_ok();
+        assert_eq!(h.reserve_bytes(true), 45_152);
+        assert_eq!(h.reserve_bytes(false), 57_440);
         let tight = |free_bytes| Heap { free_bytes, ..h };
-        assert!(tight(49_768).allows(true));
-        assert!(!tight(49_767).allows(true));
-        assert!(!tight(49_768).allows(false));
-        assert!(tight(62_056).allows(false));
-        assert!(!tight(62_055).allows(false));
+        assert!(tight(50_696).allows(true));
+        assert!(!tight(50_695).allows(true));
+        assert!(!tight(50_696).allows(false));
+        assert!(tight(62_984).allows(false));
+        assert!(!tight(62_983).allows(false));
     }
 
     #[test]
@@ -2088,12 +2076,7 @@ mod update_hold {
         let st = Statics::new();
         let mut unit = st.unit();
         // The link is down: free heap covers the work block and the held reserve, not the full one.
-        unit.heap = Heap {
-            free_bytes: 50_000,
-            work_block_bytes: 5_544,
-            reserve_full_bytes: 56_000,
-            reserve_held_bytes: 43_712,
-        };
+        unit.heap.free_bytes = 51_000;
         let down = seen(ChargeStatus::Unknown, LinkStatus::Down, SEEN_AT);
         unit.charger = Some(view(&down, SEEN_AT));
         // The early check uses the held figure: admitted, hold raised.

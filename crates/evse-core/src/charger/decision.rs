@@ -15,6 +15,9 @@ pub(super) enum Decision {
     /// As in mode Normal: neither a solar cap nor the schedule gate. Mode Off too, which has its
     /// own gate.
     Full,
+    /// The short charge at plug-in (`m3-disable-while-paused` D7), in place of `Sun` or `Wait`: as
+    /// `Full`, with its own ceiling on the target.
+    Short,
     /// The solar cap.
     Sun,
     /// The schedule gate is closed.

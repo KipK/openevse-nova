@@ -115,7 +115,7 @@ info:
       | `schedule` | `PUT schedule` |
       | `solar` | `installer/solar`; `GET installer/measurements` |
       | `shedding` | `installer/shedding`; `GET installer/measurements` |
-      | `vehicle` | `installer/vehicle` |
+      | `vehicle` | `installer/vehicle`, `installer/wake` |
       | `network` | `installer/system`, `ap-password`, `wifi-scan`, `wifi-join`, `restart` |
       | `mqtt` | `installer/mqtt`; `GET installer/measurements` |
       | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
@@ -816,8 +816,9 @@ paths:
       summary: End a user pause or an external stop
       description: |
         Maps to `Resume`. Refused in mode Off, while any gate is closed, while the controller is
-        disabled, and within 30000 ms of Nova's last pause (`too_soon`, whatever caused the
-        pause). A resume with nothing to resume is an accepted no-op. In mode Solar a resume is
+        disabled by someone else, and within 30000 ms of Nova's last pause (`too_soon`). During
+        Nova's own switch-off a resume is accepted and keeps the remaining delay. A resume with
+        nothing to resume is an accepted no-op. In mode Solar a resume is
         also accepted when only the solar cap closes the gate: the charge then waits for the sun
         (`below_minimum` closed, `solar.state` `waiting`). The same holds wherever the sun decides in
         mode Scheduled. In mode Scheduled a resume is also accepted when the `schedule` gate is the
@@ -3951,6 +3952,89 @@ paths:
           $ref: "#/components/responses/BodyTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/installer/wake:
+    get:
+      tags: [installer]
+      operationId: getInstallerWake
+      summary: Read the vehicle wake options
+      description: Requires a session unless the Vehicle page is open. Independent of MQTT.
+      security:
+        - bearerAuth: []
+        - {}
+      responses:
+        "200":
+          description: The stored options, both off by default.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerWake"
+              examples:
+                defaults:
+                  value: {wake_vehicle: false, short_charge: false}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    put:
+      tags: [installer]
+      operationId: putInstallerWake
+      summary: Set the vehicle wake options
+      description: |
+        Requires a session unless the Vehicle page is open. Stores both options together and keeps
+        the other system settings. A change applies without a restart and increases
+        `installer.system_rev`. The options themselves never appear on the stream.
+      security:
+        - bearerAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstallerWake"
+            examples:
+              stored:
+                value: {wake_vehicle: true, short_charge: false}
+              invalid_missing:
+                summary: Both options are required
+                value: {wake_vehicle: true}
+      responses:
+        "200":
+          description: The stored options.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerWake"
+              examples:
+                stored:
+                  value: {wake_vehicle: true, short_charge: false}
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          description: The write failed or could not be staged. The previous options stay in force.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  value: {error: {code: storage_error}}
+                busy:
+                  value: {error: {code: busy}}
   /api/v1/installer/shedding:
     get:
       tags: [installer]
@@ -6025,6 +6109,7 @@ components:
           session_open: true
           total_wh: 1235000
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6108,6 +6193,7 @@ components:
           session_open: true
           total_wh: 1235000
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6191,6 +6277,7 @@ components:
           session_open: true
           total_wh: 1235000
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6268,6 +6355,7 @@ components:
           session_open: false
           total_wh: 0
         vehicle_connected: false
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6351,6 +6439,7 @@ components:
           session_open: true
           total_wh: 1235000
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6431,6 +6520,7 @@ components:
           session_open: false
           total_wh: 0
         vehicle_connected: false
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6516,6 +6606,7 @@ components:
           session_open: true
           total_wh: 1235000
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 2
@@ -6568,6 +6659,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6612,6 +6704,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6656,6 +6749,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6700,6 +6794,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6744,6 +6839,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6788,6 +6884,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6832,6 +6929,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6876,6 +6974,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 1800, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6920,6 +7019,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -6964,6 +7064,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: 20000
         button_owned: true
         events_dropped: 0
@@ -7008,6 +7109,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7052,6 +7154,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7096,6 +7199,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 15000, session_charge_time_s: 14673, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7140,6 +7244,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 15040, session_charge_time_s: 14713, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7184,6 +7289,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 15000, session_charge_time_s: 14673, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7228,6 +7334,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7272,6 +7379,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7316,6 +7424,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7360,6 +7469,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 0, session_charge_time_s: 0, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7404,6 +7514,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7448,6 +7559,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -7492,6 +7604,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 5320, session_charge_time_s: 5204, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: 20000
         button_owned: true
         events_dropped: 0
@@ -7536,6 +7649,7 @@ components:
           controller_capacity_ma: {value: 32000, age_ms: 21000, stale: false}
         energy: {session_wh: 10000, session_charge_time_s: 9782, session_open: true, total_wh: 1235000}
         vehicle_connected: true
+        vehicle_wake: null
         resume_in_ms: null
         button_owned: true
         events_dropped: 0
@@ -8152,11 +8266,11 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 3380 bytes (`m4-rfid` adds `rfid` and `remote_start`; `m3-controller-health` adds `limits.temperature_ma` and two warnings; `m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
+        Canonical charger state (design D6). Serialised size ≤ 3408 bytes (`m3-disable-while-paused` adds `vehicle_wake`; `m4-rfid` adds `rfid` and `remote_start`; `m3-controller-health` adds `limits.temperature_ma` and two warnings; `m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
         `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
         `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
         controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
-      required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, rfid, remote_start, requested, measurements, energy, vehicle_connected, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
+      required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, rfid, remote_start, requested, measurements, energy, vehicle_connected, vehicle_wake, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
           type: integer
@@ -8329,7 +8443,15 @@ components:
             the EV-connected flag in state A or sleeping; `false` when a fresh reading shows state A
             or sleeping without that flag; `null` otherwise: the link is not up, the reading is
             stale (older than 3 status polls), or Nova's charger snapshot is older than its maximum
-            age (then `measurements.current_ma` and `power_w` are `stale` too).
+            age (then `measurements.current_ma` and `power_w` are `stale` too). Also `null` during
+            a switch-off, when the controller no longer reads the pilot.
+        vehicle_wake:
+          type: [string, "null"]
+          enum: [waking, no_answer, null]
+          description: |
+            `waking` while Nova retries a start, including the pause and the switch-off.
+            `no_answer` after the last try when the vehicle still asks for no current. It may
+            be full, waiting for its own timer or asleep. Otherwise null.
         resume_in_ms:
           type: [integer, "null"]
           minimum: 0
@@ -8383,8 +8505,8 @@ components:
               maximum: 4294967295
               description: |
                 Same for the `GET /api/v1/installer/system`, `/api/v1/installer/voltage`,
-                `/api/v1/installer/host-names`, `/api/v1/installer/led` and
-                `/api/v1/installer/display-text` documents, counted together.
+                `/api/v1/installer/host-names`, `/api/v1/installer/led`, `/api/v1/installer/display-text`
+                and `/api/v1/installer/wake` documents, counted together.
             shedding_rev:
               type: integer
               minimum: 0
@@ -9065,6 +9187,23 @@ components:
           minimum: 0
           maximum: 4294967295
           description: 100000 to 260000 mV; otherwise 422 `invalid_field`. Applies at restart.
+    InstallerWake:
+      type: object
+      additionalProperties: false
+      required: [wake_vehicle, short_charge]
+      properties:
+        wake_vehicle:
+          type: boolean
+          default: false
+          description: |
+            If a vehicle asks for no current for 60 s after a resume, Nova may try again twice,
+            switching the pilot off for 10 s and then 30 s. This may help a sleeping vehicle.
+        short_charge:
+          type: boolean
+          default: false
+          description: |
+            When a vehicle arrives during a wait for sun or a slot, allow up to 30 s of charging
+            at up to 8 A per phase, even from the grid. Other limits and stops still apply.
     InstallerLed:
       type: object
       additionalProperties: false
@@ -10130,7 +10269,7 @@ components:
           enum: [none, restored, kept, not_undone]
           description: |
             What Nova does next: `restored` (it undoes the change), `kept` (it leaves it),
-            `not_undone` (a `$FD`: Nova never touches a disabled controller), `none` (reads and
+            `not_undone` (Nova leaves a console `$FD` alone until restart), `none` (reads and
             commands that were not sent).
     # ---------- WebSocket messages ----------
     WsMessage:
@@ -10203,6 +10342,7 @@ components:
               session_open: false
               total_wh: 0
             vehicle_connected: null
+            vehicle_wake: null
             resume_in_ms: null
             button_owned: false
             events_dropped: 0
@@ -10275,6 +10415,7 @@ components:
               session_open: false
               total_wh: 0
             vehicle_connected: null
+            vehicle_wake: null
             resume_in_ms: null
             button_owned: true
             events_dropped: 0
@@ -10365,6 +10506,7 @@ components:
               session_open: false
               total_wh: 0
             vehicle_connected: null
+            vehicle_wake: null
             resume_in_ms: null
             button_owned: true
             events_dropped: 2

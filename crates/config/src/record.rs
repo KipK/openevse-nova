@@ -3,7 +3,7 @@
 use core::fmt;
 
 use evse_core::charger::{
-    ChargerConfig, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings,
+    ChargerConfig, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, WakeOptions,
 };
 use evse_core::measurement::RangeUnit;
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName, MAX_SLOTS};
@@ -348,6 +348,8 @@ pub struct SystemConfig {
     /// The display that Nova writes goes dark while the LEDs rest (`m4-screen-at-rest`). A change
     /// applies once stored.
     pub display_off_at_rest: bool,
+    /// Vehicle options that apply once stored, independently of MQTT.
+    pub wake: WakeOptions,
 }
 
 impl SystemConfig {
@@ -375,6 +377,7 @@ impl SystemConfig {
             led: LedSettings::DEFAULT,
             display_text: DisplayText::Controller,
             display_off_at_rest: true,
+            wake: WakeOptions::default(),
         }
     }
 }
@@ -393,6 +396,7 @@ impl fmt::Debug for SystemConfig {
             .field("led", &self.led)
             .field("display_text", &self.display_text)
             .field("display_off_at_rest", &self.display_off_at_rest)
+            .field("wake", &self.wake)
             .finish()
     }
 }
@@ -918,6 +922,7 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
             DisplayText::Fr => 2,
         },
         display_off_at_rest: s.display_off_at_rest,
+        wake: (s.wake.wake_vehicle, s.wake.short_charge),
     };
     codec::encode(&stored, &entries)
 }
@@ -954,7 +959,12 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
         2 => DisplayText::Fr,
         _ => DisplayText::Controller,
     };
+    let (wake_vehicle, short_charge) = entries.wake;
     Ok(SystemConfig {
+        wake: WakeOptions {
+            wake_vehicle,
+            short_charge,
+        },
         led,
         display_text,
         display_off_at_rest: entries.display_off_at_rest,

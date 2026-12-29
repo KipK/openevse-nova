@@ -28,7 +28,7 @@ use config::{
     MqttSettings, Pages, Secret, SheddingInput, SolarInput, SolarUpdate, SystemInput, VehicleInput,
     VehicleSettings,
 };
-use evse_core::charger::{Command, LimitValue};
+use evse_core::charger::{Command, LimitValue, WakeOptions};
 use evse_core::screen::DisplayText;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::status_led;
@@ -42,8 +42,8 @@ use crate::dto::{
     InstallerDisplayTextUpdate, InstallerHostNamesUpdate, InstallerLedUpdate,
     InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
     InstallerSheddingUpdate, InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate,
-    InstallerVoltageUpdate, LoginRequest, ModeCommand, PermanentLimitCommand, PinRequest,
-    RfidUpdate, SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
+    InstallerVoltageUpdate, InstallerWakeUpdate, LoginRequest, ModeCommand, PermanentLimitCommand,
+    PinRequest, RfidUpdate, SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::firmware_update;
@@ -162,8 +162,8 @@ pub enum InstallerCall<'a> {
     GetLed(Gated<'a, (), Authorized>),
     /// Who writes the controller's display (`m4-controller-display`).
     GetDisplayText(Gated<'a, (), Authorized>),
-    /// Of `installer/system`, `installer/voltage`, `installer/host-names`, `installer/led` and
-    /// `installer/display-text`: one record.
+    GetWake(Gated<'a, (), Authorized>),
+    /// A partial update of the system record, merged at staging time.
     PutSystem(Gated<'a, SystemUpdate, Authorized>),
     GetMqtt(Gated<'a, (), Authorized>),
     PutMqtt(Gated<'a, MqttUpdate, Authorized>),
@@ -351,6 +351,16 @@ const ENDPOINTS: &[Endpoint] = &[
         b"/api/v1/installer/display-text",
         needs(Pages::DISPLAY),
         |r, access| installer(r, access, parse_display_text, InstallerCall::PutSystem),
+    ),
+    get(
+        b"/api/v1/installer/wake",
+        needs(Pages::VEHICLE),
+        |r, access| installer(r, access, ignore_body, InstallerCall::GetWake),
+    ),
+    put(
+        b"/api/v1/installer/wake",
+        needs(Pages::VEHICLE),
+        |r, access| installer(r, access, parse_wake, InstallerCall::PutSystem),
     ),
     get(
         b"/api/v1/installer/mqtt",
@@ -668,12 +678,14 @@ pub enum SystemUpdate {
         sntp_server: heapless::String<64>,
     },
     /// `installer/voltage`.
-    Voltage { nominal_voltage_mv: u32 },
+    Voltage {
+        nominal_voltage_mv: u32,
+    },
     /// `installer/host-names`.
     ExtraHostNames(heapless::Vec<heapless::String<64>, { config::EXTRA_HOST_NAMES_MAX }>),
-    /// `installer/led`: applies once stored, so its answer is the document
-    /// ([`crate::installer::render_put_led`]), not "restart required".
+    /// `installer/led` applies once stored.
     Led(status_led::Settings),
+    Wake(WakeOptions),
     /// `installer/display-text`: like `installer/led`.
     DisplayText {
         text: DisplayText,
@@ -888,6 +900,14 @@ fn parse_led(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     config::validate_led(r.brightness_pct, r.rest_brightness_pct, r.rest_delay_s)
         .map(SystemUpdate::Led)
         .map_err(invalid_field)
+}
+
+fn parse_wake(body: &[u8]) -> Result<SystemUpdate, ApiError> {
+    let r: InstallerWakeUpdate = parse(body)?;
+    Ok(SystemUpdate::Wake(WakeOptions {
+        wake_vehicle: r.wake_vehicle,
+        short_charge: r.short_charge,
+    }))
 }
 
 fn parse_display_text(body: &[u8]) -> Result<SystemUpdate, ApiError> {

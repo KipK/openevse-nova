@@ -1,16 +1,19 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import Help from './Help.svelte';
-  import InstallerForm, { saveButton } from './InstallerForm.svelte';
+  import InstallerForm, { optionSwitch, resourceEnd, resourceLoading, saveButton, unitValue } from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
   import { formatDuration } from './lib/charge';
   import { createEditor } from './lib/editor.svelte';
   import { formatNumber, t } from './lib/i18n.svelte';
-  import { installerWriteError } from './lib/system.svelte';
+  import { createSystem, installerWriteError } from './lib/system.svelte';
   import { toVehicleSettings, vehicleInputs, type VehicleDocument, type VehicleInput } from './lib/vehicle';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
+  const wake = createSystem(untrack(() => connection), undefined, 'wake');
+  const wakeFields = ['wake_vehicle', 'short_charge'] as const;
+  const wakeDisabled = $derived(!connection.health.installerActions || wake.saving);
   const editor = createEditor<VehicleDocument, ReturnType<typeof toVehicleSettings>>(untrack(() => connection),
     '/api/v1/installer/vehicle', toVehicleSettings, form => form, () => {});
   const doc = $derived(editor.view.doc);
@@ -35,6 +38,11 @@
     return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
   }
 
+  function submitWake(event: SubmitEvent) {
+    event.preventDefault();
+    void wake.save();
+  }
+
   async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
     const target = event.currentTarget;
@@ -44,11 +52,28 @@
   }
 </script>
 
+<section class="card">
+  {#if wake.stored}
+    <InstallerForm onsubmit={submitWake}>
+      {#each wakeFields as field (field)}
+        {@const label = t('vehicle.' + field)}
+        {@render optionSwitch(field, 'wake', label, t('vehicle.' + field + '_hint'), wake.value(field)!, wakeDisabled,
+          false, on => wake.edit(field, on))}
+        {@render unitValue(field, label, wake.changed(field) ? t(wake.stored![field] ? 'shedding.on' : 'shedding.off') : undefined,
+          wakeDisabled, () => wake.useStored(field), undefined)}
+      {/each}
+      {@render resourceEnd(wake, false, wakeDisabled || wake.reading, undefined, t('system.save') + ' – ' + t('vehicle.wake_vehicle'))}
+    </InstallerForm>
+  {:else}
+    {@render resourceLoading(!!wake.readError, connection.health.installerActions, () => wake.reread())}
+  {/if}
+</section>
+
 {#if form && doc}
   <InstallerForm onsubmit={submit}>
     {#if doc.mqtt_state !== 'connected'}
       <p data-notice role="status">{t(doc.mqtt_state === 'disabled' ? 'measurements.mqtt_off' : 'measurements.not_connected')}
-        <PageLink to="mqtt" dirty={editor.dirty} unsaved={doc.mqtt_state === 'disabled' ? 'link.save_first_mqtt' : undefined} /></p>
+        <PageLink to="mqtt" dirty={editor.dirty || wake.dirty} unsaved={doc.mqtt_state === 'disabled' ? 'link.save_first_mqtt' : undefined} /></p>
     {/if}
     {#if editor.view.readError}<p role="status">{t('system.read_failed')}</p>{/if}
     <div class="with-help">

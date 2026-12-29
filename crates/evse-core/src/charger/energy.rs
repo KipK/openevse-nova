@@ -1,7 +1,7 @@
 //! Energy counters and debounced vehicle presence (change `m2-phases-energy-meter`, design
 //! D1–D3). They live on core 1, in RAM only, start at 0 at boot and are never reset: core 0's
-//! `energy::Meter` takes deltas from them. Nothing here reads a clock or touches control:
-//! the debounced presence feeds the meter only and replaces `vehicle_connected` nowhere.
+//! `energy::Meter` takes deltas from them. The short charge uses only a counted plug-in.
+//! Debounced presence never replaces the live `vehicle_connected` reading.
 use rapi::link::{Health, Observed, Snapshot, MAX_VOLTAGE_MV};
 
 use super::{vehicle_presence, STATE_C, VFLAG_BOOT_LOCK};

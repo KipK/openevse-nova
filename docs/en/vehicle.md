@@ -2,6 +2,8 @@
 
 # My car’s battery
 
+[Charging does not resume after a pause?](#charging-does-not-resume) The two options for this work without MQTT.
+
 Nova can show your car’s battery level or range, and stop a charge at 80 % or at 300 km.
 
 Nova does not talk to the car. Something in your home must already know these values, for example the Home Assistant integration of your car, or TeslaMate, and send them over MQTT.
@@ -147,3 +149,16 @@ topic read car/range
 A refused topic is marked on its row in **Settings** > **Vehicle**.
 
 With MQTT 3.1.1, a message over 512 bytes cuts the connection, and load shedding then slows or pauses charging. If the message was retained, delete it on the broker, or empty the topic in Nova.
+
+## Charging does not resume
+
+If charging resumes normally, leave both options off. Otherwise, check the car’s own timer and charge limit first. If the car only starts again when you unlock it or plug it back in, it may have fallen asleep.
+
+In **Settings** > **Vehicle**, try one option at a time. Press **Save** just below the two switches. Changes apply immediately, without MQTT.
+
+- **Wake the car**. When Nova resumes charging and the car asks for no current for a minute, Nova pauses, briefly interrupts the signal to the car and offers power again. The interruption lasts 10 seconds on the first try and 30 seconds on the second. The charger may display “Disabled” during each interruption. In Solar mode, each try waits for enough sun again.
+- **Short charge at plug-in**. If the car would have to wait for sun or a scheduled slot, Nova offers up to 8 A for 30 seconds of charging before it waits. **This may draw power from the grid**, even outside your usual hours. Try this option the next time you plug in. A manual pause and load shedding still apply.
+
+Results depend on the car. After two failed tries, the **Charging** screen says the car is asking for no current. It may be fully charged, waiting for its own timer or asleep.
+
+Please [report your results on GitHub](https://github.com/KipK/openevse-nova/issues), even if neither option helped. Include the car’s model and year, the charging mode, what paused the charge and for how long, the options you enabled and whether charging resumed on the first try, on the second or never.

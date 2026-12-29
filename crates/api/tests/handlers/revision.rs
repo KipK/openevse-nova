@@ -7,7 +7,8 @@ use proptest::prelude::*;
 
 use crate::installer::Rig;
 use crate::installer_system::{
-    put_display_text, put_led, put_part, put_system, rig as system_rig, HOST_NAMES, VOLTAGE,
+    put_display_text, put_led, put_part, put_system, put_wake, rig as system_rig, HOST_NAMES,
+    VOLTAGE,
 };
 
 fn feed_limits(rig: &Rig, observer: &mut RevisionObserver) -> (LimitsView, u32) {
@@ -176,6 +177,26 @@ fn scenario_display_text_stored_by_another_client() {
         assert_eq!(put_display_text(&mut rig, &body, true).status, 200);
         let digest = system_digest(rig.config.system());
         assert_eq!(observer.observe(digest), revision, "{body}");
+    }
+}
+
+#[test]
+fn each_wake_option_moves_the_system_revision() {
+    let mut rig = system_rig();
+    let mut observer = RevisionObserver::new();
+    observer.observe(system_digest(rig.config.system()));
+    for (wake, short, revision) in [
+        (true, false, 1),
+        (true, true, 2),
+        (true, true, 2),
+        (false, true, 3),
+    ] {
+        let body = format!(r#"{{"wake_vehicle":{wake},"short_charge":{short}}}"#);
+        assert_eq!(put_wake(&mut rig, &body, true).status, 200);
+        assert_eq!(
+            observer.observe(system_digest(rig.config.system())),
+            revision
+        );
     }
 }
 

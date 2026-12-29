@@ -68,8 +68,8 @@ use static_cell::StaticCell;
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{
-    APPLIER, CONFIG_OBSERVED_AT, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, publish_rfid,
-    published_user, store_grid_settings,
+    APPLIER, CONFIG_OBSERVED_AT, CORE1_WAKE, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, WAKE_OPTIONS,
+    publish_rfid, published_user, store_grid_settings,
 };
 use crate::storage::{self, Records};
 
@@ -221,6 +221,11 @@ fn deliver(completion: Completion) {
     // (`m1-web-ui` D17). Taken here, not in a render path, so the record is copied only on a store.
     if matches!(completion, Completion::SystemStored) {
         crate::revision::refresh_system_digest();
+        // This task finishes the store even if the HTTP client has gone away.
+        if let Some(options) = read_config(|c| c.system().wake) {
+            WAKE_OPTIONS.lock(|pending| pending.set(Some(options)));
+            CORE1_WAKE.signal(());
+        }
     }
     INSTALLER_AUTH.lock(|a| {
         if let Some(auth) = a.borrow_mut().as_mut() {

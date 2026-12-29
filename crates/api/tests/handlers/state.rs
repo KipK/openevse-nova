@@ -9,7 +9,7 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, ChargerState, Command, EnergyCounters, LinkStatus, Mode, PauseCause,
-    PausedBy, UserSettings, Value, VehicleStatus, VehicleValue, MIN_OFF_MS,
+    PausedBy, UserSettings, Value, VehicleStatus, VehicleValue, VehicleWake, MIN_OFF_MS,
 };
 use evse_core::charger::{ChargerConfig, ControllerHealth, TemporarySetting, UpdateHold};
 use evse_core::charger::{LimitValue, ScheduleStatus, SessionLimit, SessionLimitView};
@@ -161,6 +161,7 @@ fn scenario_never_observed_measurement() {
     // No frame was ever exchanged: no reading of any kind exists yet.
     let h = ChargerHarness::new(config(), normal(16_000), FakeController::idle_v9());
     let ex = get_state(&h, 0, &context(), "never_observed");
+    assert!(ex.body.contains(r#""vehicle_wake":null"#));
     // The voltage is never null: the nominal one exists from boot (`m2-grid-voltage` D4).
     assert!(ex.body.contains(r#""voltage_mv":{"value":"#), "{}", ex.body);
     assert!(ex
@@ -293,6 +294,7 @@ pub fn full_state() -> ChargerState {
         power_w: Some(value(i32::MIN, 0)),
         energy: EnergyCounters::default(),
         vehicle_connected: Some(true),
+        vehicle_wake: Some(VehicleWake::NoAnswer),
         vehicle_fresh_until_ms: Some(u64::MAX),
         temperature_dc: Some(value(i16::MIN, 0)),
         resume_at_ms: Some(u64::MAX),
@@ -460,11 +462,12 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (3,380 B with the access by badge): a shrinking one would
-    // hide growth.
-    assert!(reply.len >= 3380, "{} bytes", reply.len);
+    // The fixture is the true worst case (3,407 B with `vehicle_wake`): a shrinking one would hide
+    // growth.
+    assert!(reply.len >= 3407, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     assert!(body.contains(r#""temperature_ma":255000"#), "{body}");
+    assert!(body.contains(r#""vehicle_wake":"no_answer""#), "{body}");
     // First in the list: MQTT keeps only its first 255 bytes.
     assert!(body.contains(r#""warnings":["temperature_limited","safety_check_disabled","#));
     assert!(body.contains(
@@ -1446,6 +1449,7 @@ fn scenario_client_that_does_not_know_it() {
         "measurements",
         "energy",
         "vehicle_connected",
+        "vehicle_wake",
         "resume_in_ms",
         "button_owned",
         "events_dropped",

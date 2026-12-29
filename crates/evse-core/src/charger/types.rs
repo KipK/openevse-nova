@@ -394,6 +394,9 @@ pub struct ChargerState {
     pub seq: u32,
     pub link: LinkStatus,
     pub status: ChargeStatus,
+    /// What Nova does for a vehicle that does not start (`m3-disable-while-paused` D8). `None` when a
+    /// gate, a pause or the option itself holds it.
+    pub vehicle_wake: Option<super::VehicleWake>,
     pub settings: UserSettings,
     pub settings_rev: u32,
     /// Load shedding, beside its cap in `caps` (`m2-load-shedding` D10).
@@ -426,8 +429,8 @@ pub struct ChargerState {
     /// Charging power in W: effective voltage × current × phases. The age and staleness of the
     /// current reading; `None` when it is absent, negative or above 80000 mA.
     pub power_w: Option<Value<i32>>,
-    /// Counters and debounced presence for core 0's meter (`m2-phases-energy-meter` D1). Not a
-    /// control input: `vehicle_connected` stays the presence every other rule uses.
+    /// Counters and debounced presence for core 0's meter (`m2-phases-energy-meter` D1). Its
+    /// counted plug-ins also give the short charge its one opportunity per vehicle.
     pub energy: EnergyCounters,
     pub temperature_dc: Option<Value<i16>>,
     /// A vehicle is plugged in (`m1-web-ui` A3, F14): state B or C, or the EV-connected flag in

@@ -60,6 +60,7 @@ READS = {
     "installer/mqtt": "base_topic",
     "installer/measurements": "grid_power_topic",
     "installer/vehicle": "soc_topic",
+    "installer/wake": "wake_vehicle",
     "installer/shedding": "fallback",
     "installer/solar": "hold_s",
     "installer/controller": "cable_detection",
@@ -81,6 +82,7 @@ MEASUREMENTS = {"grid_power_topic": "meter/power", "grid_current_l1_topic": "", 
                 "grid_current_l3_topic": "", "grid_voltage_topic": ""}
 VEHICLE = {"soc_topic": "car/soc", "range_topic": "", "range_unit": "km", "charge_time_left_topic": "",
            "charge_limit_topic": ""}
+WAKE = {"wake_vehicle": True, "short_charge": False}
 SHEDDING = {"enabled": False, "power_limit_w": None, "current_limit_ma": None, "refresh_delay_s": 91, "fallback": "stop",
             "rise_filter_s": 61}
 LED = {"brightness_pct": 55, "rest_brightness_pct": 5, "rest_delay_s": 30}
@@ -115,6 +117,7 @@ WRITES = [
     ("PUT", "installer/mqtt", MQTT, 200, {"port": 1884, "base_topic": "nova/x"}),
     ("PUT", "installer/measurements", MEASUREMENTS, 200, MEASUREMENTS),
     ("PUT", "installer/vehicle", VEHICLE, 200, VEHICLE),
+    ("PUT", "installer/wake", WAKE, 200, WAKE),
     ("PUT", "installer/shedding", SHEDDING, 200, SHEDDING),
     ("PUT", "installer/solar", SOLAR, 200, SOLAR),
     ("PUT", "installer/led", LED, 200, LED),
@@ -308,6 +311,7 @@ def test_every_write_reaches_its_handler(unit, token):
     assert send(unit, "GET", "schedule")[1]["goal_wh"] == 9000
     assert send(unit, "GET", "installer/voltage", token=token)[1] == VOLTAGE
     assert send(unit, "GET", "installer/host-names", token=token)[1] == HOST_NAMES
+    assert send(unit, "GET", "installer/wake", token=token)[1] == WAKE
     assert send(unit, "GET", "installer/led", token=token)[1] == LED
     assert send(unit, "GET", "installer/display-text", token=token)[1] == DISPLAY_TEXT
     assert unit.log.read_text(errors="replace").count("reset: PIN check started") == 1
@@ -521,6 +525,8 @@ def test_scenario_open_page_used_then_closed_across_a_restart(unit):
     the stream right after the boot, the page still open, then closed and 401."""
     set_pages(unit, login(unit), ("vehicle", "network"))
     assert send(unit, "PUT", "installer/vehicle", {**VEHICLE, "soc_topic": "car/soc2"})[0] == 200
+    both = {**WAKE, "short_charge": True}
+    assert send(unit, "PUT", "installer/wake", both) == (200, both)
     restart(unit, None)
     after = info(unit)
     assert (after["open_pages"], after["phases"]) == (["vehicle", "network"], 1), after
@@ -530,12 +536,15 @@ def test_scenario_open_page_used_then_closed_across_a_restart(unit):
         assert (doc["open_pages"], doc["phases"]) == (["vehicle", "network"], 1), doc
     finally:
         client.close()
+    assert send(unit, "GET", "installer/wake") == (200, both)
     status, doc = send(unit, "GET", "installer/vehicle")
     assert status == 200 and doc["soc_topic"] == "car/soc2", (status, doc)
     assert send(unit, "PUT", "installer/vehicle", VEHICLE)[0] == 200
     # The name stored before the restart is an allowed Host now.
     assert send(unit, "GET", "info", host="nova.lan")[0] == 200
     set_pages(unit, login(unit), ())
+    assert code(send(unit, "GET", "installer/wake")) == NO_SESSION
+    assert code(send(unit, "PUT", "installer/wake", WAKE)) == NO_SESSION
     assert code(send(unit, "GET", "installer/vehicle")) == NO_SESSION
     assert code(send(unit, "PUT", "installer/vehicle", VEHICLE)) == NO_SESSION
 

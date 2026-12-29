@@ -8,7 +8,9 @@ use config::{
     Provisioning, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView, UserRecord,
     VehicleInput, MAX_RECORD_LEN,
 };
-use evse_core::charger::{LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
+use evse_core::charger::{
+    LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, WakeOptions,
+};
 use evse_core::schedule::Schedule;
 use evse_core::screen::DisplayText;
 use evse_core::status_led::Settings as LedSettings;
@@ -417,6 +419,7 @@ fn earlier_system() -> Vec<u8> {
 #[test]
 fn scenario_record_of_an_earlier_image() {
     let s = decode_system(&earlier_system()).expect("readable");
+    assert!(!s.wake.wake_vehicle && !s.wake.short_charge);
     assert_eq!(s.led, led(40, 5, 60));
     assert_eq!(s.wifi_ssid.as_str(), "HomeNet");
     assert_eq!(s.nominal_voltage_mv, 240_000);
@@ -497,6 +500,21 @@ fn the_display_that_stays_lit_is_one_entry() {
     let bytes = encode(&Record::System(s.clone())).expect("valid").to_vec();
     assert_eq!(bytes, with_entries(&earlier_system(), &entry(7, &[0])));
     assert_eq!(decode_system(&bytes), Ok(s));
+}
+
+#[test]
+fn the_two_wake_options_are_one_entry() {
+    let mut system = decode_system(&earlier_system()).unwrap();
+    for (wake_vehicle, short_charge) in [(true, false), (false, true), (true, true)] {
+        system.wake = WakeOptions {
+            wake_vehicle,
+            short_charge,
+        };
+        let bytes = encode(&Record::System(system.clone())).unwrap();
+        let wake = entry(8, &[u8::from(wake_vehicle), u8::from(short_charge)]);
+        assert_eq!(bytes.to_vec(), with_entries(&earlier_system(), &wake));
+        assert_eq!(decode_system(&bytes), Ok(system.clone()));
+    }
 }
 
 /// Spec `config` "Language of a newer image".
@@ -1019,8 +1037,12 @@ fn worst_case_system_record_fits_in_the_limit() {
         extra_host_names: &refs,
     })
     .unwrap();
-    // The entries of the status LEDs and of the display at their longest.
+    // Every optional entry at its longest.
     let sys = SystemConfig {
+        wake: WakeOptions {
+            wake_vehicle: true,
+            short_charge: true,
+        },
         display_text: DisplayText::Fr,
         display_off_at_rest: false,
         led: led(100, 100, 3_600),

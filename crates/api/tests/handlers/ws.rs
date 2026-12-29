@@ -29,7 +29,7 @@ use evse_core::charger::{
     PauseCause, PausedBy, UserSettings, Value, Warning,
 };
 use evse_core::charger::{ChargerState, ControllerHealth, TemporarySetting};
-use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView, VehicleValue};
+use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView, VehicleValue, VehicleWake};
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use evse_core::measurement::{Quantity, RangeUnit};
@@ -77,6 +77,7 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     };
     state.power_w = Some(at(11_040, now_ms));
     state.vehicle_connected = Some(true);
+    state.vehicle_wake = None;
     state.temperature_dc = Some(at(250, now_ms));
     state.resume_at_ms = None;
     state.button_owned = false;
@@ -583,8 +584,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m4-rfid` D6: 3,380 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (3380, 3460));
+    // `m3-disable-while-paused` D8: 3,408 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (3408, 3488));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -809,6 +810,28 @@ proptest! {
 }
 
 #[test]
+fn scenario_vehicle_wake_changes_reach_the_stream() {
+    let mut session = Session::new();
+    let mut snap = snapshot(1, 16_000, 0);
+    snap.state.vehicle_connected = None;
+    for (i, (wake, value)) in [
+        (None, "null"),
+        (Some(VehicleWake::Waking), r#""waking""#),
+        (Some(VehicleWake::NoAnswer), r#""no_answer""#),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        snap.state.vehicle_wake = wake;
+        snap.read_at_ms = i as u64 * STATE_MIN_INTERVAL_MS;
+        let frames = drain(&mut session, snap.read_at_ms, &snap);
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].contains(&format!(r#""vehicle_wake":{value}"#)));
+        assert!(frames[0].contains(r#""vehicle_connected":null"#));
+    }
+}
+
+#[test]
 fn nova_stalled_shows_on_the_stream_like_over_get() {
     // F45, F-I5 on the stream: the frame embeds the same document as `GET /state`.
     let mut s = Session::new();
@@ -983,7 +1006,7 @@ fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() 
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 26] = [
+const INSTALLER_FIELDS: [&str; 28] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -1010,6 +1033,8 @@ const INSTALLER_FIELDS: [&str; 26] = [
     "rest_delay_s",
     "display_text",
     "off_at_rest",
+    "wake_vehicle",
+    "short_charge",
 ];
 
 #[test]

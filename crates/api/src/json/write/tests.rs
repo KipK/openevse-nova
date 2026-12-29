@@ -331,6 +331,7 @@ fn answers() {
     at_every_length(|buf| installer::render_system(&system, buf));
     at_every_length(|buf| installer::render_voltage(&system, buf));
     at_every_length(|buf| installer::render_led(&system, buf));
+    at_every_length(|buf| installer::render_wake(&system, buf));
     at_every_length(|buf| installer::render_display_text(&system, buf));
     at_every_length(|buf| installer::render_host_names(&system, buf));
     for name in ["nova.lan", "nova.fritz.box"] {
@@ -397,7 +398,7 @@ fn errors() {
 }
 
 /// Every type given to [`to_slice`] outside the tests.
-const DOCUMENTS: [&str; 29] = [
+const DOCUMENTS: [&str; 30] = [
     "Accepted",
     "AcceptedDoc",
     "AnswerDoc",
@@ -416,6 +417,7 @@ const DOCUMENTS: [&str; 29] = [
     "InstallerSolarDoc",
     "InstallerSystemDoc",
     "InstallerVoltageDoc",
+    "InstallerWakeDoc",
     "LoginResult",
     "MeasurementsDoc",
     "MqttDoc",

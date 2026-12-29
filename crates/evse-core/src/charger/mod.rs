@@ -24,6 +24,9 @@ mod session_limit;
 mod types;
 mod user;
 mod vehicle;
+mod wake;
+
+pub use wake::{VehicleWake, WakeOptions};
 
 pub use energy::EnergyCounters;
 /// Bounds of the counters, for core 0's meter (`crate::energy`).
@@ -172,6 +175,10 @@ pub struct Charger {
     clamped_at_start: bool,
     user: UserState,
     run: RunLatches,
+    /// Vehicles that fall asleep (`m3-disable-while-paused`): the tries after a start without
+    /// effect, and the short charge at plug-in.
+    wake: wake::Wake,
+    short: wake::ShortCharge,
     obs: Observer,
     /// Energy counters and debounced presence for core 0's meter (`m2-phases-energy-meter`).
     energy: EnergyTracker,
@@ -258,6 +265,8 @@ impl Charger {
             clamped_at_start,
             user,
             run: RunLatches::new(0),
+            wake: wake::Wake::default(),
+            short: wake::ShortCharge::default(),
             obs: Observer::default(),
             energy: EnergyTracker::default(),
             grid_voltage: VoltageSelector::new(),
@@ -425,6 +434,18 @@ impl Charger {
     /// option is off: mode Solar then permits no current.
     pub fn set_solar(&mut self, settings: solar::Settings) {
         self.solar.set_settings(settings);
+    }
+
+    /// The options for vehicles that fall asleep (`m3-disable-while-paused` D9), a level like
+    /// [`Charger::set_shedding`]: they act from the next input call. Before the first input too: the
+    /// first state read tells whether a switch-off was interrupted by a restart of Nova (D6).
+    pub fn set_wake_options(&mut self, options: WakeOptions) {
+        self.link.recover_disabled_on_start(options.wake_vehicle);
+        self.wake.set_enabled(options.wake_vehicle);
+        self.short.enabled = options.short_charge;
+        if !options.short_charge {
+            self.short.end();
+        }
     }
 
     /// The schedule, checked by core 0 (`m2-schedule-boost` D8), a level like
@@ -690,6 +711,7 @@ impl Charger {
         // Validated above: the setters cannot refuse any more.
         let changed = match cmd {
             Command::SetMode(mode) => {
+                self.short.end();
                 let from_off = self.user.settings.mode == Mode::Off && mode.allows_charging();
                 if from_off {
                     self.button_resume_undo = None;
@@ -757,6 +779,7 @@ impl Charger {
                         return Err(refused);
                     }
                 };
+                self.wake.user_resume();
                 self.button_resume_undo = None;
                 if grants {
                     self.rfid.grant(Holder::Remote, now, true);
@@ -777,6 +800,8 @@ impl Charger {
                 };
                 self.button_resume_undo = None;
                 self.end_reached_limit();
+                self.short.end();
+                self.wake.user_resume();
                 self.boost = Some(Boost::starting(now, duration_s));
                 if resumes {
                     self.decide_resume(false);
@@ -923,12 +948,18 @@ impl Charger {
         // The cable (PP) cap is a hard ceiling too: fresh at its value, stale at its safe
         // value (refused above it rather than ignored), absent when no cable limit shows.
         let cable_ma = self.resolution.cap(CapSource::Cable).state.value_ma();
+        let mut ceiling_ma = cable_ma.map_or(self.cfg.installer_max_ma, |c| {
+            c.min(self.cfg.installer_max_ma)
+        });
+        let mut permitted_ma = self.resolution.permitted_ma;
+        if self.decided.1 == Decision::Short {
+            permitted_ma = permitted_ma.min(u32::from(wake::SHORT_CURRENT_A) * 1000);
+            ceiling_ma = ceiling_ma.min(permitted_ma);
+        }
         ConsoleLimits {
-            ceiling_ma: cable_ma.map_or(self.cfg.installer_max_ma, |c| {
-                c.min(self.cfg.installer_max_ma)
-            }),
+            ceiling_ma,
             // Computed whatever the target, a pause included (D5 `capacity_mismatch`).
-            permitted_ma: self.resolution.permitted_ma,
+            permitted_ma,
             reset_latch: self.local_resume_held,
             enable_not_before_ms: self.run.min_off_end_ms(),
             update_hold: self.resolution.closed.contains(Gate::FirmwareUpdate),
@@ -959,6 +990,7 @@ impl Charger {
             }
             self.update();
         } else if is_sleep_frame(&frame) {
+            self.wake.sleep_sent();
             // Every `$FS`, the post-`$AB` re-send included: with the `$AT 00` boot marker
             // lost the last known state is the previous boot's, and it may be active (D11,
             // coordinator decision after the code review). A `$FS` to a controller last
@@ -968,6 +1000,9 @@ impl Charger {
             // The window may have restarted: hand the link the new start policy now.
             self.update();
         } else {
+            if self.link.switch_off_pending() {
+                self.wake.disable_sent();
+            }
             if is_wake_frame(&frame) {
                 // The `$SB` under a pause starts nothing (`m2-session-limits` D4b): a second press
                 // still means "stay paused", and no sun is expected.
@@ -980,6 +1015,8 @@ impl Charger {
                 }
                 if is_enable_frame(&frame) {
                     self.rfid.wake_sent();
+                    let vehicle = self.vehicle_connected(self.now_ms) == Some(true);
+                    self.wake.enable_sent(vehicle);
                     self.run.enable_sent();
                 } else {
                     // A `$SB` wakes no sleeping controller: its `$FE` comes next.
@@ -994,6 +1031,22 @@ impl Charger {
             self.emit_changes();
         }
         Some(frame)
+    }
+
+    /// Whether the frame just returned by [`Charger::poll_transmit`], a `$FD` by
+    /// [`Link::switch_off_pending`], may still be written at `now_ms`. Asked right before the write:
+    /// the runtime can stall after it took the frame. `false`: it must not be written, and the try is
+    /// not used.
+    pub fn confirm_switch_off(&mut self, now_ms: u64) -> bool {
+        if !self.link.switch_off_pending() {
+            return false;
+        }
+        self.begin(now_ms);
+        if !self.link.confirm_switch_off(self.now_ms) {
+            self.wake.disable_cancelled();
+            return false;
+        }
+        true
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
@@ -1053,12 +1106,14 @@ impl Charger {
         };
         let r = &self.resolution;
         let status = self.status(now_ms);
+        let wake_allowed = up && status != ChargeStatus::Disabled && self.wake_allowed();
         let vehicle = self.vehicle_connected(now_ms);
         let voltage = self.effective_voltage();
         ChargerState {
             seq: self.events.seq(),
             link: self.link_status(),
             status,
+            vehicle_wake: self.wake.status(wake_allowed),
             settings: self.user.settings,
             settings_rev: self.user.rev,
             shedding: self.shedder.status(),
@@ -1209,6 +1264,7 @@ impl Charger {
         }
         if link_events.iter().any(|e| matches!(e, LinkEvent::Down)) {
             self.run.link_cut();
+            self.wake.stopped();
         }
         if link_events
             .iter()
@@ -1221,6 +1277,8 @@ impl Charger {
             .any(|e| matches!(e, LinkEvent::ControllerRebooted { .. }))
         {
             self.run.controller_rebooted(now);
+            self.wake.rebooted();
+            self.short.end();
             // A controller reboot loses the sleep the hint vouches for (design D5).
             self.handover_from_ms = None;
             self.start_sent_ms = None;
@@ -1258,14 +1316,24 @@ impl Charger {
                     }
                     (RunOp::Sleep, _) => {}
                     (RunOp::Enable, outcome) => {
-                        self.run.resume_answered(outcome == RunOutcome::Accepted);
+                        let accepted = outcome == RunOutcome::Accepted;
+                        self.run.resume_answered(accepted);
+                        self.wake.enable_answered(accepted);
                     }
                 }
             }
         }
         if let Some(o) = state.filter(|o| Some(*o) != self.obs.last_state) {
+            // No turn may have come while the last reading was too old: that time was not watched.
+            let too_old = self.obs.last_state.is_some_and(|last| {
+                now.saturating_sub(last.observed_at_ms) > u64::from(self.ages.state_ms)
+            });
+            if too_old {
+                self.wake.stopped();
+            }
+            let state = run_state_of(snap, o.value);
             self.obs.last_state = Some(o);
-            if shows_start_outcome(o.value, rc) {
+            if shows_start_outcome(state, rc) {
                 self.start_sent_ms = None;
             }
             let pause_accepted =
@@ -1283,7 +1351,11 @@ impl Charger {
                     && boot_lock_released(snap)
                     && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             });
-            self.run.on_state(now, o.value, rc, no_local_press);
+            self.run.on_state(now, state, rc, no_local_press);
+            if !snap.own_disabled {
+                let short = self.decided.1 == Decision::Short;
+                self.wake.read(o.value, now, short);
+            }
             // The vflags of the same line.
             let relay_closed = snap.vflags.is_some_and(|v| {
                 v.observed_at_ms == o.observed_at_ms && v.value & VFLAG_RELAY_CLOSED != 0
@@ -1298,7 +1370,7 @@ impl Charger {
             }
         }
         self.obs.last_rc = rc;
-        let was_present = self.energy.counters().presence == Some(true);
+        let before = self.energy.counters();
         let departure = self.energy.observe(&Turn {
             snapshot: snap,
             health: self.link.health(),
@@ -1307,11 +1379,17 @@ impl Charger {
             voltage_mv: self.effective_voltage().value_mv,
             phases: self.cfg.installer_phases,
         });
-        let present = self.energy.counters().presence == Some(true);
+        let counters = self.energy.counters();
+        let present = counters.presence == Some(true);
+        if self.short.enabled && counters.plug_ins != before.plug_ins {
+            self.short.plugged = true;
+        }
         let charging = self.status(now) == ChargeStatus::Charging;
         self.vehicle.follow(now, present, charging);
         // Not `departure`, which also tells an absence found at boot: no vehicle left then.
-        if was_present && self.energy.counters().presence == Some(false) {
+        if before.presence == Some(true) && counters.presence == Some(false) {
+            self.short.end();
+            self.wake.unplugged();
             self.boost = None;
             self.rfid.vehicle_left();
         }
@@ -1391,8 +1469,17 @@ impl Charger {
         }
         let asked_ma = self.asked_ma();
         self.shed(asked_ma);
+        if self.short.active() {
+            let charging = self.status(now) == ChargeStatus::Charging;
+            self.short.follow(now, charging);
+        }
         let handed_over = self.who_decides();
         self.follow_sun(asked_ma, handed_over);
+        if core::mem::take(&mut self.short.plugged) && self.short_wait() {
+            self.short.begin(now);
+            self.decided.1 = Decision::Short;
+            self.follow_sun(asked_ma, false);
+        }
         let r = self.resolve_now();
         self.resolution = r;
         if self.other_gates_closed().is_empty() {
@@ -1415,18 +1502,45 @@ impl Charger {
         self.start = self
             .run
             .start(now, r.closed.is_empty(), self.dwell_passed(now));
-        self.requested = if self.run.user_pause() {
-            ControllerTarget::Pause
-        } else {
-            r.target
+        let short = self.decided.1 == Decision::Short;
+        let wake_allowed = self.wake_allowed();
+        self.wake.evaluate(now, wake_allowed, short);
+        self.start = self.wake.start(self.start);
+        self.requested = match r.target {
+            _ if self.run.user_pause() || self.wake.pausing() => ControllerTarget::Pause,
+            ControllerTarget::Run { current_a } if short => ControllerTarget::Run {
+                current_a: current_a.min(wake::SHORT_CURRENT_A),
+            },
+            target => target,
         };
     }
 
+    /// Nothing but the wake itself holds the charge: no gate, mode Off, user pause or external stop.
+    fn wake_allowed(&self) -> bool {
+        self.resolution.closed.is_empty() && !self.run.user_pause() && !self.run.external_stop
+    }
+
+    /// A vehicle that arrives now finds a wait for the sun or the schedule, which the short charge
+    /// passes over (`m3-disable-while-paused` D7). Any other gate goes on holding it.
+    fn short_wait(&self) -> bool {
+        if self.run.user_pause() || self.run.external_stop {
+            return false;
+        }
+        match self.decided.1 {
+            Decision::Wait => self.slotted.on(),
+            Decision::Sun => self.solar.enabled() && self.solar.cap().value_ma() == Some(0),
+            Decision::Full | Decision::Short => false,
+        }
+    }
+
     /// The current that Nova asked for in the previous evaluation: 6 A from the moment the link is
-    /// down, and 0 during a pause, its dwell included (`Hold` on a controller that sleeps).
+    /// down, and 0 during a pause, its dwell included (`Hold` on a controller that sleeps), and
+    /// from the `$FD` of a wake to its `$FE`.
     fn asked_ma(&self) -> u32 {
-        let state = self.link.snapshot().state;
-        let asleep = state.is_some_and(|o| matches!(o.value, STATE_SLEEPING | STATE_BOOT));
+        if self.wake.switching() {
+            return 0;
+        }
+        let asleep = matches!(self.run_state(), Some(STATE_SLEEPING | STATE_BOOT));
         let held = self.start == Start::Hold && asleep;
         match self.requested {
             ControllerTarget::Run { current_a } if !held => u32::from(current_a) * 1000,
@@ -1463,11 +1577,14 @@ impl Charger {
         let mode = self.user.settings.mode;
         let mut decision = self.decision_now();
         let (last_mode, last) = self.decided;
-        let was_full = last == Decision::Full;
+        if decision == Decision::Full && self.short.active() {
+            self.short.end();
+        }
+        let was_full = matches!(last, Decision::Full | Decision::Short);
         let ends = match last {
             // The sun, chosen by the user, holds the current of a start by its own rules.
-            Decision::Full if decision == Decision::Sun => mode == last_mode,
-            Decision::Full | Decision::Sun => decision == Decision::Wait,
+            Decision::Full | Decision::Short if decision == Decision::Sun => mode == last_mode,
+            Decision::Full | Decision::Short | Decision::Sun => decision == Decision::Wait,
             Decision::Wait => false,
         };
         if ends {
@@ -1483,6 +1600,9 @@ impl Charger {
                 self.run.cancel_resume();
             }
         }
+        if last == Decision::Short && decision != Decision::Short {
+            self.wake.short_ended(self.now_ms);
+        }
         self.decided = (mode, decision);
         was_full && decision == Decision::Sun && mode == last_mode
     }
@@ -1492,7 +1612,12 @@ impl Charger {
         let facts = self
             .slotted
             .now(self.energy.session(), self.solar.enabled());
-        decide(self.user.settings.mode, self.boost.is_some(), facts)
+        let decision = decide(self.user.settings.mode, self.boost.is_some(), facts);
+        if self.short.active() && decision != Decision::Full {
+            Decision::Short
+        } else {
+            decision
+        }
     }
 
     /// Right after an evaluation: who decides is only kept by a start in progress (D6b).
@@ -1508,7 +1633,7 @@ impl Charger {
 
     /// Moves the solar cap to `now_ms`, with the readings of the shedder's evaluation.
     fn follow_sun(&mut self, asked_ma: u32, handed_over: bool) {
-        let state = self.link.snapshot().state.map(|o| o.value);
+        let state = self.run_state();
         let starting = self.starting();
         // A 0x00 read on the way of a wake starts the off time: nothing is held for that.
         let asked_ma = match self.requested {
@@ -1661,8 +1786,7 @@ impl Charger {
     /// Only a resume ends the pause, and the relay is open: with it still closed, or a wake whose
     /// outcome is not read yet, a tap is a stop.
     fn asleep_until_a_resume(&self) -> bool {
-        let state = self.link.snapshot().state.map(|o| o.value);
-        matches!(state, Some(STATE_SLEEPING | STATE_BOOT))
+        matches!(self.run_state(), Some(STATE_SLEEPING | STATE_BOOT))
             && !self.run.wake_unread()
             && (self.run.user_pause()
                 || self.run.external_stop
@@ -1673,6 +1797,7 @@ impl Charger {
     /// cancels a pending start.
     fn stop_by_badge(&mut self) {
         self.rfid.revoke();
+        self.short.end();
         self.boost = None;
         self.resume_waits = false;
     }
@@ -1826,6 +1951,12 @@ impl Charger {
         }
     }
 
+    /// The state for the run control, by [`run_state_of`].
+    fn run_state(&self) -> Option<u8> {
+        let snap = self.link.snapshot();
+        snap.state.map(|o| run_state_of(snap, o.value))
+    }
+
     fn on_button(&mut self, long_press: bool) -> ButtonAction {
         if long_press {
             return ButtonAction::Reported;
@@ -1833,7 +1964,7 @@ impl Charger {
         if self.user.settings.mode == Mode::Off {
             return ButtonAction::IgnoredModeOff;
         }
-        let state = self.link.snapshot().state.map(|o| o.value);
+        let state = self.run_state();
         let held_boot = state == Some(STATE_BOOT) && self.start == Start::Hold;
         match state {
             Some(0x02 | 0x03) => {
@@ -1850,12 +1981,14 @@ impl Charger {
 
     /// A pause by command or by the button; it ends a Boost.
     fn pause_by_user(&mut self) {
+        self.short.end();
         self.boost = None;
         self.run.pause();
     }
 
     /// An accepted resume decision.
     fn decide_resume(&mut self, outlives_start: bool) {
+        self.wake.user_resume();
         self.run.resume();
         self.resume_waits = false;
         self.resume_outlives_start = outlives_start;
@@ -1935,7 +2068,7 @@ impl Charger {
         if self.user.settings.mode == Mode::Off {
             return Err(Rejected::ModeOff);
         }
-        let state = self.link.snapshot().state.map(|o| o.value);
+        let state = self.run_state();
         if state == Some(STATE_DISABLED) {
             return Err(Rejected::ControllerDisabled);
         }
@@ -1980,7 +2113,7 @@ impl Charger {
     /// controller not disabled, the conditions of `Resume` apart from the minimum off time,
     /// which defers it instead.
     fn off_to_normal_resumes(&self) -> bool {
-        let state = self.link.snapshot().state.map(|o| o.value);
+        let state = self.run_state();
         self.other_gates_closed().is_empty() && state != Some(STATE_DISABLED)
     }
 
@@ -2017,7 +2150,7 @@ impl Charger {
         if !open || r.user_pause() || r.external_stop {
             return None;
         }
-        let state = self.link.snapshot().state.map(|o| o.value);
+        let state = self.run_state();
         let held_boot = state == Some(STATE_BOOT) && self.start == Start::Hold;
         let mut due = if r.user_resume() || r.nova_paused || held_boot {
             r.min_off_end_ms()
@@ -2039,7 +2172,7 @@ impl Charger {
     /// - otherwise a resume is under way (`$FE` not answered yet).
     fn paused_by(&self, now_ms: u64) -> PausedBy {
         let r = &self.run;
-        let state = self.link.snapshot().state.map(|o| o.value);
+        let state = self.run_state();
         let nothing_of_nova = !r.nova_paused && !r.user_resume();
         if r.external_stop {
             return PausedBy::External;
@@ -2097,7 +2230,7 @@ impl Charger {
             return ChargeStatus::Unknown;
         }
         let held = self.start == Start::Hold || self.requested == ControllerTarget::Pause;
-        match o.value {
+        match run_state_of(snap, o.value) {
             STATE_BOOT if held => ChargeStatus::Paused {
                 by: self.paused_by(now_ms),
             },
@@ -2191,6 +2324,17 @@ fn shows_start_outcome(state: u8, rc: Option<RunCommand>) -> bool {
     state != STATE_BOOT
         && enable != Some(RunOutcome::Pending)
         && !(state == STATE_SLEEPING && enable == Some(RunOutcome::Unconfirmed))
+}
+
+/// `state` for the run control: the 0xFF of Nova's own switch-off counts as asleep
+/// (`m3-disable-while-paused` D6). Presence, the confirmation of a pause and the hand-over take the
+/// reading as it is.
+fn run_state_of(snapshot: &Snapshot, state: u8) -> u8 {
+    if state == STATE_DISABLED && snapshot.own_disabled {
+        STATE_SLEEPING
+    } else {
+        state
+    }
 }
 
 /// `$FS`, whatever its sequence id (`$FS :SS^XK\r`).

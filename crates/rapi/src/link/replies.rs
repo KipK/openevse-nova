@@ -176,6 +176,11 @@ impl Link {
                     self.capacity_read_next();
                 }
             }
+            Op::Disable(_) => {
+                if !ok {
+                    self.switch_off.until_ms = 0;
+                }
+            }
             Op::Sleep | Op::Enable => {
                 // Final answer either way (`$NK` with seq is never retried, D5); only a
                 // state observed from now on can trigger a corrective re-send.
@@ -463,6 +468,7 @@ impl Link {
         self.console_note_state(state);
         self.installer_note_state(state);
         self.status_soon_observed();
+        self.switch_state_read(state);
         self.snapshot.state = observed(state, now);
         self.boot.state_since_run_cmd = Some(state);
         if is_fault_state(state) {
@@ -475,7 +481,8 @@ impl Link {
         if let Some(rc) = self.snapshot.run_command.as_mut() {
             if rc.outcome != RunOutcome::Pending {
                 rc.active_after_outcome |= is_active(state);
-                rc.not_asleep_after_outcome |= state != STATE_SLEEPING;
+                rc.not_asleep_after_outcome |=
+                    state != STATE_SLEEPING && !self.snapshot.own_disabled;
             }
         }
         if prev == Some(state) {
@@ -615,6 +622,7 @@ impl Link {
         self.snapshot.status_reply_to = Some(self.status_sends);
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
+        self.switch_status_read(status.state, status.vflags);
         self.boot.lock_release_unanswered = false;
         self.boot.asleep_locked_read = sleeps_until_released(status.state, status.vflags);
         self.snapshot.elapsed_s = observed(status.elapsed_s, now);

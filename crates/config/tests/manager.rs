@@ -1636,6 +1636,7 @@ fn scenario_stored_system_record_that_does_not_decode() {
     };
     assert_eq!(*n.m.system(), fail_safe);
     assert!(n.m.warnings().system_unreadable);
+    assert!(!n.m.system().wake.wake_vehicle && !n.m.system().wake.short_charge);
     assert!(!n.m.warnings().extra_host_names_dropped);
 }
 
@@ -1741,6 +1742,22 @@ fn scenario_display_text_after_a_restart() {
     let fail_safe = SystemConfig::fail_safe([1, 2, 3]);
     assert_eq!(fail_safe.display_text, DisplayText::Controller);
     assert!(fail_safe.display_off_at_rest);
+}
+
+#[test]
+fn scenario_wake_options_survive_a_restart_and_clear_on_factory_reset() {
+    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+    let mut system = n.m.system().clone();
+    system.wake.wake_vehicle = true;
+    system.wake.short_charge = true;
+    n.m.stage_system(system.clone()).unwrap();
+    n.flush();
+    let mut n = n.power_cut();
+    assert_eq!(n.m.system(), &system);
+    n.m.factory_reset(n.now());
+    n.flush();
+    let reset = n.power_cut().m.system().wake;
+    assert!(!reset.wake_vehicle && !reset.short_charge);
 }
 
 // ---- firmware-integration 2.7: the restart wait of design D5 ----

@@ -7,6 +7,7 @@ import { setLang, t } from '../src/lib/i18n.svelte';
 import { infoFixture, apiError, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
 
 const path = '/api/v1/installer/vehicle';
+const wake = '/api/v1/installer/wake';
 const command = '/api/v1/commands/session-limit';
 const advance = vi.advanceTimersByTimeAsync;
 let fake: FakeApi;
@@ -391,7 +392,8 @@ describe('the Vehicle section', () => {
 
   async function section(document_: Json, first: Json = stateFixture('charging')) {
     fake.http.on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
-      .on('GET', path, json(200, document_));
+      .on('GET', path, json(200, document_))
+      .on('GET', wake, json(200, { wake_vehicle: false, short_charge: false }));
     await start(first, '#vehicle');
     await settle();
     const pin = document.querySelector<HTMLInputElement>('input[type=password]')!;
@@ -402,7 +404,7 @@ describe('the Vehicle section', () => {
 
   it('scenario_nothing_set', async () => {
     await section(doc());
-    expect(document.querySelectorAll('main input').length).toBe(4);
+    expect(screen.getAllByRole('textbox')).toHaveLength(4);
     for (const input of ['soc', 'range', 'charge_time_left', 'charge_limit']) expect(field(input).value).toBe('');
     expect(screen.getByText('Nova reads these values of the car over MQTT.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Help: Vehicle' })).toBeTruthy();
@@ -441,6 +443,25 @@ describe('the Vehicle section', () => {
     await section(doc({ mqtt_state: 'disabled' }));
     expect(screen.getByText(/MQTT is off/)).toBeTruthy();
     expect(screen.getByRole('link', { name: /MQTT/ }).getAttribute('href')).toBe('#mqtt');
+  });
+
+  it('scenario_turned_on_with_mqtt_not_set', async () => {
+    const options = { wake_vehicle: true, short_charge: true };
+    fake.http.on('PUT', wake, json(200, options));
+    await section(doc({ mqtt_state: 'disabled' }));
+    const switches = ['Wake the car', 'Short charge at plug-in'].map(name =>
+      screen.getByRole<HTMLInputElement>('checkbox', { name }));
+    for (const field of switches) {
+      expect(field.checked).toBe(false);
+      await fireEvent.click(field);
+    }
+    await fireEvent.submit(screen.getByRole('button', { name: 'Save – Wake the car' }).closest('form')!);
+    await settle();
+    expect(JSON.parse(fake.http.sent('PUT', wake)[0]!.body!)).toEqual(options);
+    expect(fake.http.sent('PUT', path)).toHaveLength(0);
+    expect(screen.getByText('Saved and applied.')).toBeTruthy();
+    expect(screen.queryByText(/restart/i)).toBeNull();
+    for (const field of switches) expect(field.checked).toBe(true);
   });
 
   it('shows a refused topic on its field and warns while load shedding is on', async () => {

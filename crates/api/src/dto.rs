@@ -355,6 +355,11 @@ body! {
         pub rest_delay_s: u32,
     }
 
+    pub struct InstallerWakeUpdate {
+        pub wake_vehicle: bool,
+        pub short_charge: bool,
+    }
+
     /// `PUT installer/display-text`: `controller`, `en` or `fr`, else 422.
     pub struct InstallerDisplayTextUpdate {
         pub display_text: Text<16>,

@@ -25,7 +25,8 @@ use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::Instant;
 use evse_core::charger::{
-    Event, LimitValue, RfidAccess, RfidInput, RfidPolicy, SessionLimitView, reader_ready,
+    Event, LimitValue, RfidAccess, RfidInput, RfidPolicy, SessionLimitView, WakeOptions,
+    reader_ready,
 };
 use evse_core::schedule::Schedule;
 use evse_core::screen::Facts;
@@ -59,10 +60,13 @@ pub static APPLIER: Mutex<CS, RefCell<Applier>> = Mutex::new(RefCell::new(Applie
 /// `RESUBMIT_MS` while the value is pending).
 pub static DOORBELL: Channel<CS, Doorbell, 1> = Channel::new();
 
+/// Stored vehicle options, 0 -> 1. Only the latest successful store matters.
+pub static WAKE_OPTIONS: Mutex<CS, Cell<Option<WakeOptions>>> = Mutex::new(Cell::new(None));
+
 /// Latest SNTP sample, 0 -> 1: (monotonic ms at receive, Unix seconds). Latest wins.
 pub static WALL_CLOCK: Signal<CS, (u64, u64)> = Signal::new();
 
-/// Raised by core 0 after any push to `command_queue`, `DOORBELL`, `WALL_CLOCK` or `PUBLISH_REQ`,
+/// Raised by core 0 for commands, installer limits, wake options, wall time and publish requests,
 /// and by the flash owner before each flash operation (design D7).
 pub static CORE1_WAKE: Signal<CS, ()> = Signal::new();
 

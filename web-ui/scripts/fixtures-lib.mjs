@@ -183,6 +183,15 @@ function stateVariants(schemas, base) {
       apply(s);
     });
   }
+  add('vehicle_waking', (s) => {
+    Object.assign(s, clone(out.paused_resuming));
+    s.vehicle_connected = null;
+    s.vehicle_wake = 'waking';
+  });
+  add('vehicle_no_answer', (s) => {
+    Object.assign(s, clone(out.status_connected));
+    s.vehicle_wake = 'no_answer';
+  });
   add('paused_gate_dwell', (s) => {
     PAUSED_BY.min_off_time(s);
     s.status = { kind: 'paused', paused_by: 'gate', fault_state: null };

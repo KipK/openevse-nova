@@ -25,7 +25,7 @@ pub mod voltage;
 
 use rapi::link::{
     ConsoleLimits, ConsoleOutcome, ConsoleRequest, Health, InstallerOutcome, Link, LinkConfig,
-    LinkEvent, Rejected, RequestId, Start, Target, TargetKind, CONSOLE_SEND_WINDOW_MS,
+    LinkEvent, Rejected, RequestId, Start, SwitchOff, Target, TargetKind, CONSOLE_SEND_WINDOW_MS,
     INSTALLER_SEND_WINDOW_MS, MAX_VOLTAGE_MV, MIN_VOLTAGE_MV,
 };
 use rapi::{checksum, decode, Event, Frame, Inbound, LineReader, ReplyKind};
@@ -67,7 +67,7 @@ pub const POST_FAILURE_CODES: [u8; 4] = [0x07, 0x08, 0x09, 0x11];
 /// Who changed the controller state (ground truth for the oracles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
-    /// A RAPI command from Nova (`$FS`, `$FE`, `$SB`).
+    /// A RAPI command from Nova (`$FS`, `$FD`, `$FE`, `$SB`).
     Nova,
     /// The front button, acted on locally (button enabled).
     Button,
@@ -223,7 +223,7 @@ pub struct FakeController {
     reported: bool,
     /// Frames received during the POST, in order: the boot-lock loop (or `loop()`) runs
     /// them after `$AB` (v9 `main.cpp` l.2507).
-    post_rx: Vec<Vec<u8>>,
+    post_rx: Vec<(Vec<u8>, bool)>,
     /// The frame being answered came from the debug console (set by the harness): state
     /// changes it causes are recorded as [`Cause::Console`].
     pub from_console: bool,
@@ -273,6 +273,9 @@ pub struct FakeController {
     /// the boot lock, where the controller never reads its pilot (change `m2-session-limits`,
     /// A12, A13). Off: never set, so that a sleep reads as "no vehicle".
     pub ev_flag: bool,
+    /// No pilot reads while disabled (vehicle-wake F5).
+    frozen_pilot: u8,
+    frozen_connected: bool,
     /// Vflags set whatever the state (change `m3-controller-installer-tools`): 0x0002, 0x0040,
     /// 0x0080 or 0x0100, which this fake does not derive from what happened.
     pub extra_vflags: u16,
@@ -351,6 +354,8 @@ impl FakeController {
             delay_timer_valid: false,
             delay_timer_window: false,
             ev_flag: false,
+            frozen_pilot: 0,
+            frozen_connected: false,
             extra_vflags: 0,
             hw_max_a: 80,
             other_level_max_a: 24,
@@ -414,15 +419,32 @@ impl FakeController {
         }
     }
 
+    pub fn relay_closed(&self) -> bool {
+        self.state == 0x03 || (self.state == 0xFE && self.relay_opens_at.is_some())
+    }
+
+    fn pilot(&self) -> u8 {
+        if self.state == 0xFF {
+            self.frozen_pilot
+        } else {
+            self.awake_state
+        }
+    }
+
     fn vflags(&self) -> u16 {
         let mut v = self.extra_vflags;
         if self.boot_locked {
             v |= 0x4000;
         }
-        if self.state == 0x03 || (self.state == 0xFE && self.relay_opens_at.is_some()) {
+        if self.relay_closed() {
             v |= 0x0040;
         }
-        if self.ev_flag && !self.boot_locked && matches!(self.awake_state, 0x02 | 0x03) {
+        let connected = if self.state == 0xFF {
+            self.frozen_connected
+        } else {
+            self.ev_flag && !self.boot_locked && matches!(self.awake_state, 0x02 | 0x03)
+        };
+        if connected {
             v |= 0x0100;
         }
         // Not in the `$AT 00` of `Init()`.
@@ -434,7 +456,7 @@ impl FakeController {
 
     /// Names of the frames that a booting controller has in its serial port.
     pub fn buffered(&self) -> Vec<String> {
-        let bodies = self.post_rx.iter().map(|frame| parse_frame(frame).0);
+        let bodies = self.post_rx.iter().map(|(frame, _)| parse_frame(frame).0);
         bodies.collect()
     }
 
@@ -675,14 +697,20 @@ impl FakeController {
         }
         self.in_post = false;
         self.reported = false;
-        for frame in core::mem::take(&mut self.post_rx) {
+        for (frame, from_console) in core::mem::take(&mut self.post_rx) {
+            self.from_console = from_console;
             bytes.extend(self.on_frame(now_ms, &frame));
+            self.from_console = false;
         }
         bytes
     }
 
     fn set_state(&mut self, now_ms: u64, state: u8, cause: Cause) {
         if state != self.state {
+            if state == 0xFF {
+                self.frozen_pilot = self.awake_state;
+                self.frozen_connected = self.vflags() & 0x0100 != 0;
+            }
             self.transitions.push(Transition {
                 at_ms: now_ms,
                 from: self.state,
@@ -702,7 +730,7 @@ impl FakeController {
     /// `ECVF_CHANGED_TEST` (`J1772EvseController.h` l.125).
     fn at_content(&self) -> (u8, u8, u8, u16) {
         let vflags = self.vflags() & !0x0040;
-        (self.state, self.awake_state, self.capacity_a, vflags)
+        (self.state, self.pilot(), self.capacity_a, vflags)
     }
 
     /// `$AT` with the current state, recorded as sent.
@@ -756,7 +784,10 @@ impl FakeController {
     /// 0x00 with no `$AT` for 250 ms (25 ms in A), then the awake state and its `$AT` (delivered by
     /// [`FakeController::take_wake_at`]). Returns whether it acted (not boot-locked).
     pub fn wake_locally(&mut self, now_ms: u64, cause: Cause) -> bool {
-        if !matches!(self.state, 0xFE | 0xFF) || self.boot_locked {
+        if !matches!(self.state, 0xFE | 0xFF)
+            || self.boot_locked
+            || (self.state == 0xFF && cause == Cause::DelayTimer)
+        {
             return false;
         }
         self.delay_timer_valid &= cause == Cause::Button;
@@ -827,6 +858,10 @@ impl FakeController {
             };
         }
         match self.state {
+            0xFF => {
+                self.wake_locally(now_ms, Cause::Button);
+                return Vec::new();
+            }
             0xFE => self.set_state(now_ms, self.awake_state, Cause::Button),
             0x01..=0x03 => self.set_state(now_ms, 0xFE, Cause::Button),
             _ => return Vec::new(),
@@ -860,7 +895,7 @@ impl FakeController {
         if self.in_post && !self.mute {
             // Logged when the controller runs it, after `$AB`. Every frame is kept (the
             // real receive buffer may drop some): the conservative side for the oracles.
-            self.post_rx.push(frame.to_vec());
+            self.post_rx.push((frame.to_vec(), self.from_console));
             return Vec::new();
         }
         self.log.push((now_ms, body.clone()));
@@ -1039,13 +1074,15 @@ impl FakeController {
                 self.capacity_a = self.max_a();
                 (self.capacity_a == n, self.capacity_a.to_string())
             }
+            ["G0"] if self.state == 0xFF => (true, "2".to_string()),
+            ["G0"] => (true, u8::from(self.vflags() & 0x0100 != 0).to_string()),
             ["GS"] => (
                 true,
                 format!(
                     "{:02x} {} {:02x} {:04x}",
                     self.state,
                     self.elapsed_s,
-                    0x01,
+                    self.pilot(),
                     self.vflags()
                 ),
             ),
@@ -1086,6 +1123,10 @@ impl FakeController {
             }
             // `Disable()` (`rapi_proc.cpp` l.304): state 0xFF, relay open.
             ["FD"] => {
+                // Judge it at execution, including a frame buffered during the POST.
+                if !self.from_console {
+                    assert!(!self.relay_closed(), "Nova disabled under load at {now_ms}");
+                }
                 self.set_state(now_ms, 0xFF, self.command_cause());
                 (true, String::new())
             }
@@ -1323,6 +1364,13 @@ pub struct Harness {
     /// Mirror of the controller state as delivered to the link (`$AT`, or a `$GS` reply
     /// matched within its reply timeout): (state, time). Independent of the link.
     pub seen_state: Option<(u8, u64)>,
+    /// Reply to the last frame was a qualifying $GS, with no later state event.
+    can_disable: bool,
+    /// Last $FD was Nova's, not the console's.
+    pub own_disable: bool,
+    /// No `$FE` of Nova's before: the time that the target asked for, from the last `$FD` of
+    /// Nova's, unless it was refused or a `$GS` showed it without effect.
+    fe_not_before_ms: u64,
     /// The latest delivered vflags show the boot lock, and no `$SB` was answered `$OK 0`
     /// since. Set by `$AB` (unknown until the resync `$GS`).
     lock_shown: bool,
@@ -1595,6 +1643,9 @@ impl Harness {
             vouched_at_delivery: false,
             resend_cap_a: 6,
             seen_state: None,
+            can_disable: false,
+            own_disable: false,
+            fe_not_before_ms: 0,
             lock_shown: false,
             core_fn: None,
             core_ceiling_ma: None,
@@ -1662,6 +1713,9 @@ impl Harness {
         self.resend_window = false;
         self.gy_mismatch = false;
         self.seen_state = None;
+        self.can_disable = false;
+        self.own_disable = false;
+        self.fe_not_before_ms = 0;
         self.synced_at_ms = None;
         self.boot_reported = false;
         self.sb_unanswered = false;
@@ -1999,6 +2053,7 @@ impl Harness {
             let reply = match self.rx_mirror.push(byte).map(decode) {
                 Some(Ok(Inbound::Reply(reply))) => reply,
                 Some(Ok(Inbound::Event(Event::State(at)))) => {
+                    self.can_disable = false;
                     self.seen_state = Some((at.state, self.now));
                     self.lock_shown = at.vflags & 0x4000 != 0;
                     self.boot_reported |= at.state == 0x00 && self.lock_shown;
@@ -2056,6 +2111,11 @@ impl Harness {
                 match last.map(|s| s.body.as_str()) {
                     Some("GS") => {
                         if let Ok(status) = rapi::typed::status(&reply.data) {
+                            self.can_disable =
+                                status.state == 0xFE && status.vflags & 0x4140 == 0x0100;
+                            if status.state == 0xFE {
+                                self.fe_not_before_ms = 0;
+                            }
                             self.reads.status = Some(index);
                             self.seen_state = Some((status.state, self.now));
                             self.lock_shown = status.vflags & 0x4000 != 0;
@@ -2115,6 +2175,12 @@ impl Harness {
                 if let Some(m) = self.voltage_model.as_mut() {
                     m.bare_nak();
                 }
+            }
+            if (live || bare_nak)
+                && reply.kind == ReplyKind::Nk
+                && last.is_some_and(|s| s.body == "FD")
+            {
+                self.fe_not_before_ms = 0;
             }
             if matched || bare_nak {
                 self.outstanding_since_ms = None;
@@ -2240,6 +2306,20 @@ impl Harness {
                 self.check_console_frame(&body);
             } else {
                 self.check_invariants(&body);
+            }
+            self.can_disable = false;
+            if body == "FD" {
+                self.own_disable = console.is_none();
+                if let (None, Some(TargetKind::Run { start, .. })) =
+                    (&console, self.accepted.map(|t| t.kind))
+                {
+                    let off_ms = match start {
+                        Start::WakeAfter(SwitchOff::TenSeconds) => 10_000,
+                        Start::WakeAfter(SwitchOff::ThirtySeconds) => 30_000,
+                        Start::Hold | Start::Unlock | Start::Wake => 0,
+                    };
+                    self.fe_not_before_ms = self.now + off_ms;
+                }
             }
             self.outstanding_since_ms = Some(self.now);
             self.sv_quiet_answer_ms = None;
@@ -2851,16 +2931,19 @@ impl Harness {
                 // disabled (0xFF) or faulted controller, judged on the delivered bytes too.
                 for s in [state, seen].into_iter().flatten() {
                     assert!(
-                        s != 0xFF && !matches!(s, 0x04..=0x11),
+                        (s != 0xFF || self.own_disable) && !matches!(s, 0x04..=0x11),
                         "{body} to a controller in state {s:#04x}"
                     );
                 }
             }
         }
         assert!(
-            !matches!(name, "FD" | "Z0" | "SK"),
-            "forbidden frame {body}"
+            name != "FE" || self.now >= self.fe_not_before_ms,
+            "FE at {}, during the switch-off that lasts until {}",
+            self.now,
+            self.fe_not_before_ms
         );
+        assert!(!matches!(name, "Z0" | "SK"), "forbidden frame {body}");
         // L8 (change `m2-grid-voltage`): the frame right after a synced `$SV` answered at
         // once, at the same instant, was due when the `$SV` was taken.
         assert!(
@@ -2870,6 +2953,21 @@ impl Harness {
             self.now
         );
         match name {
+            "FD" => {
+                assert!(up && fresh);
+                assert!(matches!(
+                    current_gen.map(|t| t.kind),
+                    Some(TargetKind::Run {
+                        start: Start::WakeAfter(_),
+                        ..
+                    })
+                ));
+                assert!(self.can_disable, "FD without a safe GS");
+                let (last, console) = self.last_frame.as_ref().unwrap();
+                assert!(!*console && last.body == "GS" && self.now - last.at_ms <= 100);
+                let (at_ms, kind, _) = self.last_answer.as_ref().unwrap();
+                assert!(*kind == ReplyKind::Ok && self.now - *at_ms <= 50);
+            }
             "SV" => self.check_voltage_frame(body, up),
             "FF" => {
                 assert_eq!(tokens.len(), 3, "FF form: {body}");
@@ -3010,7 +3108,7 @@ impl Harness {
                     matches!(
                         target.map(|t| t.kind),
                         Some(TargetKind::Pause | TargetKind::PauseUnlock)
-                    ),
+                    ) || (self.own_disable && seen == Some(0xFF)),
                     "FS: {target:?}"
                 );
                 if up {
@@ -3044,7 +3142,10 @@ impl Harness {
                 };
                 self.check_start_current(body, target.map(|t| t.kind));
                 if name == "FE" {
-                    assert_eq!(start, Some(Start::Wake), "FE with target {target:?}");
+                    assert!(
+                        matches!(start, Some(Start::Wake | Start::WakeAfter(_))),
+                        "FE with target {target:?}"
+                    );
                     assert!(!self.lock_shown, "FE before the boot lock was released");
                 } else {
                     assert_ne!(start, Some(Start::Hold), "SB with target {target:?}");

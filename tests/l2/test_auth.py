@@ -230,6 +230,8 @@ def test_scenario_open_pages_open_no_hook_route(gated):
     assert status == 200, (status, doc)
     assert http_request(gated.port, "GET", "/api/v1/info")[2]["open_pages"] == pages
     # The open pages do open their own routes, without a token.
+    status, _, doc = http_request(gated.port, "GET", "/api/v1/installer/wake")
+    assert (status, doc) == (200, {"wake_vehicle": False, "short_charge": False}), (status, doc)
     status, _, doc = http_request(gated.port, "GET", "/api/v1/installer/display-text")
     assert (status, doc) == (200, {"display_text": "controller", "off_at_rest": True}), (status, doc)
     for method, path, body in HOOK_ROUTES:

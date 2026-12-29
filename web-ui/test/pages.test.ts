@@ -51,6 +51,7 @@ const documents: Record<string, Json> = {
   [api + 'schedule']: { enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null },
   [root + 'solar']: { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 90 },
   [root + 'shedding']: { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 90, fallback: 'stop', rise_filter_s: 60 },
+  [root + 'wake']: { wake_vehicle: false, short_charge: false },
   [root + 'vehicle']: {
     ...topics(['soc', 'range', 'charge_time_left', 'charge_limit']), range_unit: 'km', mqtt_state: 'connected', refused: [],
     readings: { soc: null, range: null, charge_time_left: null, charge_limit: null },
@@ -185,7 +186,7 @@ it.each([
   ['schedule', [api + 'schedule'], 'Schedule'],
   ['solar', [root + 'solar', root + 'measurements'], 'Solar'],
   ['shedding', [root + 'shedding', root + 'measurements'], 'Load shedding'],
-  ['vehicle', [root + 'vehicle'], 'Vehicle'],
+  ['vehicle', [root + 'vehicle', root + 'wake'], 'Vehicle'],
   ['network', [root + 'system'], 'Network'],
   ['mqtt', [root + 'mqtt', root + 'measurements'], 'MQTT'],
   ['measurements', [root + 'measurements', root + 'shedding', root + 'solar'], 'Measurements'],
@@ -238,6 +239,24 @@ it('saves an open Solar page without a password', async () => {
   expect(fake.http.sent('PUT', root + 'solar')[0]!.headers.authorization).toBeUndefined();
 });
 
+it('refreshes wake options on the open Vehicle page without dropping edits or saving MQTT topics', async () => {
+  const path = root + 'wake';
+  const both = { wake_vehicle: true, short_charge: true };
+  fake.http.on('GET', path, json(200, documents[path]), json(200, { ...both, wake_vehicle: false }))
+    .on('PUT', path, json(200, both));
+  const app = await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle'] });
+  const wake = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Wake the car' });
+  await fireEvent.click(wake);
+  fake.ws.last.sendState({ ...app.state, installer: { ...app.state.installer, system_rev: 99 } });
+  await settle();
+  await fireEvent.submit(wake.form!);
+  await settle();
+  const sent = fake.http.sent('PUT', path)[0]!;
+  expect(JSON.parse(sent.body!)).toEqual(both);
+  expect(sent.headers.authorization).toBeUndefined();
+  expect(fake.http.sent('PUT', root + 'vehicle')).toHaveLength(0);
+});
+
 it('saves another host name on an open Network page, then restarts Nova, without a password', async () => {
   fake.http.on('PUT', root + 'system', json(200, { ...documents[root + 'system'], hostname: 'garage' }))
     .on('POST', root + 'restart', json(202, {}));
@@ -264,7 +283,7 @@ const soc = () => document.getElementById('vehicle-soc-topic') as HTMLInputEleme
 const closedNotice = 'This page now asks for the password. Nothing was saved.';
 
 it('shows the login when info says the page was closed, and keeps what was typed', async () => {
-  const { announce } = await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle'] });
+  const { announce } = await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle', root + 'wake'] });
   await fireEvent.input(soc(), { target: { value: 'car/soc' } });
   await announce([]);
   expect(text(closedNotice)).toBe(true);
@@ -277,7 +296,7 @@ it('shows the login when info says the page was closed, and keeps what was typed
 
 it('shows the login when a save is refused before info, and keeps what was typed', async () => {
   fake.http.on('PUT', root + 'vehicle', apiError(401, 'unauthorized'));
-  await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle'] });
+  await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle', root + 'wake'] });
   await fireEvent.input(soc(), { target: { value: 'car/soc' } });
   await fireEvent.submit(soc().form!);
   await settle();

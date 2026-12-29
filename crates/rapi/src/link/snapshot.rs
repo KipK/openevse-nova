@@ -30,6 +30,11 @@ pub struct Snapshot {
     pub version: Option<Observed<Version>>,
     /// J1772 state (`$GS`/`$AT` field 1).
     pub state: Option<Observed<u8>>,
+    /// `state` is a 0xFF that counts as Nova's (change `m3-disable-while-paused`, D5, D6).
+    pub own_disabled: bool,
+    /// Nova sent `$FD`, and neither `$FS` nor `$FE` since; no reading showed that it failed or that
+    /// the controller woke.
+    pub switching_off: bool,
     pub vflags: Option<Observed<u16>>,
     /// When the `$GS` (polled or resync) whose reply was observed last was sent: that reply set
     /// `state` and `vflags`, at or after this time. An `$AT` updates them without changing this.
@@ -127,7 +132,7 @@ pub fn vehicle_presence(
     now_ms: u64,
     max_age_ms: u64,
 ) -> Option<bool> {
-    if health != Health::Up {
+    if health != Health::Up || snapshot.switching_off {
         return None;
     }
     let (state, vflags) = (snapshot.state?, snapshot.vflags?);

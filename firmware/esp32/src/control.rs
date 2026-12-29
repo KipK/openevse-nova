@@ -38,8 +38,8 @@ use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
     EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SCREEN, SLOTS,
     SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
-    WALL_CLOCK, publish_rfid, publish_state, store_grid_settings, store_schedule, take_rfid,
-    take_schedule,
+    WAKE_OPTIONS, WALL_CLOCK, publish_rfid, publish_state, store_grid_settings, store_schedule,
+    take_rfid, take_schedule,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -78,6 +78,8 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     // In place, on the static: a builder would move the `Charger` through this frame
     // (`m2-session-limits` D9).
     charger.restore_session(&config.boot_session(), config.boot_session_limit());
+    // The very first controller reading may be a switch-off interrupted by a restart.
+    charger.set_wake_options(config.system().wake);
     // Before the first turn, so before any frame (`m4-rfid` D4): the charger and the cell from one
     // policy, with one set of revisions. An absent record is free access, an unreadable one requires
     // a badge that nobody has.
@@ -154,6 +156,7 @@ impl Turn {
     /// those wakes come after it. An installer PUT is not covered: see [`Self::doorbell`].
     async fn transmit(&mut self) {
         loop {
+            self.follow_wake_options();
             let frame = self.charger.poll_transmit(now_ms());
             handover_note::keep(self.charger);
             let Some(frame) = frame else {
@@ -164,7 +167,24 @@ impl Turn {
             }
             #[cfg(feature = "test-hooks")]
             self.note_tx();
-            write_frame(&mut self.tx, frame.as_bytes()).await;
+            if self.charger.link().switch_off_pending() {
+                // The $GS reply means the previous frame drained. Exclude flash
+                // holds between the last time check and the short FIFO write.
+                // A partial frame is lost, never completed after the deadline.
+                let bytes = frame.as_bytes();
+                let sent = critical_section::with(|_| {
+                    self.charger.confirm_switch_off(now_ms())
+                        && self.tx.write_ready()
+                        && self.tx.write(bytes).is_ok_and(|n| n == bytes.len())
+                });
+                if sent {
+                    crate::rapi_link::log_raw("TX", bytes);
+                } else {
+                    warn!("rapi: switch-off missed its transmit window");
+                }
+            } else {
+                write_frame(&mut self.tx, frame.as_bytes()).await;
+            }
             self.installer_from_link();
         }
         self.installer_from_link();
@@ -262,12 +282,14 @@ impl Turn {
 
     /// What the charger is given before every input call, in this order and with no `.await` up to
     /// that call:
+    /// - the wake options (`m3-disable-while-paused` D9);
     /// - a front-button resume is held while a factory reset holds the latch (design D4, task 3.2);
     /// - the update hold as it stands (below);
-    /// - the access by badge (`m4-rfid` D7), whose tap is judged by the two above.
+    /// - the access by badge (`m4-rfid` D7), whose tap is judged by the latch and the hold.
     ///
     /// The `transmit` that follows the input call writes what a tap asked for.
     fn before_input(&mut self) {
+        self.follow_wake_options();
         self.charger.hold_local_resume(SLOTS.is_latched());
         self.hold_update();
         observe_rfid(self.charger);

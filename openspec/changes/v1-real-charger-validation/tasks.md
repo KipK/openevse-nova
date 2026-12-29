@@ -89,3 +89,11 @@ The owner has no panels: these run at volunteers' homes, before Nova recommends 
 - [ ] 7.8 A Linky with production (A35, D2b): record the apparent and the real power at rest, without sun and without the car, then during a solar charge. Pass: the reactive part at rest is 300 var at most, and the guide's correction gives a direction and a value that agree with the Linky's display within 200 W. Needs: Linky, panels [L3]
 - [ ] 7.9 Cars that give up: one day with at least 5 solar pauses, for each car model tried. Pass: the car charges again after each pause without being touched. If one does not, record the model and the number of pauses; the guide then names the longer hold for it. Needs: panels or a fed topic, vehicle [L3]
 - [ ] 7.10 The first pilot after a night: the car stays plugged from the evening in mode Solar. Pass: no current in the night, and the charge starts by itself in the morning at the solar current, with one `$FE` after the `$SC` of that current. Needs: panels or a fed topic, vehicle [L3]
+
+## 8. Vehicles that fall asleep, by users after the release
+
+These user reports do not hold the release. Both options start off. Keep a separate result for each model and year, including attempts that did not help.
+
+- [ ] 8.1 Record the charging mode, cause and length of a pause after which the vehicle failed to start, and whether it had a timer or charge limit of its own. Note what normally gets it going again [L3]
+- [ ] 8.2 Repeat that pause with "Wake the vehicle" enabled. Record whether the car started on the ordinary offer, after the 10 s switch-off, after the 30 s switch-off, or never. Note any message on the vehicle [L3]
+- [ ] 8.3 At a new plug-in before the slot or without sun, try "Short charge at plug-in" alone, then both options together if needed. Record whether the short charge ran and which option and attempt helped at the end of the wait. Report the result in the project's GitHub issues [L3]

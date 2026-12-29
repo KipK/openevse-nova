@@ -211,6 +211,13 @@ pub struct InstallerLedUpdate {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct InstallerWakeUpdate {
+    pub wake_vehicle: bool,
+    pub short_charge: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstallerDisplayTextUpdate {
     pub display_text: Text<16>,
     pub off_at_rest: bool,

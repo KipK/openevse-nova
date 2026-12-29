@@ -40,8 +40,9 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// 3,264 B since `m3-vehicle-data` (D6): 3,258 B with `vehicle`.
 /// 3,344 B since `m3-controller-health` (D3): 3,328 B with `limits.temperature_ma` and the warnings
 /// `temperature_limited` and `safety_check_disabled`.
-/// 3,380 B since `m4-rfid` (D6), no spare: `rfid` and `remote_start`.
-pub const STATE_BUF: usize = 3380;
+/// 3,380 B since `m4-rfid` (D6): `rfid` and `remote_start`.
+/// 3,408 B since `m3-disable-while-paused` (D8): 3,407 B with `vehicle_wake`.
+pub const STATE_BUF: usize = 3408;
 /// Enough for every error envelope (a test renders them all into it); 208 B before the ninth gate.
 pub const ERROR_BUF: usize = 224;
 
@@ -316,6 +317,13 @@ pub struct InstallerLedDoc {
     pub brightness_pct: u8,
     pub rest_brightness_pct: u8,
     pub rest_delay_s: u16,
+}
+
+/// Body of `GET` and of a stored `PUT /installer/wake`.
+#[derive(Serialize)]
+pub struct InstallerWakeDoc {
+    pub wake_vehicle: bool,
+    pub short_charge: bool,
 }
 
 /// Body of `GET` and of a stored `PUT /installer/display-text`.

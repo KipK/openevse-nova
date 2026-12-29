@@ -1187,6 +1187,12 @@ const VALID: &[(&str, &str, &str)] = &[
     ("GET", "/api/v1/installer/mqtt", ""),
     ("GET", "/api/v1/installer/measurements", ""),
     ("GET", "/api/v1/installer/vehicle", ""),
+    ("GET", "/api/v1/installer/wake", ""),
+    (
+        "PUT",
+        "/api/v1/installer/wake",
+        r#"{"wake_vehicle":true,"short_charge":false}"#,
+    ),
     ("GET", "/api/v1/installer/shedding", ""),
     ("GET", "/api/v1/installer/solar", ""),
     ("POST", "/api/v1/commands/mode", r#"{"mode":"normal"}"#),

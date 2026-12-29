@@ -1,7 +1,7 @@
 //! The operations the scheduler can pick, and how each maps to a codec command.
 use super::config::LinkConfig;
 use super::display::DisplayOp;
-use super::types::{CommandKind, TargetKind};
+use super::types::{CommandKind, SwitchOff, TargetKind};
 use crate::command::{Command, Feature};
 
 /// Resync steps in order (design D8). `Sy` is only visited when `$GY` differs.
@@ -66,6 +66,7 @@ pub(crate) enum Op {
     SetCurrent(u8),
     Sleep,
     Enable,
+    Disable(SwitchOff),
     /// `$SY <interval> 6` clearing a missed pulse (design D7).
     HeartbeatClear,
     Pulse,
@@ -122,6 +123,7 @@ impl Op {
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => Command::GetCurrentRange,
             Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => Command::GetState,
             Op::Enable => Command::Enable,
+            Op::Disable(_) => Command::Disable,
             Op::Pulse => Command::HeartbeatPulse,
             Op::ClearBootLock => Command::ClearBootLock,
             Op::Poll(Poll::Meter) => Command::GetMeter,
@@ -153,6 +155,7 @@ impl Op {
             Op::Resync(Step::Gc) | Op::Poll(Poll::CurrentRange) => CommandKind::GetCurrentRange,
             Op::Resync(Step::Gs) | Op::Poll(Poll::Status) => CommandKind::GetState,
             Op::Enable => CommandKind::Enable,
+            Op::Disable(_) => CommandKind::Disable,
             Op::Pulse => CommandKind::HeartbeatPulse,
             Op::ClearBootLock => CommandKind::ClearBootLock,
             Op::Poll(Poll::Meter) => CommandKind::GetMeter,

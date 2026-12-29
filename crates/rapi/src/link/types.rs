@@ -35,6 +35,33 @@ pub enum Start {
     /// `$SB`, then `$FE` once the current is applied, while the controller sleeps (0xFE) or
     /// was paused by Nova in this generation.
     Wake,
+    /// As `Wake`, with the charger switched off (`$FD`) for a time before its `$FE`, if the
+    /// controller allows it (change `m3-disable-while-paused`, design D4).
+    WakeAfter(SwitchOff),
+}
+
+impl Start {
+    /// Whether the link may send `$FE`.
+    pub fn wakes(self) -> bool {
+        matches!(self, Self::Wake | Self::WakeAfter(_))
+    }
+}
+
+/// How long the charger stays switched off: the two values of a vehicle wake (change
+/// `m3-disable-while-paused`, design D3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchOff {
+    TenSeconds,
+    ThirtySeconds,
+}
+
+impl SwitchOff {
+    pub(super) fn ms(self) -> u64 {
+        match self {
+            Self::TenSeconds => 10_000,
+            Self::ThirtySeconds => 30_000,
+        }
+    }
 }
 
 /// `$FS` or `$FE`, as recorded in [`RunCommand`].
@@ -69,9 +96,9 @@ pub struct RunCommand {
     /// failed attempt). An `$AT` received while the command was pending does not count: it
     /// may have left the controller before the command was processed.
     pub active_after_outcome: bool,
-    /// A state other than sleeping (0xFE) was received after the outcome, 0x00 included
-    /// (as for `active_after_outcome`, a reading while pending does not count). After a
-    /// `$FS` it shows the controller left the sleep that `$FS` may have caused (a press
+    /// A state other than sleeping (0xFE, or a 0xFF that is Nova's) was received after the
+    /// outcome, 0x00 included (as for `active_after_outcome`, a reading while pending does not
+    /// count). After a `$FS` it shows the controller left the sleep that `$FS` may have caused (a press
     /// under the boot lock, `Enable()`, wakes it into 0x00): a later sleep is not the
     /// `$FS`'s (change `m1-charge-control` D5, task 6.7).
     pub not_asleep_after_outcome: bool,
@@ -114,6 +141,7 @@ pub enum CommandKind {
     },
     Sleep,
     Enable,
+    Disable,
     ClearBootLock,
     /// `$FF <letter> <0|1>`.
     SetFeature,

@@ -2,6 +2,8 @@
 
 # La batterie de ma voiture
 
+[La charge ne reprend pas après une pause ?](#la-charge-ne-reprend-pas) Les deux options prévues pour ce cas fonctionnent sans MQTT.
+
 Nova peut afficher le niveau de batterie ou l’autonomie de votre voiture, et arrêter une charge à 80 % ou à 300 km.
 
 Nova ne communique pas avec la voiture. Quelque chose chez vous doit déjà connaître ces valeurs, par exemple l’intégration Home Assistant de votre voiture, ou TeslaMate, et les envoyer par MQTT.
@@ -147,3 +149,16 @@ topic read car/range
 Un topic refusé est signalé sur sa ligne dans **Réglages** > **Véhicule**.
 
 En MQTT 3.1.1, un message de plus de 512 octets coupe la connexion, et le délestage ralentit alors ou suspend la charge. Si le message était retenu, effacez-le sur le broker, ou videz le topic dans Nova.
+
+## La charge ne reprend pas
+
+Si la charge reprend normalement, laissez les deux options désactivées. Sinon, vérifiez d’abord les horaires et la limite de charge réglés dans la voiture. Si elle ne repart que lorsque vous la déverrouillez ou que vous la rebranchez, elle s’est peut-être mise en veille.
+
+Dans **Réglages** > **Véhicule**, essayez une option à la fois. Appuyez sur **Enregistrer** juste sous les deux interrupteurs. Le réglage s’applique immédiatement, sans MQTT.
+
+- **Réveiller la voiture**. Si la voiture ne demande aucun courant pendant une minute après la reprise, Nova met la charge en pause, coupe brièvement le signal envoyé à la voiture et lui propose à nouveau du courant. La coupure dure 10 secondes au premier essai et 30 secondes au second. La borne peut afficher « Disabled » pendant chaque coupure. En mode Solaire, chaque essai attend de nouveau un surplus suffisant.
+- **Charge courte au branchement**. Si la voiture doit attendre le soleil ou un créneau, Nova lui propose jusqu’à 8 A pendant 30 secondes de charge avant d’attendre. **Cette charge peut consommer du courant du réseau**, même en dehors de vos horaires habituels. Essayez cette option au prochain branchement. Une pause manuelle et le délestage restent prioritaires.
+
+Le résultat dépend de la voiture. Après deux essais sans succès, l’écran **Charge** indique que la voiture ne demande pas de courant. Elle est peut-être déjà chargée, en veille ou en attente de son propre créneau.
+
+Merci de [partager vos résultats sur GitHub](https://github.com/KipK/openevse-nova/issues), même si aucune option n’a aidé. Précisez le modèle et l’année de la voiture, le mode de charge, la cause et la durée de la pause, les options activées et le résultat obtenu au premier et au second essai.

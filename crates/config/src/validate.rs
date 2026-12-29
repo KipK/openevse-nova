@@ -4,7 +4,7 @@
 use core::ops::RangeInclusive;
 
 use evse_core::charger::{
-    LimitValue, Mode, SessionLimit, UserSettings, BADGE_SLOTS, MIN_LIMIT_MA,
+    LimitValue, Mode, SessionLimit, UserSettings, WakeOptions, BADGE_SLOTS, MIN_LIMIT_MA,
     SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH,
     SESSION_LIMIT_MIN_RANGE, SESSION_LIMIT_MIN_S, SESSION_LIMIT_MIN_SOC_PCT, SESSION_LIMIT_MIN_WH,
     TEMPORARY_MAX_S, TEMPORARY_MIN_S,
@@ -404,6 +404,7 @@ pub fn validate_system(i: &SystemInput<'_>) -> Result<SystemConfig, FieldError> 
         led: LedSettings::DEFAULT,
         display_text: DisplayText::Controller,
         display_off_at_rest: true,
+        wake: WakeOptions::default(),
     })
 }
 

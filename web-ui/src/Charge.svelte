@@ -233,6 +233,8 @@
           <p>{t('health.controller_explanation')}</p>
         {:else if (health.layer === 'charger' || health.layer === 'browser') && snapshot?.status.kind === 'fault' && snapshot.status.fault_state !== null}
           <p>{faultText(snapshot.status.fault_state)}</p>
+        {:else if live?.vehicle_wake}
+          <p>{t('vehicle.' + live.vehicle_wake)}</p>
         {:else if scheduled && snapshot?.status.paused_by === 'gate'}
           <!-- The banner says why. -->
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}

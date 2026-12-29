@@ -110,7 +110,8 @@ export function mainAction(state: State | null): { key: string; command?: Comman
     return resume_in_ms === null && !waitsForSun(state) && !waitsForSlot(state) ? null
       : { key: 'charge.action.stay_paused', command: { kind: 'stay-paused' } };
   }
-  if (requested.kind === 'run' && vehicle_connected) {
+  // During a wake the pilot is briefly off, so the charger cannot tell whether the car is still there.
+  if ((requested.kind === 'run' && vehicle_connected) || state.vehicle_wake === 'waking') {
     return { key: 'charge.action.pause', command: { kind: 'pause' } };
   }
   return null;

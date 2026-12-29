@@ -13,11 +13,13 @@
 //! once per second, tagged with the snapshot's sync generation.
 //!
 //! Safety rules enforced here (design D7, D8, spec `rapi-link`):
-//! - never `$SY 165`, `$SY 0 x` or `$FD`; `$FF B` only for a core request, after a `$GE` read in
-//!   the same generation; what else the controller keeps in its EEPROM (`$SC n`, `$SC n M`, `$SL`,
-//!   `$SA`, `$S0`, `$FC`, every other `$FF`) and `$FR` only for an installer command, with its
-//!   grant: once, right after a `$GS` that allows it (changes `m3-cable-current-detection` and
-//!   `m3-controller-installer-tools`, see `installer`). `$FR` is also a console command;
+//! - never `$SY 165` or `$SY 0 x`; `$FD` only before a wake that asks for it, right after a `$GS`
+//!   that shows the relay open (change `m3-disable-while-paused`, D4);
+//! - `$FF B` only for a core request, after a `$GE` read in the same generation; what else the
+//!   controller keeps in its EEPROM (`$SC n`, `$SC n M`, `$SL`, `$SA`, `$S0`, `$FC`, every other
+//!   `$FF`) and `$FR` only for an installer command, with its grant: once, right after a `$GS`
+//!   that allows it (changes `m3-cable-current-detection` and `m3-controller-installer-tools`,
+//!   see `installer`). `$FR` is also a console command;
 //! - right after an installer write that changes the current, Nova's own current, before any other
 //!   frame and until an answer confirms it;
 //! - no control frame or pulse from a target of another sync generation, except the
@@ -37,8 +39,8 @@
 //!   lowered to it, not only a capacity above the target. Synced without any
 //!   current-generation target for the target TTL, the same correction applies against
 //!   the comms-loss value (no `$FS`, `$FE`, `$SB` or pulse);
-//! - no `$FS`/`$FE` while the controller reports a fault state or is disabled (0xFF), nor
-//!   as the re-send after a POST-failure `$AB`; no `$FS` on a state reading older than
+//! - no `$FS`/`$FE` while the controller reports a fault state or is disabled (0xFF) by someone
+//!   else, nor as the re-send after a POST-failure `$AB`; no `$FS` on a state reading older than
 //!   `status_ms + reply_timeout_ms` (a `$GS` is read first).
 mod config;
 mod console;
@@ -58,6 +60,7 @@ mod ops;
 mod reconcile;
 mod replies;
 mod snapshot;
+mod switch_off;
 mod types;
 pub mod variant;
 mod voltage;
@@ -82,7 +85,7 @@ pub(crate) use replies::is_plugged;
 pub use snapshot::{vehicle_presence, Observed, Snapshot};
 pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
-    Rejected, RequestId, RunCommand, RunOp, RunOutcome, Start, Target, TargetKind,
+    Rejected, RequestId, RunCommand, RunOp, RunOutcome, Start, SwitchOff, Target, TargetKind,
 };
 pub use variant::{CheckState, Family, SafetyCheck};
 
@@ -108,7 +111,7 @@ const STATE_VENT_REQUIRED: u8 = 0x04;
 const STATE_SLEEPING: u8 = 0xFE;
 /// State reported by `$AT` at every controller boot (forced by `Init()`), before `$AB`.
 const STATE_BOOT: u8 = 0x00;
-/// J1772 state: disabled (`$FD`). Nova never sends `$FS`/`$FE` to it.
+/// J1772 state: disabled (`$FD`). Nova sends `$FS`/`$FE` to it only after its own `$FD`.
 const STATE_DISABLED: u8 = 0xFF;
 /// Minimum spacing between a failed or refused `$GS` and the next one (spec "Pause only on
 /// a current state reading").
@@ -324,6 +327,8 @@ pub struct Link {
     /// A target not marked wake was accepted since the last `$FE` was sent: a later wake
     /// target is a new resume decision, so a final `$FE` answer no longer blocks it.
     wake_rearmed: bool,
+    /// The `$FD` before a wake (change `m3-disable-while-paused`).
+    switch_off: switch_off::SwitchState,
     /// The debug-console command and its bookkeeping (change `m1-debug-console`).
     console: console::ConsoleState,
     /// The on-request `$GU` read (change `m2-phases-energy-meter`).
@@ -375,6 +380,7 @@ impl Link {
             status_soon: None,
             status_sends: 0,
             wake_rearmed: false,
+            switch_off: switch_off::SwitchState::default(),
             console: console::ConsoleState::default(),
             energy_read: energy::EnergyReadState::default(),
             installer: installer::InstallerState::default(),
@@ -415,7 +421,7 @@ impl Link {
         self.advance_clock(now_ms);
         let target = normalize(target);
         if self.phase == Phase::Synced && target.generation == self.generation {
-            let awake = self.observed_state().is_some_and(|s| s != STATE_SLEEPING);
+            let awake = self.observed_state().is_some() && !self.asleep();
             if matches!(target.kind, TargetKind::Run { .. })
                 && self.boot.run_applied.is_none()
                 && awake
@@ -424,14 +430,11 @@ impl Link {
                 // controller's own (local button, its limits) is not undone by the link.
                 self.boot.run_applied = Some(RunState::Run);
             }
-            if !matches!(
-                target.kind,
-                TargetKind::Run {
-                    start: Start::Wake,
-                    ..
-                }
-            ) {
+            if !matches!(target.kind, TargetKind::Run { start, .. } if start.wakes()) {
                 self.wake_rearmed = true;
+                self.switch_off.reads = 0;
+                self.switch_off.checked = false;
+                self.switch_off.stopped = false;
             }
             self.target = Some(target);
             self.target_ref_ms = self.now_ms;
@@ -775,6 +778,7 @@ impl Link {
         self.reset_boot();
         // A new controller boot: the previous boot's `$FS`/`$FE` says nothing about it.
         self.snapshot.run_command = None;
+        self.snapshot.switching_off = false;
         self.finish_feature(FeatureOutcome::Failed);
         self.phase = Phase::Resync(Step::Gv);
     }

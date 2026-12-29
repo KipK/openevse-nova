@@ -1,5 +1,5 @@
 //! The installer resources: `installer/limits` through the [`Applier`] (design D3, "Installer
-//! applier"), `installer/system` with `installer/voltage` and `installer/host-names` (one record),
+//! applier"), the system record (including `installer/wake`),
 //! `installer/shedding`, `installer/solar` and `installer/ap-password`. Sans-IO: callers pass `now_ms` and
 //! the config manager.
 //!
@@ -81,7 +81,7 @@ use crate::queue::Slots;
 use crate::render::{
     self, BufferFull, InstallerDisplayTextDoc, InstallerHostNamesDoc, InstallerLedDoc,
     InstallerLimitsDoc, InstallerSheddingDoc, InstallerSolarDoc, InstallerSystemDoc,
-    InstallerVoltageDoc, Reply,
+    InstallerVoltageDoc, InstallerWakeDoc, Reply,
 };
 use crate::route::{invalid_field, SystemUpdate};
 use crate::state::fallback_name;
@@ -475,45 +475,60 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
     }
 }
 
-/// `PUT` of `installer/system`, `installer/voltage`, `installer/host-names`, `installer/led` and
-/// `installer/display-text`, run by the task that owns `config`: one record, where only what
+/// A live system setting returns the same document after a successful PUT as on GET.
+pub type SystemDocument = fn(&SystemConfig, &mut [u8]) -> Result<Reply, BufferFull>;
+
+/// A system PUT, run by the task that owns `config`: one record, where only what
 /// `update` holds changes. The merge is made here, at staging time, against the stored record (a
 /// join or another PUT may have replaced a part since the request was parsed, I15), and a warning
 /// about a lost value goes only with a write of that value. The verdict is the next system completion ([`system_result`]): the
 /// manager refuses a second system job until the first one ends, so it cannot be another PUT's. 503
-/// `busy` during a factory reset.
+/// `busy` during a factory reset. Returns the renderer for the successful response, or
+/// `None` if the change requires a restart. Read the stored record only after the verdict.
 pub fn stage_system(
     config: &mut ConfigManager,
     slots: &Slots,
     update: SystemUpdate,
-) -> Result<(), ApiError> {
+) -> Result<Option<SystemDocument>, ApiError> {
     if resetting(config, slots) {
         return Err(ApiError::Busy);
     }
     let mut system = config.system().clone();
-    match update {
+    let document: Option<SystemDocument> = match update {
         SystemUpdate::Names {
             hostname,
             sntp_server,
         } => {
             system.hostname = hostname;
             system.sntp_server = sntp_server;
+            None
         }
         SystemUpdate::Voltage { nominal_voltage_mv } => {
             system.nominal_voltage_mv = nominal_voltage_mv;
             system.voltage_lost = false;
+            None
         }
         SystemUpdate::ExtraHostNames(names) => {
             system.extra_host_names = names;
             system.extra_host_names_dropped = false;
+            None
         }
-        SystemUpdate::Led(led) => system.led = led,
+        SystemUpdate::Led(led) => {
+            system.led = led;
+            Some(render_led)
+        }
+        SystemUpdate::Wake(wake) => {
+            system.wake = wake;
+            Some(render_wake)
+        }
         SystemUpdate::DisplayText { text, off_at_rest } => {
             system.display_text = text;
             system.display_off_at_rest = off_at_rest;
+            Some(render_display_text)
         }
-    }
-    config.stage_system(system).map_err(stage_error)
+    };
+    config.stage_system(system).map_err(stage_error)?;
+    Ok(document)
 }
 
 /// The store of a Wi-Fi join (`m1-setup-network` D5 step 5), run by the task that owns `config`:
@@ -545,6 +560,7 @@ pub fn stage_wifi_join(
         led: stored.led,
         display_text: stored.display_text,
         display_off_at_rest: stored.display_off_at_rest,
+        wake: stored.wake,
     };
     config.stage_system(system).map_err(stage_error)
 }
@@ -755,17 +771,13 @@ pub fn render_led(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, Buffer
     render::json(200, &doc, buf)
 }
 
-/// The answer of an LED PUT: the stored document once the write is done, or the error. `system` is
-/// read after the verdict.
-pub fn render_put_led(
-    result: Result<(), ApiError>,
-    system: &SystemConfig,
-    buf: &mut [u8],
-) -> Result<Reply, BufferFull> {
-    match result {
-        Ok(()) => render_led(system, buf),
-        Err(e) => render::error(e, buf),
-    }
+/// `GET installer/wake` reads the last successful store.
+pub fn render_wake(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, BufferFull> {
+    let doc = InstallerWakeDoc {
+        wake_vehicle: system.wake.wake_vehicle,
+        short_charge: system.wake.short_charge,
+    };
+    render::json(200, &doc, buf)
 }
 
 /// `GET installer/display-text`: the stored choice, which is the one in force.
@@ -775,18 +787,6 @@ pub fn render_display_text(system: &SystemConfig, buf: &mut [u8]) -> Result<Repl
         off_at_rest: system.display_off_at_rest,
     };
     render::json(200, &doc, buf)
-}
-
-/// The answer of a display text PUT, like [`render_put_led`].
-pub fn render_put_display_text(
-    result: Result<(), ApiError>,
-    system: &SystemConfig,
-    buf: &mut [u8],
-) -> Result<Reply, BufferFull> {
-    match result {
-        Ok(()) => render_display_text(system, buf),
-        Err(e) => render::error(e, buf),
-    }
 }
 
 /// The answer of a write that applies at the next restart (`installer/system`, `installer/voltage`,

@@ -16,11 +16,11 @@
 //! at most once per request; until its answer, the command waits (and expires at
 //! `send_by_ms`).
 //!
-//! A console exchange never changes the target, the run command, the snapshot or the
-//! feature state. One observation: the reply to a console `$SC a V` sets the observed
-//! capacity to the value the controller printed, unless a capacity reading arrived after the
-//! frame was sent; when it carries no value, or is ignored, or never comes, a `$GC` is due
-//! at once.
+//! A console exchange never changes the target, the run command or the feature state. After a
+//! console `$FD`, 0xFF is no longer Nova's (change `m3-disable-while-paused`, D5). One
+//! observation: the reply to a console `$SC a V` sets the observed capacity to the value the
+//! controller printed, unless a capacity reading arrived after the frame was sent; when it
+//! carries no value, or is ignored, or never comes, a `$GC` is due at once.
 //!
 //! Cancellation: an `$AB`, a detected lost reboot, the link going down or the controller
 //! found unsupported ends the command `link_lost` (sent or not), except an `$FR` already
@@ -146,7 +146,7 @@ pub enum ConsoleEffect {
     Restored,
     /// Nova keeps it.
     Kept,
-    /// `$FD`: Nova never touches a disabled controller.
+    /// `$FD`: Nova never touches a controller that the console disabled.
     NotUndone,
 }
 
@@ -172,6 +172,8 @@ struct Sent {
     at_ms: u64,
     /// `last_run_sent_ms` before this frame, restored if it is not written after all.
     prev_run_sent_ms: Option<u64>,
+    /// What a `$FD` took from Nova's own switch-off, restored if it is not written after all.
+    prev_disable: Option<(bool, bool)>,
     /// [`ConsoleState::capacity_readings`] when the frame was sent.
     capacity_readings: u32,
     /// The frame is the link's command in flight (an `$FR` past its reply timeout keeps
@@ -367,6 +369,9 @@ impl Link {
         self.next_seq = f.seq;
         if let Some(sent) = self.console.active.as_mut().and_then(|a| a.sent.take()) {
             self.console.last_run_sent_ms = sent.prev_run_sent_ms;
+            if let Some(previous) = sent.prev_disable {
+                self.console_disable_cancelled(previous);
+            }
         }
         self.console_end(ConsoleResult::Expired);
     }
@@ -504,6 +509,7 @@ impl Link {
         };
         let effect = self.console_effect(cmd);
         let run_state = is_run_state(cmd);
+        let prev_disable = (*cmd == ConsoleCommand::Disable).then(|| self.console_disable_sent());
         let prev_run_sent_ms = self.console.last_run_sent_ms;
         if run_state {
             self.console.last_run_sent_ms = Some(self.now_ms);
@@ -512,6 +518,7 @@ impl Link {
             seq,
             at_ms: self.now_ms,
             prev_run_sent_ms,
+            prev_disable,
             capacity_readings: self.console.capacity_readings,
             in_flight: true,
         };
@@ -797,9 +804,10 @@ impl Link {
         }
         let enable = *cmd == ConsoleCommand::Enable;
         if enable {
-            if self.now_ms < limits.enable_not_before_ms {
+            let earliest = limits.enable_not_before_ms.max(self.switch_off.until_ms);
+            if self.now_ms < earliest {
                 return Check::Refuse(TooSoon {
-                    retry_after_s: seconds_until(self.now_ms, limits.enable_not_before_ms),
+                    retry_after_s: seconds_until(self.now_ms, earliest),
                 });
             }
             if limits.ceiling_ma < MIN_CURRENT_MA {
