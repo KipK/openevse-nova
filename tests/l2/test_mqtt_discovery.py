@@ -21,6 +21,8 @@ import pytest
 from console_support import api, emu_log, pytest_missing, state, stats, stats_reset, wait_kind
 from mqtt_support import (BASE, STACK_BOUND, Broker, StubBroker, hold_in_reset_until_will, main_stack_high_water, nvs_args,
                           put, release_reset, settings, wait_state)
+from rfid_support import (ACCESS, ADDITION_LINE, BADGE_A, SCAN, access, assert_no_identity, document, installer, present,
+                          reader)
 from shedding_support import Pub, put_shedding
 from test_http import wait_until
 from test_mqtt_state import AGE_BOUND_S, AVAILABILITY, SESSION_BOUND_B, _debug, _Meter, _Proxy, _Tail
@@ -46,11 +48,12 @@ OPTIONS = ("solar_state solar_reason solar_hold_left solar_current solar_power b
            "shedding_current shedding_power_limit grid_power").split()
 SCHEDULE = {"schedule_in_slot": "binary_sensor", "schedule_goal_reached": "binary_sensor", "schedule_goal": "sensor",
             "schedule_next_change": "sensor", "schedule_slots": "sensor"}
+BADGES = {"rfid": "sensor", "remote_start": "binary_sensor"}
 READ = {**dict.fromkeys(SENSORS + OPTIONS, "sensor"), **dict.fromkeys(BINARY, "binary_sensor")}
 WITH_COMMANDS = {**READ, **dict.fromkeys(NUMBERS, "number"), "charging_mode": "select", "charge_enabled": "switch",
                  **ACTIONS}
 WITHOUT_COMMANDS = {**READ, **dict.fromkeys([*NUMBERS, "charging_mode"], "sensor"), "charge_enabled": "binary_sensor"}
-STEPS = 69  # 61 entities, 8 of them under two components
+STEPS = 71  # 63 entities, 8 of them under two components
 BOUND_S = 30
 LIMITS = "/api/v1/installer/limits"
 
@@ -223,6 +226,32 @@ def test_scenario_installer_maximum_changed(chain):
     shown = _pass_with_values(unit, mark, {**WITH_COMMANDS, **SCHEDULE}, BOUND_S)
     assert shown["current_limit"][2]["max"] == 16
     assert state(unit)["limits"]["permanent_ma"] == 16_000
+
+
+def test_scenario_badge_required_then_free(chain):
+    """Specs "Badge required", "Start without a badge allowed" and "Access made free" (`m4-mqtt-badge-access`): both
+    entities with their values within 30 s, no name on the broker, then none of them."""
+    unit, sub = chain, chain["sub"]
+    with_schedule = {**WITH_COMMANDS, **SCHEDULE}
+    first = sub.mark()
+    status, doc = installer(unit, "POST", SCAN, {"name": "Test A"})
+    assert status == 200, (status, doc)
+    present(unit, BADGE_A, ADDITION_LINE)
+    wait_until(lambda: document(unit)["badges"] == ["Test A"], timeout_s=30, what="the badge stored", step_s=0.5)
+    reader(unit)
+    assert not [m for m in sub.since(first) if m.topic in (f"{BASE}/rfid", f"{BASE}/remote_start")]
+
+    mark = sub.mark()
+    _store(unit, ACCESS, {"required": True, "remote_start": True})
+    _pass_with_values(unit, mark, {**with_schedule, **BADGES}, BOUND_S)
+    assert [m.payload for m in sub.since(mark, f"{BASE}/rfid")][-1] == access(unit) == "waiting"
+    assert [m.payload for m in sub.since(mark, f"{BASE}/remote_start")][-1] == "ON"
+    assert_no_identity(" ".join(str(m.payload) for m in sub.since(first)), ("Test A",))
+
+    mark = sub.mark()
+    _store(unit, ACCESS, {"required": False, "remote_start": False})
+    _pass_with_values(unit, mark, with_schedule, BOUND_S)
+    assert not {m.topic.split("/")[3] for m in _retained(unit)} & set(BADGES)
 
 
 def test_scenario_home_assistant_restarted(chain):

@@ -40,6 +40,8 @@ pub enum Cond {
     Shedding,
     Schedule,
     SolarOrShedding,
+    /// A badge is required, whatever the reader or the stored settings say.
+    Rfid,
     /// The vehicle topic of this value is set.
     VehicleSoc,
     VehicleRange,
@@ -48,12 +50,13 @@ pub enum Cond {
 }
 
 impl Cond {
-    pub const ALL: [Cond; 9] = [
+    pub const ALL: [Cond; 10] = [
         Cond::Always,
         Cond::Solar,
         Cond::Shedding,
         Cond::Schedule,
         Cond::SolarOrShedding,
+        Cond::Rfid,
         Cond::VehicleSoc,
         Cond::VehicleRange,
         Cond::VehicleChargeTimeLeft,
@@ -152,6 +155,8 @@ topics! {
     ScheduleGoalWh: "schedule_goal_wh", Plain, false, Schedule;
     ScheduleNextChangeS: "schedule_next_change_s", Remaining, false, Schedule;
     ScheduleSlots: "schedule_slots", Plain, false, Schedule;
+    Rfid: "rfid", Plain, false, Rfid;
+    RemoteStart: "remote_start", Plain, false, Rfid;
     VehicleSocPct: "vehicle_soc_pct", Plain, false, VehicleSoc;
     VehicleRange: "vehicle_range", Plain, false, VehicleRange;
     VehicleChargeTimeLeftS: "vehicle_charge_time_left_s", Remaining, false, VehicleChargeTimeLeft;
@@ -243,6 +248,7 @@ impl Observation {
             Cond::Shedding => shedding,
             Cond::Schedule => self.doc.schedule.enabled,
             Cond::SolarOrShedding => solar || shedding,
+            Cond::Rfid => self.doc.rfid != "off",
             Cond::VehicleSoc => vehicle(Quantity::VehicleSoc),
             Cond::VehicleRange => vehicle(Quantity::VehicleRange),
             Cond::VehicleChargeTimeLeft => vehicle(Quantity::VehicleChargeTimeLeft),
@@ -545,6 +551,8 @@ pub fn write_payload(topic: Topic, o: &Observation, w: &mut dyn Write) -> fmt::R
         Topic::ScheduleGoalReached => w.write_str(flag(doc.schedule.goal_reached)),
         Topic::ScheduleGoalWh => number(w, Some(o.schedule.goal_wh.unwrap_or(0))),
         Topic::ScheduleSlots => slots(w, o.schedule.slots.as_slice()),
+        Topic::Rfid => w.write_str(doc.rfid),
+        Topic::RemoteStart => w.write_str(flag(doc.remote_start)),
         Topic::VehicleSocPct => number(w, vehicle.and_then(|v| v.soc_pct.flatten())),
         Topic::VehicleRange => number(w, vehicle.and_then(VehicleDoc::range)),
         Topic::VehicleChargeLimitPct => {

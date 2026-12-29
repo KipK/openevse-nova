@@ -43,7 +43,7 @@ Un téléphone ne peut en général pas servir de badge : il donne un numéro di
 
 Badge oublié ? Avec **Autoriser le démarrage sans badge depuis la page web ou MQTT**, l’écran **Charge** propose **Démarrer sans badge** quand une voiture est branchée. L’option est désactivée au départ.
 
-**Toute personne sur votre réseau peut alors démarrer la charge**, y compris depuis le Wi-Fi de la borne. Home Assistant le peut aussi, si vous avez coché [**Accepter les commandes**](home-assistant.md#accepter-les-commandes).
+**Toute personne sur votre réseau peut alors démarrer la charge**, y compris depuis le Wi-Fi de la borne. Home Assistant le peut aussi, si vous avez coché [**Accepter les commandes**](home-assistant.md#accepter-les-commandes) : [la carte](home-assistant.md#la-carte-pour-votre-tableau-de-bord) affiche alors le même bouton.
 
 Cette autorisation vaut pour la voiture branchée. La suivante a besoin d’un badge ou d’un nouveau **Démarrer sans badge**. N’importe quel badge enregistré peut arrêter cette charge.
 

@@ -43,7 +43,7 @@ A phone usually cannot serve as a badge: it gives a different number each time.
 
 Forgot your badge? With **Allow start without badge from the web page or MQTT**, the **Charging** screen offers **Start without badge** when a car is plugged in. The option is off at first.
 
-**Anyone on your network can then start charging**, also from the charger's own Wi-Fi. So can Home Assistant, if you ticked [**Accept commands**](home-assistant.md#accept-commands).
+**Anyone on your network can then start charging**, also from the charger's own Wi-Fi. So can Home Assistant, if you ticked [**Accept commands**](home-assistant.md#accept-commands): [the card](home-assistant.md#the-card-for-your-dashboard) then shows the same button.
 
 This permission is for the car plugged in. The next one needs a badge, or another **Start without badge**. Any stored badge can stop this charge.
 

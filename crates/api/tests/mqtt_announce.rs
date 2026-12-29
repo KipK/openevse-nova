@@ -4,10 +4,10 @@
 mod discovery_rig;
 
 use api::mqtt::announce::{Announced, Pass, Step, PASS_INTERVAL_MS};
-use api::mqtt::discovery::Component;
+use api::mqtt::discovery::{Component, ENTITIES};
 use api::mqtt::publish::{Scheduler, Topic};
 use discovery_rig::{device, drain, Unit, MAC, PASS_STEPS};
-use evse_core::charger::ChargeStatus;
+use evse_core::charger::{ChargeStatus, RfidAccess};
 use evse_core::measurement::RangeUnit;
 use proptest::prelude::*;
 use serde_json::Value;
@@ -282,6 +282,7 @@ fn scenario_option_turned_off() {
     let mut unit = Unit::new(32_000);
     unit.options(true, true, true);
     unit.vehicle([true; 4], RangeUnit::Km);
+    unit.rfid(RfidAccess::Waiting);
     let mut announced = Announced::new();
     announced.stored(true);
     let mut on = Session::new(true, true);
@@ -310,7 +311,7 @@ fn scenario_option_turned_off() {
             .collect()
     };
     let (announced_topics, emptied) = (topics(&announcements, true), topics(&sent, false));
-    assert_eq!(announced_topics.len(), 61);
+    assert_eq!(announced_topics.len(), ENTITIES.len());
     assert_eq!(emptied.len(), PASS_STEPS);
     assert!(announced_topics.is_subset(&emptied));
 

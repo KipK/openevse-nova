@@ -40,6 +40,7 @@ The names are in English, whatever the language of Home Assistant. When the char
 - **With load shedding on**: Load shedding state, Load shedding reason, Load shedding current, Load shedding power limit.
 - **With either of the two**: Grid power.
 - **With [vehicle topics](vehicle.md)**: Vehicle battery, Vehicle range, Vehicle charge time left, Vehicle charge limit, and the two settings Session battery limit and Session range limit.
+- **When [a badge is required](badges.md)**: Badge access, Start without badge allowed. Never the name or the number of a badge.
 - **With the schedule on**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Slots are changed in Nova, not in Home Assistant.
 
 **Charge enabled** is off when charging is stopped until you act: mode Off, a pause, a stop by something else, or a session limit that was reached. It stays on while Nova only waits, for example for the schedule or the sun.

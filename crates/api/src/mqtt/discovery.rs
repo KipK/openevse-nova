@@ -206,7 +206,7 @@ macro_rules! entities {
 }
 
 /// The entities, in the order of the tables of `api/mqtt.md`.
-pub static ENTITIES: [EntityRow; 61] = entities! {
+pub static ENTITIES: [EntityRow; 63] = entities! {
     "status" "Status": Sensor(Status), Plain, Always;
     // Early: its value is held until this is announced (INV7), and a command may just have set it.
     "current_limit" "Current limit": Number(CurrentLimitMa), Limit, Always, "current_limit_ma";
@@ -266,6 +266,8 @@ pub static ENTITIES: [EntityRow; 61] = entities! {
     "schedule_next_change" "Next schedule change":
         Sensor(ScheduleNextChangeS), Seconds, Schedule;
     "schedule_slots" "Schedule slots": Sensor(ScheduleSlots), Plain, Schedule;
+    "rfid" "Badge access": Sensor(Rfid), Plain, Rfid;
+    "remote_start" "Start without badge allowed": BinarySensor(RemoteStart), Plain, Rfid;
     "vehicle_soc" "Vehicle battery": Sensor(VehicleSocPct), Battery, VehicleSoc;
     "vehicle_range" "Vehicle range": Sensor(VehicleRange), Distance, VehicleRange;
     "vehicle_charge_time_left" "Vehicle charge time left":

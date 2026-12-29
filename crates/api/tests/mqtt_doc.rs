@@ -56,6 +56,7 @@ fn condition(cond: Cond) -> &'static str {
         Cond::Shedding => "load shedding",
         Cond::Schedule => "schedule",
         Cond::SolarOrShedding => "solar charging or load shedding",
+        Cond::Rfid => "badge required",
         Cond::VehicleSoc => "state of charge topic set",
         Cond::VehicleRange => "range topic set",
         Cond::VehicleChargeTimeLeft => "charge time left topic set",

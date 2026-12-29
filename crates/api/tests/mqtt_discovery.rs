@@ -11,7 +11,7 @@ use api::mqtt::discovery::{config_topic, Choices, Component, Device, ENTITIES};
 use api::mqtt::publish::{write_payload, Cond, Topic};
 use discovery_rig::{config, device, drain, row, text, Unit, CHOICES, MAC, PASS_STEPS};
 use evse_core::charger::{
-    ChargeStatus, LimitValue, SessionLimit, SessionLimitView, Value, BOOST_MAX_S,
+    ChargeStatus, LimitValue, RfidAccess, SessionLimit, SessionLimitView, Value, BOOST_MAX_S,
     SESSION_LIMIT_MAX_RANGE, SESSION_LIMIT_MAX_S, SESSION_LIMIT_MAX_SOC_PCT, SESSION_LIMIT_MAX_WH,
 };
 use evse_core::constraints::CapSource;
@@ -85,6 +85,7 @@ const SCHEDULE: &[&str] = &[
     "schedule_next_change",
     "schedule_slots",
 ];
+const BADGES: &[&str] = &["rfid", "remote_start"];
 const ACTIONS: &[&str] = &[
     "boost_until_unplugged",
     "stop_boost",
@@ -137,11 +138,12 @@ fn the_table_holds_the_keys_of_the_design_once_each() {
             SHEDDING,
             &["grid_power"],
             SCHEDULE,
+            BADGES,
             VEHICLE,
             ACTIONS
         ])
     );
-    assert_eq!(table.len(), 61);
+    assert_eq!(table.len(), 63);
 }
 
 #[test]
@@ -426,7 +428,7 @@ fn every_value_reads_the_topic_of_the_design() {
         }
         read.insert(topic.to_owned());
     }
-    // Every state topic has its entity: 56 entities over 54 topics.
+    // Every state topic has its entity: 58 entities over 56 topics.
     let all: BTreeSet<_> = Topic::ALL.iter().map(|t| t.suffix().to_owned()).collect();
     assert_eq!(read, all);
 }
@@ -447,7 +449,8 @@ fn binary_sensors_and_their_states() {
             "boost",
             "session_limit_reached",
             "schedule_in_slot",
-            "schedule_goal_reached"
+            "schedule_goal_reached",
+            "remote_start"
         ]
     );
 }
@@ -574,7 +577,7 @@ fn scenario_what_limits_the_current() {
 fn scenario_solar_charging_off() {
     let mut unit = Unit::new(32_000);
     let got: BTreeSet<_> = announced(&mut unit, true).into_keys().collect();
-    for key in keys(&[SOLAR, SHEDDING, &["grid_power"], SCHEDULE, VEHICLE]) {
+    for key in keys(&[SOLAR, SHEDDING, &["grid_power"], SCHEDULE, BADGES, VEHICLE]) {
         assert!(!got.contains(key), "{key}");
     }
 }
@@ -601,6 +604,39 @@ fn the_options_bring_their_entities() {
             expected.extend(SCHEDULE);
         }
         assert_eq!(got, expected, "{bits}");
+    }
+}
+
+/// `m4-mqtt-badge-access`, "Badge required" and "Access made free", in one session.
+#[test]
+fn a_required_badge_brings_its_entities_and_free_access_removes_them() {
+    let mut unit = Unit::new(32_000);
+    let (mut pass, mut seen) = (Pass::new(true, false), Announced::new());
+    pass.subscriptions_answered();
+    let mut left: Vec<(&str, Component)> = Vec::new();
+    for (i, access) in [
+        RfidAccess::Free,
+        RfidAccess::Waiting,
+        RfidAccess::Free,
+        RfidAccess::ReaderError,
+        RfidAccess::Free,
+        RfidAccess::SettingsError,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        unit.rfid(access);
+        for (step, payload) in drain(&mut pass, &mut seen, &mut unit, i as u64 * 20_000) {
+            if payload.is_empty() {
+                left.retain(|shown| *shown != (step.row().key, step.component));
+            } else {
+                left.push((step.row().key, step.component));
+            }
+        }
+        let mut expected = keys(&[CHARGE, LIMITS]);
+        expected.extend(BADGES.iter().filter(|_| access != RfidAccess::Free));
+        let shown: BTreeSet<_> = left.iter().map(|(key, _)| *key).collect();
+        assert_eq!(shown, expected, "{access:?}");
     }
 }
 
@@ -985,8 +1021,9 @@ fn a_buffer_too_small_is_an_error() {
     assert!(written.is_err());
 }
 
-fn any_unit() -> impl Strategy<Value = (bool, bool, bool, bool, [bool; 4], u32, u8)> {
+fn any_unit() -> impl Strategy<Value = (bool, bool, bool, bool, bool, [bool; 4], u32, u8)> {
     (
+        any::<bool>(),
         any::<bool>(),
         any::<bool>(),
         any::<bool>(),
@@ -1002,12 +1039,15 @@ proptest! {
     /// emptied in the same pass.
     #[test]
     fn inv4_one_component_per_key(
-        (commands, solar, shedding, schedule, car, max, mode) in any_unit(),
+        (commands, solar, shedding, schedule, badge, car, max, mode) in any_unit(),
     ) {
         use evse_core::charger::Mode;
         let mut unit = Unit::new(max);
         unit.options(solar, shedding, schedule);
         unit.vehicle(car, RangeUnit::Km);
+        if badge {
+            unit.rfid(RfidAccess::Waiting);
+        }
         unit.mode([Mode::Normal, Mode::Off, Mode::Solar, Mode::Scheduled][usize::from(mode)]);
         let mut pass = Pass::new(true, commands);
         pass.subscriptions_answered();
@@ -1033,6 +1073,7 @@ proptest! {
                 Cond::Shedding => shedding,
                 Cond::Schedule => schedule,
                 Cond::SolarOrShedding => solar || shedding,
+                Cond::Rfid => badge,
                 Cond::VehicleSoc => car[0],
                 Cond::VehicleRange => car[1],
                 Cond::VehicleChargeTimeLeft => car[2],

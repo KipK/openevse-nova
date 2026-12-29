@@ -7,8 +7,8 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::{
     BoostView, ChargeStatus, Charger, ChargerConfig, LimitValue, LinkStatus, PauseCause,
-    ScheduleStatus, SessionLimit, SessionLimitView, TemporarySetting, UserSettings, Value,
-    VehicleStatus, VehicleValue,
+    RfidAccess, ScheduleStatus, SessionLimit, SessionLimitView, TemporarySetting, UserSettings,
+    Value, VehicleStatus, VehicleValue,
 };
 use evse_core::constraints::{Gate, Gates};
 use evse_core::schedule::{Schedule, Slot, Slots};
@@ -17,7 +17,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::state::{
-    EnergyView, ScheduleView, SheddingView, SolarView, VehicleView, SNAPSHOT_MAX_AGE_MS,
+    EnergyView, RfidView, ScheduleView, SheddingView, SolarView, VehicleView, SNAPSHOT_MAX_AGE_MS,
 };
 
 /// What core 1 publishes and core 0 knows, from which each step observes.
@@ -61,7 +61,7 @@ impl Rig {
                 schedule: ScheduleView::EMPTY,
                 vehicle: VehicleView::EMPTY,
                 energy: EnergyView::default(),
-                rfid: crate::state::RfidView::FREE,
+                rfid: RfidView::FREE,
             },
             schedule: Schedule::default(),
             unix_s: None,
@@ -467,7 +467,7 @@ fn scenario_options_off() {
         .into_iter()
         .filter(|t| TOPICS[*t as usize].cond != Cond::Always)
         .collect();
-    assert_eq!(optional.len(), 22);
+    assert_eq!(optional.len(), 24);
     assert!(out.iter().all(|(t, _)| !optional.contains(t)), "{out:?}");
     assert_eq!(out.len(), TOPICS.len() - optional.len());
 }
@@ -614,6 +614,7 @@ fn every_topic_publishes_its_own_source() {
     rig.ctx.vehicle.status.range = told(312);
     rig.ctx.vehicle.status.charge_ends_at_ms = Some(111_000);
     rig.ctx.vehicle.status.charge_limit_pct = told(90);
+    rig.ctx.rfid.access = RfidAccess::Granted;
 
     let out = rig.drain(0);
     let warnings = state_doc(&rig.snapshot, 0, &rig.ctx).warnings.join(",");
@@ -666,6 +667,8 @@ fn every_topic_publishes_its_own_source() {
         (Topic::ScheduleGoalWh, "5000"),
         (Topic::ScheduleNextChangeS, "120"),
         (Topic::ScheduleSlots, "none"),
+        (Topic::Rfid, "granted"),
+        (Topic::RemoteStart, "OFF"),
         (Topic::VehicleSocPct, "62"),
         (Topic::VehicleRange, "312"),
         (Topic::VehicleChargeTimeLeftS, "111"),
@@ -787,6 +790,37 @@ fn scenario_permission_missing() {
     assert_eq!(rig.payload(Topic::ClosedGates), "rfid");
     rig.snapshot.state.status = ChargeStatus::Unknown;
     assert_eq!(rig.payload(Topic::ChargeEnabled), "None");
+}
+
+/// `m4-mqtt-badge-access`, "Start without a badge allowed", "Reader failed" and "Free access".
+#[test]
+fn scenario_topics_of_the_access_by_badge() {
+    for (access, remote_start, expected) in [
+        (RfidAccess::Free, false, None),
+        (RfidAccess::Waiting, true, Some(("waiting", "ON"))),
+        (RfidAccess::Waiting, false, Some(("waiting", "OFF"))),
+        (RfidAccess::Granted, true, Some(("granted", "ON"))),
+        (RfidAccess::ReaderError, true, Some(("reader_error", "ON"))),
+        (
+            RfidAccess::SettingsError,
+            false,
+            Some(("settings_error", "OFF")),
+        ),
+    ] {
+        let mut rig = Rig::new();
+        rig.ctx.rfid = RfidView {
+            access,
+            remote_start,
+            unknown_badge_at_ms: None,
+        };
+        let out = rig.drain(0);
+        assert_eq!(get(&out, Topic::Rfid), expected.map(|(code, _)| code));
+        assert_eq!(get(&out, Topic::RemoteStart), expected.map(|(_, on)| on));
+    }
+    let mut rig = Rig::new();
+    rig.ctx.rfid.access = RfidAccess::Waiting;
+    rig.ctx.rfid.unknown_badge_at_ms = Some(0);
+    assert_eq!(rig.payload(Topic::Rfid), "unknown_badge");
 }
 
 #[test]

@@ -11,7 +11,9 @@ use api::state::{
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
-use evse_core::charger::{ChargeStatus, Charger, ChargerConfig, LinkStatus, Mode, UserSettings};
+use evse_core::charger::{
+    ChargeStatus, Charger, ChargerConfig, LinkStatus, Mode, RfidAccess, UserSettings,
+};
 use evse_core::constraints::Gates;
 use evse_core::measurement::{Quantity, RangeUnit};
 use evse_core::schedule::Schedule;
@@ -37,7 +39,7 @@ pub fn row(key: &str) -> &'static EntityRow {
 }
 
 /// The entities, and those with a second component, for the settings.
-pub const PASS_STEPS: usize = 61 + 8;
+pub const PASS_STEPS: usize = 63 + 8;
 
 pub const CHOICES: Choices = Choices {
     installer_max_ma: 32_000,
@@ -127,6 +129,11 @@ impl Unit {
             .filter(|(_, set)| *set)
             .fold(0, |bits, (quantity, _)| bits | 1 << quantity.index());
         self.ctx.vehicle.status.range_unit = unit;
+    }
+
+    /// A badge is required, or not.
+    pub fn rfid(&mut self, access: RfidAccess) {
+        self.ctx.rfid.access = access;
     }
 
     pub fn mode(&mut self, mode: Mode) {

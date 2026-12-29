@@ -47,6 +47,12 @@ a badge needed (`rfid` in `closed_gates`). It is `ON` otherwise, also while Nova
 is no pause reason: a user pause then reads `ON`. While a badge is needed, `ON` is
 refused (`gate_closed`) unless the installer allowed starting without a badge.
 
+`rfid` and `remote_start` are the members of the same name in `GET /api/v1/state`. While a badge is
+needed, an `ON` on `charge_enabled` stands for one only when `remote_start` is `ON`, `rfid` is
+`waiting` or `unknown_badge`, `vehicle_connected` is `ON` and `mode` is not `off`. As any resume, it
+also ends a reached session limit, and Nova can still refuse it (`mode_off`, `gate_closed`,
+`too_soon`). No topic holds the number or the name of a badge.
+
 While `status` is `unknown`, `charge_enabled`, `pause_reason`, `resume_in_s`, `vehicle_connected`, `current_ma`,
 `power_w` and `temperature_ddegc` are `None`. So are `voltage_mv`, `grid_power_w`,
 `solar_power_w` and `battery_power_w` when Nova's charger data is out of date. The settings, the
@@ -107,6 +113,8 @@ arrives, when it is not a valid number, and 24 hours after its last message.
 | `schedule_goal_wh` | Wh | energy goal; `0`: none | schedule | value | |
 | `schedule_next_change_s` | s | time until a slot starts or ends, to the minute (before a slot and during the random delay of its start: until the delay ends), as wall-clock time: a change to or from daylight saving time in between is not counted; `None`: no change to come, or the time is unknown | schedule | remaining time | |
 | `schedule_slots` | | schedule slots, see "Formats" | schedule | value | |
+| `rfid` | | code: `components.schemas.State`, `rfid`; see "Formats" | badge required | value | |
+| `remote_start` | | `ON`, `OFF`: the installer allows a start without a badge | badge required | value | |
 | `vehicle_soc_pct` | % | state of charge of the vehicle | state of charge topic set | value | |
 | `vehicle_range` | km or mi | range of the vehicle | range topic set | value | |
 | `vehicle_charge_time_left_s` | s | charge time left that the vehicle tells; `None`: not known, or over | charge time left topic set | remaining time | |
@@ -285,6 +293,8 @@ schedule is on; the mode in force is always offered.
 | `schedule_goal` | Schedule goal | sensor | `schedule_goal_wh` | kWh | ÷1000 | `energy` | |  | | schedule |
 | `schedule_next_change` | Next schedule change | sensor | `schedule_next_change_s` | s | | `duration` | |  | | schedule |
 | `schedule_slots` | Schedule slots | sensor | `schedule_slots` | |  | |  | |  | schedule |
+| `rfid` | Badge access | sensor | `rfid` | |  | |  | |  | badge required |
+| `remote_start` | Start without badge allowed | binary sensor | `remote_start` | |  | |  | |  | badge required |
 | `vehicle_soc` | Vehicle battery | sensor | `vehicle_soc_pct` | % | | `battery` | `measurement` | |  | state of charge topic set |
 | `vehicle_range` | Vehicle range | sensor | `vehicle_range` | km or mi | | `distance` | `measurement` | |  | range topic set |
 | `vehicle_charge_time_left` | Vehicle charge time left | sensor | `vehicle_charge_time_left_s` | s | | `duration` | |  | | charge time left topic set |

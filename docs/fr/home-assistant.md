@@ -40,6 +40,7 @@ Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la 
 - **Avec le délestage** : Load shedding state, Load shedding reason, Load shedding current, Load shedding power limit.
 - **Avec l’un des deux** : Grid power.
 - **Avec des [topics du véhicule](vehicle.md)** : Vehicle battery, Vehicle range, Vehicle charge time left, Vehicle charge limit, et les deux réglages Session battery limit et Session range limit.
+- **Quand [un badge est exigé](badges.md)** : Badge access, Start without badge allowed. Jamais le nom ni le numéro d’un badge.
 - **Avec la programmation** : In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Les plages se modifient dans Nova, pas dans Home Assistant.
 
 **Charge enabled** est désactivé quand la charge reste arrêtée tant que vous n’agissez pas : mode Off, une pause, un arrêt venu d’ailleurs, ou une limite de session atteinte. Il reste activé quand Nova ne fait qu’attendre, par exemple la programmation ou le soleil.
