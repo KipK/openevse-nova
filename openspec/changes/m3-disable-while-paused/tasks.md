@@ -9,28 +9,28 @@ No vehicle that needs this is available (owner, 2026-12-28): no task here waits 
 
 ## 1. Link
 
-- [ ] 1.1 `senior-dev`, `rapi`: the controller model of the tests gets 0xFF as in F2 to F8 (relay, pilot, frozen flag), no `$AT` for 0x00, and can wake by itself. The invariants are judged on its relay and state, not on what the link believes. Check: `cargo test -p rapi`; the present tests pass unchanged [L1]
-- [ ] 1.2 `senior-dev`, `rapi`: the step before `$FE` (D4, D5). Tests first, one per scenario of `rapi-link` and of the switch-off in `vehicle-wake`; the random invariants with and without a switch-off, with stalled turns, late `$AT`, lost replies and console `$FD`. Check: `cargo test -p rapi` at default size; a `$FD` sent on a closed relay, and a 0xFF left under a pause, each fail a test [L1]
+- [x] 1.1 `senior-dev`, `rapi`: the controller model of the tests gets 0xFF as in F2 to F8 (relay, pilot, frozen flag), no `$AT` for 0x00, and can wake by itself. The invariants are judged on its relay and state, not on what the link believes. Check: `cargo test -p rapi`; the present tests pass unchanged [L1]. Done 2026-12-29: 263 unit tests and every test file of the crate pass; the link tests of `main` are unchanged, only the shared model grew
+- [x] 1.2 `senior-dev`, `rapi`: the step before `$FE` (D4, D5). Tests first, one per scenario of `rapi-link` and of the switch-off in `vehicle-wake`; the random invariants with and without a switch-off, with stalled turns, late `$AT`, lost replies and console `$FD`. Check: `cargo test -p rapi` at default size; a `$FD` sent on a closed relay, and a 0xFF left under a pause, each fail a test [L1]. Done 2026-12-29: `link_switch_off.rs`, 24 tests. Each protection broken on purpose fails tests: relay flag, 0xFF of Nova, number of tries, badge gate, switch-off time
 
 ## 2. Core
 
-- [ ] 2.1 `senior-dev`, `evse-core`: the 0xFF of a try counts as asleep in every place that D6 names, and a console `$FD` in none; the first reading after a start (D6), the status (D8). Check: one test per scenario; random tests with a crash of Nova during the switch-off [L1]
-- [ ] 2.2 `senior-dev`, `evse-core`: `charger/wake.rs`, the table of D2. Check: one test per row and per scenario, a lost `$FS` included, the times of D3 in one test from the first start to `no_answer` [L1]
-- [ ] 2.3 `senior-dev`, `evse-core`: the short charge (D7). Check: one test per scenario; random tests of its invariant [L1]
-- [ ] 2.4 `senior-dev`: with both options off, the frames are the same as before the change, on random inputs. Check: passes at default size [L1]
-- [ ] 2.5 One review of groups 1 and 2 by a read-only `senior-dev`, and the `safety-reviewer`. Check: no open high or medium finding
+- [x] 2.1 `senior-dev`, `evse-core`: the 0xFF of a try counts as asleep in every place that D6 names, and a console `$FD` in none; the first reading after a start (D6), the status (D8). Check: one test per scenario; random tests with a crash of Nova during the switch-off [L1]. Done 2026-12-29
+- [x] 2.2 `senior-dev`, `evse-core`: `charger/wake.rs`, the table of D2. Check: one test per row and per scenario, a lost `$FS` included, the times of D3 in one test from the first start to `no_answer` [L1]. Done 2026-12-29: `charger_wake.rs`, 48 tests with those of 2.1 and 2.3
+- [x] 2.3 `senior-dev`, `evse-core`: the short charge (D7). Check: one test per scenario; random tests of its invariant [L1]. Done 2026-12-29, badges of `m4-rfid` included in the random sequences
+- [x] 2.4 `senior-dev`: with both options off, the frames are the same as before the change, on random inputs. Check: passes at default size [L1]. Done 2026-12-29: `compare-frames.sh main`, same frames, with slots, Boost, badges and faults in the sequences
+- [x] 2.5 One review of groups 1 and 2 by a read-only `senior-dev`, and the `safety-reviewer`. Check: no open high or medium finding. Done 2026-12-29 after the rebase on `m4-rfid`: `safety-reviewer` 0 high, 0 medium, 4 low; `senior-dev` 0 high, 1 medium (no random test with badges), 5 low. All fixed, or accepted in the design
 
 ## 3. Around it
 
-- [ ] 3.1 `rust-dev`, `config` and `api`: the entry of the system record, `GET` and `PUT installer/wake` on the page Vehicle, `system_digest`, `vehicle_wake` in the state, `api/openapi.yaml`. Check: `cargo test -p config -p api`, access tests included; a record of an earlier image loads with both options off [L1]
-- [ ] 3.2 `esp-firmware-dev`: the glue. Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, `NOVA_LINT=1`; image size recorded here [L1]
-- [ ] 3.3 `web-ui-dev`: the two switches, the sentences of the Charge screen, its pause button kept while the presence is unknown during a try, the guide "vehicle" in both languages, with what to report and where. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` recorded here; texts read by the owner [L1]
-- [ ] 3.4 `rust-dev`, `tests/l2`: a vehicle that stays in B through both tries; one that starts at the second offer; a pause during the switch-off; Nova restarted during it, then a resume; the short charge in mode Scheduled; both options off. Check: pass in the emulated chain [L2]
-- [ ] 3.5 `v1-real-charger-validation`: a group "Vehicles that fall asleep, by users after the release", which does not hold the release: for each model, the pause that failed, which option helped, at which try. Check: `openspec validate v1-real-charger-validation --strict`
+- [x] 3.1 `rust-dev`, `config` and `api`: the entry of the system record, `GET` and `PUT installer/wake` on the page Vehicle, `system_digest`, `vehicle_wake` in the state, `api/openapi.yaml`. Check: `cargo test -p config -p api`, access tests included; a record of an earlier image loads with both options off [L1]. Done 2026-12-29
+- [x] 3.2 `esp-firmware-dev`: the glue. Check: `firmware/esp32/build.sh release esp32` and `test esp32s3`, `NOVA_LINT=1`; image size recorded here [L1]. Done 2026-12-29: `release esp32` 1,364,560 B (gate 1,422,864, headroom 58,304), `test esp32s3` 1,415,104 B, lint clean for both
+- [ ] 3.3 `web-ui-dev`: the two switches, the sentences of the Charge screen, its pause button kept while the presence is unknown during a try, the guide "vehicle" in both languages, with what to report and where. Check: `npm run check`, `npm test`, `tools/ui-size.sh origin/main` recorded here; texts read by the owner [L1]. On 2026-12-29: checks pass, 1220 tests, 176 in the browser; UI 126,382 B gzipped of 131,072 (-4,533 B, the message keys are bundled once). Open: the owner reads the texts
+- [x] 3.4 `rust-dev`, `tests/l2`: a vehicle that stays in B through both tries; one that starts at the second offer; a pause during the switch-off; Nova restarted during it, then a resume; the short charge in mode Scheduled; both options off. Check: pass in the emulated chain [L2]. Done 2026-12-29: the six tests of `test_vehicle_wake.py` pass on `esp32s3`; the one of the short charge after its check was limited to the time from the plug-in on (Nova still sends the full current to the sleeping controller before it reads the plug-in)
+- [x] 3.5 `v1-real-charger-validation`: a group "Vehicles that fall asleep, by users after the release", which does not hold the release: for each model, the pause that failed, which option helped, at which try. Check: `openspec validate v1-real-charger-validation --strict`. Done 2026-12-29
 
 ## 4. End
 
-- [ ] 4.1 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]
+- [x] 4.1 `tools/check.sh` on the final tree. Check: every job passes [L1, L2]. Done 2026-12-29 on `bb4c8939`, in three runs to spare the memory: `firmware l2`, `ui`, `soak host api help`, all passed; besides, `test_stream_heap.py`, `test_api_routes.py` and `test_auth.py` on `esp32s3`
 
 ## 5. Hardware
 
