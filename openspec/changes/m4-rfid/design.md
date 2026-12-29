@@ -112,6 +112,8 @@ Exact bounds: a tap grants for ages under 60,000 ms, judged before binding, and 
 
 A vehicle swap missed between controller observations, or during a link cut, is invisible. Accepted: it needs a known badge just before.
 
+A controller that reboots during a link cut, its report lost and its boot lock not released since the boot before, shows nothing of that reboot (accepted in `m1-charge-control` D5). The permission stays then, for 60 s at most without a car, else until the unplug.
+
 One tap waits for control at a time. A second known badge tapped before control has read the first replaces it, so a stop can be hidden. Accepted: the field must be clear for 1 s between two badges, so control would have to be late by more than 1 s.
 
 Accepted storage residuals. A trailer byte 0x00 of the last written item read as 0xFF (8 bits) looks like a cut store: the previous RFID record is used, or none. Damage during a migration to a record not yet copied leaves no RFID record, a double fault. A collection that loses the record altogether (flash fault) latches the map and the next boot finds none. No record means free access.

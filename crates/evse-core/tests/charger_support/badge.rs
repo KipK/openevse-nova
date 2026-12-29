@@ -55,15 +55,12 @@ struct Truth {
     absent_ms: u64,
     boots: u32,
     booted_ms: u64,
-}
-
-/// The last user pause, by the readings: a local wake ends it only if Nova read a sleep after the
-/// pause and then the wake. Else Nova undoes the wake: it may have come before the pause.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PauseRead {
-    Ended,
-    Taken,
-    Asleep,
+    /// The boot lock is set.
+    locked: bool,
+    /// The last boot found the lock set, and the link went down since. If its report was lost too,
+    /// nothing tells Nova of it.
+    boot_changed_nothing: bool,
+    boot_hidden: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +78,12 @@ pub struct Badges {
     /// The last reading, and whether a wake sent or begun before it may still close the relay.
     read: Option<Observed<u8>>,
     wake_unread: bool,
-    pause: PauseRead,
+    /// The state that Nova held when it read the last boot report.
+    pub(super) boot_read: Option<Observed<u8>>,
+    /// A `$FE` waited for its reply after the last call, and the last chunk had its `$AT` before a
+    /// reply: that state may be older than the wake.
+    waited: bool,
+    pub(super) at_first: bool,
     pub started: usize,
     pub stopped: usize,
     pub remote: usize,
@@ -105,7 +107,9 @@ impl Default for Badges {
             starting: false,
             read: None,
             wake_unread: false,
-            pause: PauseRead::Ended,
+            boot_read: None,
+            waited: false,
+            at_first: false,
             started: 0,
             stopped: 0,
             remote: 0,
@@ -161,11 +165,7 @@ impl Badges {
         self.starting = false;
         self.read = None;
         self.wake_unread = false;
-        self.pause = PauseRead::Ended;
-    }
-
-    pub(super) fn paused(&mut self) {
-        self.pause = PauseRead::Taken;
+        self.waited = false;
     }
 
     pub(super) fn wake_sent(&mut self) {
@@ -186,18 +186,17 @@ impl Badges {
 
     /// The outcome of a wake is a reading after its reply, but neither the 0x00 on the way nor a
     /// fault, which ends through 0x00 too.
-    fn follow_reading(&mut self, read: Option<Observed<u8>>, wake_waits: bool) {
+    fn follow_reading(&mut self, read: Option<Observed<u8>>, last: Option<RunCommand>) {
+        let waits = last.is_some_and(|c| c.op == RunOp::Enable && c.outcome == RunOutcome::Pending);
+        let waited = core::mem::replace(&mut self.waited, waits);
+        let wake_waits = waits || (waited && self.at_first);
         if read == self.read {
             return;
         }
-        let before = core::mem::replace(&mut self.read, read).map(|o| o.value);
-        match (self.pause, read.map(|o| o.value)) {
-            (PauseRead::Taken, Some(0xFE)) => self.pause = PauseRead::Asleep,
-            (PauseRead::Asleep, Some(0x01..=0x03)) if before == Some(0xFE) => {
-                self.pause = PauseRead::Ended;
-            }
-            _ => {}
-        }
+        // A sleep read before the end of the boot says nothing of what comes after it.
+        let before = core::mem::replace(&mut self.read, read)
+            .filter(|o| self.boot_read != Some(*o))
+            .map(|o| o.value);
         match read.map(|o| o.value) {
             Some(0x01..=0x03 | 0xFE) if !wake_waits => self.wake_unread = false,
             Some(0x04..=0x11) => self.wake_unread = true,
@@ -207,13 +206,21 @@ impl Badges {
     }
 
     /// Time went by, in which Nova read the controller or not.
-    fn follow_controller(&mut self, ctl: &FakeController, now_ms: u64, reads: bool) {
+    fn follow_controller(&mut self, ctl: &FakeController, now_ms: u64, reads: bool, down: bool) {
         let t = &mut self.truth;
         let ms = now_ms.saturating_sub(core::mem::replace(&mut t.now_ms, now_ms));
         let ms = if reads { ms } else { 0 };
         t.booted_ms += ms;
         if core::mem::replace(&mut t.boots, ctl.boots) != ctl.boots {
             t.booted_ms = 0;
+            t.boot_changed_nothing = t.locked;
+            t.boot_hidden = false;
+        }
+        t.locked = ctl.boot_locked;
+        t.boot_hidden |= t.boot_changed_nothing && down;
+        if down {
+            // The readings that confirm an unplug count from the next resync.
+            t.absent_ms = 0;
         }
         let Some(there) = tells_a_car(ctl) else {
             return;
@@ -231,7 +238,7 @@ impl Badges {
     }
 
     /// A late `$AT` told of a car that has gone since: Nova has its departure to read again.
-    fn follow_late_car(&mut self) {
+    pub(super) fn follow_late_car(&mut self) {
         let t = &self.truth;
         if let Some(p) = self.permission.as_mut().filter(|_| t.car == Some(false)) {
             p.maybe_seen = true;
@@ -255,7 +262,7 @@ impl Badges {
             && p.surely_seen();
         (t.now_ms.saturating_sub(p.at_ms) >= LAST_MS && !p.maybe_seen)
             || left
-            || (t.boots != p.boots && t.booted_ms >= READ_IN_MS)
+            || (t.boots != p.boots && t.booted_ms >= READ_IN_MS && !t.boot_hidden)
     }
 
     fn follow_gate(&mut self, closed: bool) {
@@ -265,6 +272,22 @@ impl Badges {
         self.left += usize::from(p.maybe_seen && self.truth.departures != p.departures);
         self.permission = None;
     }
+}
+
+/// An `$AT` that is not the last one of `bytes` tells of a car: the state after them does not show it.
+pub(super) fn car_before_the_last_at(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let tells = |at: &str| {
+        let fields: Vec<_> = at.split([' ', '^', '\r']).collect();
+        let vflags = fields.get(3).and_then(|v| u16::from_str_radix(v, 16).ok());
+        match fields[0] {
+            "02" | "03" => true,
+            "fe" => vflags.is_some_and(|v| v & 0x0100 != 0),
+            _ => false,
+        }
+    };
+    let ats: Vec<_> = text.split("$AT ").skip(1).collect();
+    ats.iter().rev().skip(1).any(|at| tells(at))
 }
 
 /// The car as the frames of the controller tell it, by the rule of the presence.
@@ -381,7 +404,7 @@ impl ChargerHarness {
         );
         assert_eq!(
             effect,
-            self.effect_of(slot, at_ms, &before),
+            self.effect_of(slot, at_ms, &before, effect),
             "{slot} of {at_ms} at {now}: {before:?}, {:?}",
             self.badges
         );
@@ -413,8 +436,9 @@ impl ChargerHarness {
         effect
     }
 
-    /// The table of design D2, from what the harness gave and the other gates before the tap.
-    fn effect_of(&self, slot: u8, at_ms: u64, before: &ChargerState) -> TapEffect {
+    /// The table of design D2, from what the harness gave and the other gates before the tap. `seen`:
+    /// the effect, for the one case where two are right.
+    fn effect_of(&self, slot: u8, at_ms: u64, before: &ChargerState, seen: TapEffect) -> TapEffect {
         let now = self.now;
         if !self.badges.needed() || slot >= 16 {
             return TapEffect::Ignored;
@@ -450,24 +474,21 @@ impl ChargerHarness {
             return TapEffect::Ignored;
         }
         let asleep = matches!(read, Some(0x00 | 0xFE)) && !self.badges.wake_unread;
-        // Nova may hold an external stop that was none, when a sleep has two explanations, and shows
-        // it: the driver acts on what is shown.
-        let only_a_resume = before.status == EXTERNAL
+        // Nova may hold an external stop that was none, or a user pause that a press ended, when a
+        // sleep or a wake has two explanations, and shows it: the driver acts on what is shown.
+        let only_a_resume = matches!(before.status, EXTERNAL | BY_USER)
             || self.user_pause_truth().is_some()
-            || self.user_pause_read()
             || self.external_stop_held()
             || self.limit.reached();
+        // Mode Off hides a user pause that Nova may still hold. It refuses the start of such a tap.
+        let hidden = before.status == by_nova(PauseCause::ModeOff);
         if may_start && asleep && only_a_resume {
             start
+        } else if may_start && asleep && hidden && seen == TapEffect::Ignored {
+            seen
         } else {
             TapEffect::Stopped
         }
-    }
-
-    /// The last user pause as Nova can know it, see [`PauseRead`].
-    fn user_pause_read(&self) -> bool {
-        let resumed = |p: &u64| self.resumes.iter().any(|r| r >= p);
-        self.badges.pause != PauseRead::Ended && self.pauses.last().is_some_and(|p| !resumed(p))
     }
 
     /// `before`: the state that the start found.
@@ -511,14 +532,14 @@ impl ChargerHarness {
     pub(super) fn follow_badges(&mut self, state: &ChargerState) {
         let snapshot = self.ch.link().snapshot();
         let read = snapshot.state;
-        let wake_waits = snapshot
-            .run_command
-            .is_some_and(|c| c.op == RunOp::Enable && c.outcome == RunOutcome::Pending);
+        let last = snapshot.run_command;
         let recent =
             read.is_some_and(|o| self.now.saturating_sub(o.observed_at_ms) <= READ_EVERY_MS);
         let reads = recent && !self.ctl.mute && self.health() == Health::Up;
-        self.badges.follow_reading(read, wake_waits);
-        self.badges.follow_controller(&self.ctl, self.now, reads);
+        let down = self.health() == Health::Down;
+        self.badges.follow_reading(read, last);
+        self.badges
+            .follow_controller(&self.ctl, self.now, reads, down);
         if state.vehicle_connected == Some(true) {
             self.badges.follow_late_car();
         }

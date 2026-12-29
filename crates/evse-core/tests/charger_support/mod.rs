@@ -404,6 +404,7 @@ pub const fn by_nova(cause: PauseCause) -> ChargeStatus {
 pub const EXTERNAL: ChargeStatus = ChargeStatus::Paused {
     by: PausedBy::External,
 };
+pub const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 
 impl ChargerHarness {
     pub fn new(cfg: ChargerConfig, settings: UserSettings, ctl: FakeController) -> Self {
@@ -651,7 +652,6 @@ impl ChargerHarness {
                 Command::Pause if !was_off => {
                     self.decision.paused();
                     self.pauses.push(self.now);
-                    self.badges.paused();
                     self.drop_pending_stop_resumes();
                 }
                 Command::Pause => {}
@@ -849,9 +849,17 @@ impl ChargerHarness {
         self.note_readings(bytes, after_gs);
         let known = self.ch.link().snapshot().state;
         let in_cut = self.in_cut;
+        let last = |head: &[u8]| bytes.windows(4).rposition(|w| w == head);
+        self.badges.at_first = last(b"$AT ").is_some_and(|at| last(b"$OK ") > Some(at));
         self.ch.handle_bytes(self.now, bytes);
-        // An `$AB`, or a `$GS` that shows a reboot: the resync it ends starts again.
+        if badge::car_before_the_last_at(bytes) {
+            self.badges.follow_late_car();
+        }
         let has = |head: &[u8]| bytes.windows(head.len()).any(|w| w == head);
+        if has(b"$AB ") {
+            self.badges.boot_read = self.ch.link().snapshot().state;
+        }
+        // An `$AB`, or a `$GS` that shows a reboot: the resync it ends starts again.
         if has(b"$AB ") || (after_gs && has(b"$OK ") && self.health() == Health::Syncing) {
             self.in_cut = false;
         }
@@ -1271,7 +1279,6 @@ impl ChargerHarness {
                 } => {
                     self.decision.paused();
                     self.pauses.push(self.now);
-                    self.badges.paused();
                     self.forget_button_resumes();
                     self.drop_pending_stop_resumes();
                 }

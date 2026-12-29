@@ -2466,3 +2466,209 @@ fn regression_silent_press_before_the_first_reading_of_a_hand_over() {
     let c = counts.into_inner();
     assert_eq!((c.handover_applied, c.handover_refused), (0, 1));
 }
+
+/// Regression (CI 52411292260, "2 of 110002": `Ignored`, the model expected `Stopped`; model bug): the
+/// `$FE` of a resume stays unanswered, the user pauses the car that still sleeps, so with no `$FS`, and
+/// a press wakes it. That wake may be the `$FE`'s: Nova keeps the pause and undoes it (`charge-control`,
+/// "Local resume ends a user pause"). The tap is then a start, which the update refuses.
+#[test]
+fn regression_tap_after_a_press_that_an_unanswered_wake_explains() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.ev_flag = true;
+    ctl.button = FrontButton::Kept;
+    let tap = Op::Tap { slot: 2, age_ms: 0 };
+    let ops = vec![
+        Op::Access {
+            required: true,
+            remote: true,
+        },
+        Op::UnansweredResume,
+        Op::Tap { slot: 0, age_ms: 0 },
+        tap.clone(),
+        Op::Advance(READ_MS),
+        Op::Cmd(Command::Pause),
+        Op::Advance(READ_MS),
+        Op::UpdateHold(1),
+        Op::Press { long_press: false },
+        tap,
+    ];
+    let mut h = solar_harness(ctl, Mode::Normal, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
+}
+
+/// Regression (seed d1ae3c5e, "outlived at 88000", model bug): the controller reboots unheard in a link
+/// cut, its boot lock not released since the boot before. Nothing it says afterwards shows that reboot
+/// (residual risk of `m1-charge-control` D5), so the permission stays, for 60 s at most without a car.
+#[test]
+fn regression_a_reboot_that_nothing_shows_keeps_the_permission() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    let reboot = Op::Reboot {
+        asleep: false,
+        notice: false,
+        boot_lock: false,
+    };
+    let ops = vec![
+        Op::Advance(60_016),
+        Op::Tap { slot: 2, age_ms: 0 },
+        reboot.clone(),
+        Op::RemoveBadge(2),
+        Op::Cmd(Command::SetMode(Mode::Solar)),
+        Op::Sun {
+            spare_w: Some(1_400),
+            ms: 978,
+        },
+        Op::Tap { slot: 0, age_ms: 0 },
+        Op::Mute(true),
+        Op::Advance(4_996),
+        reboot,
+    ];
+    let mut h = solar_harness(ctl, Mode::Normal, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
+}
+
+/// Regression (seed 56bd2fa8, "outlived at 107000", model bug): the car leaves between two link cuts. The
+/// two readings that confirm an unplug count from the end of the second one, and end the permission.
+#[test]
+fn regression_an_unplug_between_two_cuts_is_confirmed_after_the_second() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.ev_flag = true;
+    let ops = vec![
+        Op::Advance(19),
+        Op::Advance(0),
+        Op::Advance(0),
+        Op::Tap { slot: 1, age_ms: 0 },
+        Op::Advance(321),
+        Op::Advance(67_739),
+        Op::Car(false),
+        Op::Cut(6_397),
+        Op::Sun {
+            spare_w: Some(1_400),
+            ms: 12_514,
+        },
+        Op::Cut(4_001),
+        Op::Cmd(Command::Resume),
+    ];
+    let mut h = solar_harness(ctl, Mode::Normal, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    let [started, _, _, left, ..] = counts.into_inner().badge;
+    assert_eq!((started, left), (1, 1));
+}
+
+/// Regression (seed 57f01e97, "at 1000", model bug): the car has left, the next driver taps, then a wake
+/// of the controller brings first the late `$AT` of a sleep that still tells of the car, in one chunk.
+/// The permission goes to that car and ends with its unplug: the driver taps again.
+#[test]
+fn regression_a_late_at_of_the_car_that_left_takes_the_tap() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.late_at = true;
+    ctl.ev_flag = true;
+    let ops = vec![
+        Op::Cmd(Command::SetMode(Mode::Solar)),
+        Op::Car(false),
+        Op::Tap { slot: 0, age_ms: 0 },
+        Op::LocalWake,
+    ];
+    let mut h = solar_harness(ctl, Mode::Off, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
+}
+
+/// Regression (seed 366ebb34, "0 of 6004": `Started`, the model expected `Stopped`; model bug): the
+/// sleep read during a boot is of the boot before for Nova, so 0x00 read next is no wake. In a user
+/// pause the tap is then a start (`m4-rfid` D2, last state 0x00).
+#[test]
+fn regression_tap_on_a_controller_read_in_0x00_after_its_boot() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.button = FrontButton::Kept;
+    let tap = Op::Tap { slot: 0, age_ms: 0 };
+    let ops = vec![
+        Op::Reboot {
+            asleep: true,
+            notice: true,
+            boot_lock: true,
+        },
+        tap.clone(),
+        Op::Cmd(Command::Pause),
+        Op::Press { long_press: false },
+        tap,
+    ];
+    let mut h = solar_harness(ctl, Mode::Solar, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
+}
+
+/// Regression (seed 337dafd1, "2 of 17000": `Ignored`, the model expected `Stopped`; model bug): the press comes in a
+/// link cut. A wake first read after a cut may be a reboot: Nova keeps the user pause and undoes the
+/// wake, so the tap is a start, which the update refuses.
+#[test]
+fn regression_tap_after_a_press_in_a_link_cut() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.button = FrontButton::Kept;
+    let tap = |slot| Op::Tap { slot, age_ms: 0 };
+    let ops = vec![
+        tap(1),
+        tap(1),
+        tap(1),
+        Op::Advance(0),
+        tap(1),
+        tap(2),
+        Op::Advance(2_495),
+        Op::Cmd(Command::Pause),
+        Op::Advance(2_495),
+        Op::UpdateHold(1),
+        tap(2),
+        Op::Cut(6_998),
+        Op::Press { long_press: false },
+        Op::Advance(4_998),
+        tap(2),
+    ];
+    let mut h = solar_harness(ctl, Mode::Normal, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
+}
+
+/// Regression (seed e03d4172, "1 of 95004": `Stopped`, the model expected `Started`; model bug): one
+/// chunk has the late `$AT` of a sleep, then the `$OK` of the wake after it. That sleep does not tell
+/// the outcome of the wake, so the tap is a stop.
+#[test]
+fn regression_a_late_at_does_not_tell_the_outcome_of_a_wake() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.at_events = true;
+    ctl.late_at = true;
+    let tap = Op::Tap { slot: 1, age_ms: 0 };
+    let ops = vec![
+        Op::MergeRx(true),
+        Op::Sun {
+            spare_w: Some(1_610),
+            ms: 95_000,
+        },
+        tap.clone(),
+        Op::Cmd(Command::Pause),
+        tap,
+    ];
+    let mut h = solar_harness(ctl, Mode::Solar, 0);
+    h.set_access(true, false);
+    let counts = RefCell::new(Counts::default());
+    run_harness(h, ops, &counts).unwrap();
+    assert_eq!(counts.into_inner().cases, 1);
+}
