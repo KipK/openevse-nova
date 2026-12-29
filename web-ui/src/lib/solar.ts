@@ -65,8 +65,7 @@ export type SolarBanner = { key: string; why?: string; holdMs?: number; warning?
 /** The Charge banner while the sun decides, or null when another cap decides. `why` is a message key. */
 export function solarBanner(state: State): SolarBanner | null {
   if (!sunDecides(state)) return null;
-  const paused = state.status.paused_by;
-  if (paused === 'user_pause' || paused === 'external') return { key: `charge.paused.${paused}` };
+  if (state.status.paused_by === 'user_pause') return { key: 'charge.paused.user_pause' };
   if (state.limits.binding !== 'solar') return null;
   const gate = state.closed_gates.find(gate => gate !== 'below_minimum');
   if (gate) return { key: `charge.gate.${gate}` };

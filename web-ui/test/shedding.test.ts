@@ -289,7 +289,7 @@ describe('Load shedding section', () => {
     expect(panel().textContent).toContain('Charging resumes by itself once the second meter reading arrives.');
   });
 
-  it.each(['mode off', 'user_pause', 'external'])('promises no resume in the panel while held by %s', async held => {
+  it.each(['mode off', 'user_pause'])('promises no resume in the panel while held by %s', async held => {
     const snapshot = stateFixture('sheddingFallback');
     if (held === 'mode off') snapshot.mode = 'off';
     else snapshot.status.paused_by = held;

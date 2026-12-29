@@ -33,9 +33,7 @@ for (const reason of schemas.Solar.properties.reason.enum.filter((reason: string
   states[`solar_hold_${reason}`] = sun(solarHolding, { state: 'no_data', reason });
   states[`solar_paused_${reason}`] = sun(solarWaiting, { state: 'no_data', reason, hold_left_ms: null });
 }
-for (const by of ['user_pause', 'external']) {
-  states[`solar_${by}`] = { ...solarWaiting, status: { ...solarWaiting.status, paused_by: by } };
-}
+states.solar_user_pause = { ...solarWaiting, status: { ...solarWaiting.status, paused_by: 'user_pause' } };
 states.solar_dwell = { ...sun(solarWaiting, { state: 'following' }), resume_in_ms: 30000 };
 // The gauge with a battery and another limit, and a value above its target; the 100 % limit is in the contract.
 const { vehicle_limit_soc: batteryLimit } = states;

@@ -83,7 +83,7 @@ Si Nova avait mis la charge en pause, il s’en souvient, et la charge reprend t
 
 Mais une coupure de courant annule une pause faite avec **Mettre en pause**. Pour que la borne reste arrêtée, choisissez le mode **Arrêt**.
 
-Parfois, Nova n’est pas sûr d’avoir lui-même mis la charge en pause. Il affiche alors `Mise en pause par le contrôleur.` et attend **Reprendre**. Cela peut arriver si vous aviez appuyé sur **Mettre en pause** avant le redémarrage, après deux redémarrages rapprochés, ou après une mise à jour ratée.
+Parfois, Nova n’est pas sûr d’avoir lui-même mis la charge en pause. Il affiche alors `En pause. Appuyez sur Reprendre pour charger.` et attend **Reprendre**. Cela peut arriver si vous aviez appuyé sur **Mettre en pause** avant le redémarrage, après deux redémarrages rapprochés, ou après une mise à jour ratée.
 
 ### La vitesse de réaction
 
@@ -95,7 +95,7 @@ Pour que cela fonctionne bien, le compteur doit envoyer une valeur à intervalle
 
 ### Quand quelque chose ne va pas
 
-Ces messages s’affichent sur l’écran **Charge**. Pour les autres, comme `Mise en pause par le contrôleur.`, voyez le [guide d’utilisation](user-guide.md#en-cas-de-problème). Si vous avez choisi **Charger à 6 A**, ils peuvent commencer par `Charge à 6 A :` ou `Limité à 6 A :`.
+Ces messages s’affichent sur l’écran **Charge**. Pour les autres, comme `En pause. Appuyez sur Reprendre pour charger.`, voyez le [guide d’utilisation](user-guide.md#en-cas-de-problème). Si vous avez choisi **Charger à 6 A**, ils peuvent commencer par `Charge à 6 A :` ou `Limité à 6 A :`.
 
 | Ce que vous voyez | Pourquoi | Que faire |
 |---|---|---|

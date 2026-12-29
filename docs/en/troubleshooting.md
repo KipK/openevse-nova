@@ -21,7 +21,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 | **No connection to the charger. Reconnecting…** | Wi-Fi is weak or the charger is off | Move closer to your router and check the power |
 | **The charger refused the live connection.** | Too many pages or devices are open | Close other pages |
 | **Charging off** | The mode is **Off** | Press **Switch back to Normal** |
-| **Paused by the controller.** | Something else stopped it, such as a timer set in the charger, or Nova restarted | Press **Resume** |
+| **Paused. Press Resume to charge.** | Someone paused the charge, or the charger was already stopped when Nova restarted | Press **Resume** |
 | Charging doesn’t start on schedule | The car may have gone to sleep while waiting | Check the [charger clock and scheduled days](scheduled-charging.md). If both are correct, check whether the car is asleep |
 | **Set the charger clock first.** | The charger does not know the time | Check that your Wi-Fi reaches the Internet |
 | **Charging controller not responding** | The two parts of the charger no longer talk | Switch off the charger's breaker for a minute, then on again. This cancels a pause. If it stays, call your installer |

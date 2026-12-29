@@ -211,8 +211,9 @@ describe('6.2 D5 main action rows', () => {
     expect(fake.http.sent('POST', path('pause'))).toHaveLength(1);
   });
 
-  it.each(['paused_user_pause', 'paused_external'])('%s sends Resume', async name => {
-    await start(name);
+  it('a user pause sends Resume and names no author', async () => {
+    await start('paused_user_pause');
+    expect(screen.getByText('Paused. Press Resume to charge.')).toBeTruthy();
     fake.http.on('POST', path('resume'), accepted());
     await fireEvent.click(button('Resume'));
     await advance(0);
@@ -853,7 +854,6 @@ describe('m2-session-limits web-ui', () => {
 
   it.each([
     ['user_pause', 'Resume'],
-    ['external', 'Resume'],
     ['min_off_time', 'Resume without limit'],
   ])('a reached limit with the charge paused by %s offers %s', async (pausedBy, name) => {
     await start('session_limit_reached_time');

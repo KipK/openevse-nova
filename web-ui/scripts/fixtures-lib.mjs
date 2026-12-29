@@ -26,10 +26,6 @@ function pause(s, closedGates = []) {
 }
 
 const PAUSED_BY = {
-  external: (s) => {
-    s.requested = { kind: 'run', current_ma: s.limits.permitted_ma };
-    s.measurements.current_ma.value = 0;
-  },
   mode_off: (s) => {
     s.mode = 'off';
     pause(s, ['mode_off']);

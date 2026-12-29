@@ -490,12 +490,12 @@ describe('the Charging screen says what the sun allows', () => {
     expect(page().split(en['charge.paused.user_pause'])).toHaveLength(2);
   });
 
-  it.each(['user_pause', 'external'])('says who paused while load shedding decides too (%s)', async by => {
-    const state = paused(by);
+  it('says once that the charge is paused while load shedding decides too', async () => {
+    const state = paused('user_pause');
     state.limits.binding = 'load_shedding';
     state.shedding = stateFixture('sheddingActive').shedding;
     await open('#charge', state);
-    expect(page().split(t(`charge.paused.${by}`))).toHaveLength(2);
+    expect(page().split(en['charge.paused.user_pause'])).toHaveLength(2);
   });
 
   it('says that solar charging was turned off elsewhere', async () => {

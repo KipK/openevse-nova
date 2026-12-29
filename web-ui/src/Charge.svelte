@@ -240,7 +240,7 @@
         {:else if snapshot?.status.paused_by === 'gate' && resumeMs === null && gate}
           <p class={{ repeated: sentence && gate === 'below_minimum' }}>{t(gateKey(gate, snapshot))}</p>
         {:else if bindingKey === `charge.paused.${snapshot?.status.paused_by}`}
-          <!-- In mode Solar the banner says who paused. -->
+          <!-- In mode Solar the banner says so. -->
         {:else if reached && snapshot?.status.paused_by === 'gate'}
           <!-- The banner says why. -->
         {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode !== 'off' && resumeMs === null}

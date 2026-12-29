@@ -49,7 +49,7 @@ export interface State extends HealthState {
   clock: { state: 'unset' | 'synced' };
   status: HealthState['status'] & {
     fault_state: number | null;
-    paused_by: 'external' | 'mode_off' | 'user_pause' | 'gate' | 'min_off_time' | 'resuming' | null;
+    paused_by: 'mode_off' | 'user_pause' | 'gate' | 'min_off_time' | 'resuming' | null;
   };
   requested: { kind: 'run' | 'pause'; current_ma: number | null };
   limits: HealthState['limits'] & {

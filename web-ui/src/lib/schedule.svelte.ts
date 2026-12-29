@@ -56,7 +56,7 @@ export function scheduleBanner(state: State): ScheduleBanner | null {
   const { schedule, closed_gates: gates, status } = state;
   if (state.mode !== 'scheduled' || !schedule) return null;
   if (!schedule.enabled) return { key: 'schedule.banner.off', warning: true };
-  if (status.paused_by === 'user_pause' || status.paused_by === 'external') return { key: `charge.paused.${status.paused_by}` };
+  if (status.paused_by === 'user_pause') return { key: 'charge.paused.user_pause' };
   if (state.boost) return null;
   const { in_slot, goal_reached, now_minute: now, next_minute: next } = schedule;
   const at = now === null || next === null ? undefined

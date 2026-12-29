@@ -69,7 +69,7 @@ describe('OpenSpec 5.5 scenarios', () => {
     await advance(100);
     await command;
     expect(runner.states.main).toMatchObject({ phase: 'pending', accepted: true });
-    send('paused_external');
+    send('paused_min_off_time');
     expect(runner.states.main.phase).toBe('pending');
     const wrongRequested = stateFixture('paused_user_pause');
     wrongRequested.requested = { kind: 'run', current_ma: 16000 };

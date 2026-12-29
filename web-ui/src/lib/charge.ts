@@ -101,7 +101,7 @@ export function mainAction(state: State | null): { key: string; command?: Comman
       ? { key: `charge.action.badge_free${state.session_limit?.reached ? '_unlimited' : ''}`, command: { kind: 'resume' } }
       : null;
   }
-  if (status.paused_by === 'external' || status.paused_by === 'user_pause') {
+  if (status.paused_by === 'user_pause') {
     return { key: 'charge.action.resume', command: { kind: 'resume' } };
   }
   // Before the waits: the resume ends the limit, and is judged without it.
@@ -156,7 +156,7 @@ export function scene(state: State | null) {
   if (status.kind !== 'charging') {
     if (unplugged(state)) return 'plug';
     if (state.session_limit?.reached) return 'flag';
-    if (status.paused_by === 'user_pause' || status.paused_by === 'external' || status.kind === 'disabled' || state.mode === 'off') return 'pause';
+    if (status.paused_by === 'user_pause' || status.kind === 'disabled' || state.mode === 'off') return 'pause';
     if (onlyScheduleGate(state)) return 'schedule';
   }
   if (limits.binding === 'load_shedding') return 'shedding';

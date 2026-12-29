@@ -40,7 +40,7 @@ describe('scene and tone', () => {
   // A state of the contract for each icon and colour.
   const expected: Record<string, string> = {
     charging: 'charge accent', vehicle: 'charge accent', cableLimited: 'charge warning', fresh: 'plug idle', claimed: 'plug idle',
-    modeOff: 'pause idle', paused_mode_off: 'pause idle', paused_external: 'pause info', paused_user_pause: 'pause info',
+    modeOff: 'pause idle', paused_mode_off: 'pause idle', paused_user_pause: 'pause info',
     sheddingActive: 'shedding warning', sheddingFallback: 'shedding warning',
     solarHolding: 'solar accent', solarWaiting: 'solar info', solarNoData: 'solar warning',
     scheduleWaiting: 'schedule info', scheduleInSlot: 'charge accent', scheduleSunOutsideWaiting: 'solar info',

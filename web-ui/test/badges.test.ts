@@ -203,9 +203,7 @@ it('offers a start without a badge only with remote start, a car and a wait', ()
     expect(action(over)).toBeNull();
     expect(action({ ...over, session_limit: { target_s: 60, used_s: 60, reached: true } })).toBeNull();
   }
-  for (const paused_by of ['user_pause', 'external'] as const) {
-    expect(action({ remote_start: false, status: { kind: 'paused', paused_by, fault_state: null } })).toBeNull();
-  }
+  expect(action({ remote_start: false, status: { kind: 'paused', paused_by: 'user_pause', fault_state: null } })).toBeNull();
   expect(action({ mode: 'off' })).toBe('charge.action.normal');
 });
 

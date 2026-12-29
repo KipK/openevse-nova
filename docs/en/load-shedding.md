@@ -83,7 +83,7 @@ If Nova had paused the charge, it remembers, and charging resumes by itself when
 
 But a power cut cancels a pause you made with **Pause**. To keep the charger stopped, choose the mode **Off**.
 
-Sometimes Nova is not sure that it paused the charge itself. It then shows `Paused by the controller.` and waits for **Resume**. This can happen if you had pressed **Pause** before the restart, after two restarts close together, or after a failed update.
+Sometimes Nova is not sure that it paused the charge itself. It then shows `Paused. Press Resume to charge.` and waits for **Resume**. This can happen if you had pressed **Pause** before the restart, after two restarts close together, or after a failed update.
 
 ### How fast Nova reacts
 
@@ -95,7 +95,7 @@ For the meter to work well, it must send a value at a fixed interval, even when 
 
 ### When something looks wrong
 
-These messages show on the **Charging** screen. For the others, such as `Paused by the controller.`, see the [user guide](user-guide.md#if-something-is-wrong). If you chose **Charge at 6 A**, they can start with `Charging at 6 A:` or `Limited to 6 A:`.
+These messages show on the **Charging** screen. For the others, such as `Paused. Press Resume to charge.`, see the [user guide](user-guide.md#if-something-is-wrong). If you chose **Charge at 6 A**, they can start with `Charging at 6 A:` or `Limited to 6 A:`.
 
 | What you see | Why | What to do |
 |---|---|---|

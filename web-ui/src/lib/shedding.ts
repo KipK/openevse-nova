@@ -60,9 +60,9 @@ export const reasonName = (reason: string | null | undefined) => reason && reaso
 /** These end only when somebody changes the settings. */
 export const needsInstaller = ['no_source', 'input_missing', 'settings_unreadable'];
 
-/** Mode Off, a user pause and an external stop all need the user: nothing resumes by itself then. */
+/** Mode Off and a user pause need the user: nothing resumes by itself then. */
 export function isHeld(state: State): boolean {
-  return state.mode === 'off' || state.status.paused_by === 'user_pause' || state.status.paused_by === 'external';
+  return state.mode === 'off' || state.status.paused_by === 'user_pause';
 }
 
 /** Whether load shedding pauses the charge: its cap binds and is too low to charge at. */
