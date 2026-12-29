@@ -98,6 +98,7 @@ The release is not a resume: it clears no pause, no mode, no undo of the button,
 - **R3. The delay timer of an old controller:** during its window it wakes the controller about once per second, Nova pauses it each time, and the relay can close on each pass. Off and user pauses do so today. It needs a clock chip and a build option that is off by default. Owner (2026-12-29): nobody uses it, no code for it. The guides say to turn it off before installing Nova.
 - **R3b. A button that Nova does not control:** a press to start is undone when a reading falls on the 0x00 in between, during a link cut, or just after an installer command. Known today for a commanded pause; it now concerns every stop made there. From 8.2.3 on, the minimum version, `$FF B 0` gives Nova the button or there is none: this remains only when that write failed, and the page offers Resume.
 - **R4. What still keeps the lock:** the delay timer on, a foreign button, a `$SB` refused with `$NK`, a controller disabled (0xFF) by something else than Nova. Same as today.
+- **R4b. The minimum off time can be a few seconds short** when Nova restarts just as a charge starts: its first reading is 0x00, the relay closes unseen, then the controller restarts too. Known before this change, no charge that nobody asked for. Owner (2026-12-29): not corrected.
 - **R5. A large part of the tests names the external stop.** Each one is judged: its check of the `$FE` stays, only the name of the pause or the rule of D2 changes.
 
 ## Migration Plan
