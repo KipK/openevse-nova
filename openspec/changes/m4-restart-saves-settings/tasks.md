@@ -16,7 +16,7 @@
 
 ## 3. Hardware, without a vehicle
 
-- [ ] 3.1 Test charger, with the owner's agreement: the case of 2026-12-29 again (current changed, restart 12 s later). Check: the new current is kept, result noted here [L3]
+- [x] 3.1 Test charger, with the owner's agreement: the case of 2026-12-29 again (current changed, restart 12 s later). Check: the new current is kept, result noted here [L3]. Done 2026-12-29 on the test charger (`0f5e1cd`, controller D9.0.0.legacy, no vehicle): 13 A set 12 s before a requested restart is kept (12 A before), the unit answers again 2.2 s after the request; then back to 12 A. Not tried there: a schedule, a charge, a setting changed just before an update
 
 ## Safety self-check of 1.1 and 1.2
 
