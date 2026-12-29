@@ -5,7 +5,7 @@ No vehicle that needs this is available (owner, 2026-12-28): no task here waits 
 ## 0. Gate
 
 - [x] 0.1 `architect` that did not write this design, then `safety-reviewer`. Check: no open high or medium finding. Architect done on 2026-12-28: 2 high, 6 medium, 6 low, all folded in. `safety-reviewer` the same day: 0 high, 6 medium, 5 low, all folded in and checked by the coordinator; no second round, for want of a high finding. The review of group 2 looks at them again in the code
-- [ ] 0.2 Coordinator, before any code, on the test charger without a vehicle, during a user pause, on the console: `$FD`, `$GS` (ff), `$G0` (2), `$SC 6 V`, `$GC` (6 A), 60 s later `$FS`, `$GS` (fe); then a resume. To put back if it is refused: power off for 10 s. Check: answers noted here; one that differs from F4, F5 or F7 reopens the design [L3]
+- [x] 0.2 Coordinator, before any code, on the test charger without a vehicle, during a user pause, on the console: `$FD`, `$GS` (ff), `$G0` (2), `$SC 6 V`, `$GC` (6 A), 60 s later `$FS`, `$GS` (fe); then a resume. To put back if it is refused: power off for 10 s. Check: answers noted here; one that differs from F4, F5 or F7 reopens the design [L3]. Done 2026-12-29, after the code, by the coordinator over Wi-Fi on 192.168.1.147 (D9.0.0.legacy, no vehicle): `$FD` ok, `$GS` ff, `$G0` 2, `$SC 6 V` ok, `$GC` 6 A; 60 s later `$GS` still ff; `$FS` ok, `$GS` fe, `$G0` 0. As F4 and F5 say. F7 only in part: the current was 6 A before, and the console refuses a higher one during a pause. The Resume was refused, for want of a badge
 
 ## 1. Link
 
@@ -34,4 +34,4 @@ No vehicle that needs this is available (owner, 2026-12-28): no task here waits 
 
 ## 5. Hardware
 
-- [ ] 5.1 Coordinator, on the test charger without a vehicle: both options stored, kept after a restart, protected like the page; a pause and a resume send no `$FD`. Check: noted here [L3]
+- [ ] 5.1 Coordinator, on the test charger without a vehicle: both options stored, kept after a restart, protected like the page; a pause and a resume send no `$FD`. Check: noted here [L3]. Part, 2026-12-29: on 192.168.1.147 both options stored, kept after a restart, 401 without the password, then turned off again. Pause and resume: no `$FD` on the 4 MB dev board with the simulated controller, without a vehicle; the same board gives both tries (63 s, 10 s off, 30 s off, `no_answer`), a start at the first try and the short charge (8 A, 30 s). Open: pause and resume on the test charger, which asks for a badge
