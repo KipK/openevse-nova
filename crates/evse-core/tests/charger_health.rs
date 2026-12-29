@@ -261,7 +261,9 @@ fn play(temperature_dc: i16, steps: &[Step]) -> (ChargerHarness, Vec<String>, bo
                 let bytes = h.ctl.boot(h.now, false);
                 h.inject(&bytes);
             }
-            Step::CheckOff(off) => h.ctl.ge_flags = if off { 0x0400 } else { 0 },
+            // One bit: another one tells whose the button is.
+            Step::CheckOff(true) => h.ctl.ge_flags |= 0x0400,
+            Step::CheckOff(false) => h.ctl.ge_flags &= !0x0400,
             Step::Cut(ms) => {
                 h.ctl.mute = true;
                 h.advance(ms);

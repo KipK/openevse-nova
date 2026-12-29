@@ -1,7 +1,8 @@
 //! A house that knows the time and has a schedule (change `m2-schedule-boost`, group 3): Paris, a
 //! week of January, 32 A on three phases (22 kW), and the vehicle shown by the EV-connected flag too.
 use super::house::{controller, option_on, House, Sun};
-use super::{by_nova, config, EXTERNAL};
+pub use super::BY_USER;
+use super::{by_nova, config};
 use crate::link_support::{Cause, FakeController, Override};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, UserSettings,
@@ -15,7 +16,6 @@ const MONDAY: u64 = 1_800_230_400;
 const EVERY_DAY: u8 = 127;
 /// A pause of Nova's for a wait, its dwell included.
 pub const WAITS: ChargeStatus = by_nova(PauseCause::Gate);
-pub const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 pub const NIGHT: Sun = Sun::Spare(-300);
 /// 25 kW: 32 A.
 pub const DAY: Sun = Sun::Spare(25_000);
@@ -243,12 +243,12 @@ pub fn waiting() -> House {
     house
 }
 
-/// The same with an external stop.
+/// The same with a car found asleep: held as a user pause.
 pub fn stopped() -> House {
     let start = Some(at(0, 18, 50));
     let mut house = House::with_schedule(stopped_car(), Mode::Scheduled, night(), NIGHT, start);
     house.until(at(0, 19, 0));
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     house
 }
 

@@ -2,7 +2,7 @@
 //! faults, lost answers, plugs and cuts, in the four modes (change `m2-schedule-boost`, group 3).
 //! Every frame and every state meet the oracles of `charger_support`: who decides and the Boost that
 //! runs by `charger_support::decision` (INV5, INV6, INV7, INV12), the caps at each `$SC` and each wake
-//! (INV2), and no `$FE` or `$SB` during a user pause or an external stop (INV3), one whose resume was
+//! (INV2), and no `$FE` or `$SB` during a user pause or an unexplained stop (INV3), one whose resume was
 //! cut without an answer included. INV1, INV4 and INV8 are asserted here. L1.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
@@ -356,8 +356,6 @@ struct Met {
     wakes_scheduled: usize,
     /// Steps in mode Scheduled without the time.
     time_unknown: usize,
-    /// A resume was cut without an answer, and the stop was back.
-    stop_back: usize,
 }
 
 impl Met {
@@ -370,7 +368,6 @@ impl Met {
         self.boost_timed_out += usize::from(seen.boost_timed_out > 0);
         self.boost_unplugged += usize::from(seen.boost_unplugged > 0);
         self.boost_paused += usize::from(seen.boost_paused > 0);
-        self.stop_back += usize::from(seen.stop_back > 0);
     }
 }
 
@@ -469,7 +466,6 @@ fn any_sequence() {
         ("Boost refused", met.boost_refused, 0.2),
         ("wakes in mode Scheduled", met.wakes_scheduled, 0.5),
         ("time unknown", met.time_unknown, 0.1),
-        ("stop back", met.stop_back, 0.01),
     ];
     for (what, n, min) in floors {
         assert!(n as f64 > min * f64::from(cases), "{what}: {n} of {cases}");

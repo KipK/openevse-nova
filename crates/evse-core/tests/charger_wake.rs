@@ -5,7 +5,7 @@ mod charger_support;
 mod link_support;
 
 use charger_support::week::{at, night};
-use charger_support::{by_nova, config, normal, EXTERNAL};
+use charger_support::{by_nova, config, normal, BY_USER};
 use evse_core::charger::{
     BadgeTap, ChargeStatus, Charger, Command, LimitValue, Mode, PauseCause, Rejected, RfidInput,
     RfidPolicy, StartHint, TapEffect, VehicleWake, WakeOptions, HOLD_MAX_MS,
@@ -394,7 +394,7 @@ fn scenario_start_refused_while_disabled() {
     r.ctl.override_next("FE", Override::Nk(""));
     r.run(120_000);
     assert_eq!(r.ctl.state, 0xfe);
-    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    assert_eq!(r.ch.state(r.now).status, BY_USER);
     assert_eq!(r.times("FE").len(), 2);
 }
 
@@ -646,7 +646,7 @@ fn scenario_nova_restarts_during_the_pause_of_a_try() {
     r.restart_nova();
     r.run(120_000);
     assert_eq!((r.times("FE").len(), r.times("FD").len()), (1, 0));
-    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    assert_eq!(r.ch.state(r.now).status, BY_USER);
     r.command(Command::Resume);
     r.run(1_000);
     assert_eq!((r.ctl.state, r.times("FD").len()), (2, 0));
@@ -795,7 +795,7 @@ fn scenario_slot_after_a_crash_during_the_switch_off() {
     r.ch.set_wall_clock(r.now, at(0, 21, 50));
     r.run(35_000);
     assert_eq!(r.ctl.state, 0xfe);
-    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    assert_eq!(r.ch.state(r.now).status, BY_USER);
     r.ch.set_wall_clock(r.now, at(0, 22, 0));
     r.run(60_000);
     assert_eq!(r.times("FE").len(), 1);
@@ -844,7 +844,7 @@ fn scenario_unplugged_during_the_switch_off() {
 }
 
 #[test]
-fn scenario_no_short_charge_after_an_external_stop_or_without_solar() {
+fn scenario_no_short_charge_after_an_unexplained_stop_or_without_solar() {
     let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
     r.ch.set_wall_clock(r.now, at(0, 22, 0));
     r.run(35_000);
@@ -852,7 +852,7 @@ fn scenario_no_short_charge_after_an_external_stop_or_without_solar() {
     let stop = r.ctl.sleep_by_itself(r.now, Cause::Own);
     r.ch.handle_bytes(r.now, &stop);
     r.run(2_000);
-    assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+    assert_eq!(r.ch.state(r.now).status, BY_USER);
     r.ch.set_wall_clock(r.now, at(1, 6, 0));
     r.run(5_000);
     let starts = r.times("FE");
@@ -996,7 +996,7 @@ fn scenario_same_mode_set_again() {
 
 /// A stop from before the plug-in puts the short charge off; one during it is not shown as 8 A.
 #[test]
-fn scenario_external_stop_before_or_during_the_short_charge() {
+fn scenario_unexplained_stop_before_or_during_the_short_charge() {
     let mut r = Rig::new(Mode::Scheduled, 1, BOTH);
     r.ch.set_wall_clock(r.now, at(0, 22, 0));
     r.run(35_000);
@@ -1017,7 +1017,7 @@ fn scenario_external_stop_before_or_during_the_short_charge() {
     r.ch.handle_bytes(r.now, &stop);
     r.run(2_000);
     let state = r.ch.state(r.now);
-    assert_eq!((state.status, state.vehicle_wake), (EXTERNAL, None));
+    assert_eq!((state.status, state.vehicle_wake), (BY_USER, None));
     assert_ne!(state.permitted_ma, 8_000);
 }
 
@@ -1508,7 +1508,7 @@ proptest! {
         prop_assert_eq!(r.times("FE").len(), 1);
         if enabled {
             prop_assert_eq!(r.ctl.state, 0xfe);
-            prop_assert_eq!(r.ch.state(r.now).status, EXTERNAL);
+            prop_assert_eq!(r.ch.state(r.now).status, BY_USER);
             r.command(Command::Resume);
             r.run(1_000);
             prop_assert_eq!(r.ctl.state, 2);

@@ -8,7 +8,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, ChargerHarness, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, TapEffect, MIN_OFF_MS,
 };
@@ -33,17 +33,17 @@ fn paused_by_the_button() -> ChargerHarness {
     let an = h.ctl.press_button(h.now, false);
     h.inject(&an);
     assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert_eq!(h.status(), BY_USER);
     h.advance(MIN_OFF_MS + 1_000);
     h
 }
 
-/// The controller stopped on its own (an external stop), minimum off time elapsed.
-fn stopped_externally() -> ChargerHarness {
+/// The controller stopped on its own (an unexplained stop), minimum off time elapsed.
+fn stopped_by_itself() -> ChargerHarness {
     let mut h = charging();
     let bytes = h.ctl.sleep_by_itself(h.now, Cause::Own);
     h.inject(&bytes);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(MIN_OFF_MS + 1_000);
     h
 }
@@ -58,8 +58,9 @@ fn button_events(h: &ChargerHarness, from: usize) -> Vec<ButtonAction> {
         .collect()
 }
 
+/// The `$SB` that releases the lock during the pause wakes nothing.
 fn wake_frames(h: &ChargerHarness, from: usize) -> usize {
-    h.count(from, "FE") + h.count(from, "SB")
+    h.wakes_from(from).count()
 }
 
 #[test]
@@ -72,7 +73,7 @@ fn scenario_button_press_during_a_reset() {
     assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
     assert_eq!(h.ctl.state, 0xFE);
     assert_eq!(button_events(&h, events), vec![ButtonAction::ResumeHeld]);
-    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert_eq!(h.status(), BY_USER);
     // The reset's mode Off, then the rest of the wait: still no wake.
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.advance(120_000);
@@ -156,11 +157,7 @@ fn a_decided_but_unsent_resume_is_cancelled_by_the_hold() {
         vec![ButtonAction::Resumed, ButtonAction::ResumeCancelled]
     );
     assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(
-        h.status(),
-        by_nova(PauseCause::UserPause),
-        "the pause stays"
-    );
+    assert_eq!(h.status(), BY_USER, "the pause stays");
     // Neither time nor the release of the hold resumes it on its own.
     h.advance(120_000);
     h.hold_local_resume(false);
@@ -169,17 +166,17 @@ fn a_decided_but_unsent_resume_is_cancelled_by_the_hold() {
 }
 
 #[test]
-fn a_cancelled_resume_restores_an_external_stop() {
-    let mut h = stopped_externally();
+fn a_cancelled_resume_restores_an_unexplained_stop() {
+    let mut h = stopped_by_itself();
     let from = h.sent.len();
     let an = h.ctl.press_button(h.now, false);
     h.receive(&an);
     h.hold_local_resume(true);
     assert_eq!(wake_frames(&h, from), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(120_000);
     assert_eq!(wake_frames(&h, from), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -200,11 +197,11 @@ fn two_presses_before_the_frame_are_cancelled_by_the_hold() {
 
 /// Safety re-pass of 3.2: a controller reboot between the press and the hold cancels the
 /// resume decision (the link resyncs) but not the press's end of the pause. The hold must
-/// still restore the pause or the external stop: no `$SB` may then release the boot lock.
-fn reboot_between_the_press_and_the_hold(external: bool, presses: usize, lost_notice: bool) {
-    let case = format!("external {external}, {presses} presses, lost notice {lost_notice}");
-    let mut h = if external {
-        stopped_externally()
+/// still restore the pause: no `$SB` may then start the charge.
+fn reboot_between_the_press_and_the_hold(unexplained: bool, presses: usize, lost_notice: bool) {
+    let case = format!("unexplained {unexplained}, {presses} presses, lost notice {lost_notice}");
+    let mut h = if unexplained {
+        stopped_by_itself()
     } else {
         paused_by_the_button()
     };
@@ -237,31 +234,25 @@ fn reboot_between_the_press_and_the_hold(external: bool, presses: usize, lost_no
         Some(&ButtonAction::ResumeCancelled),
         "{case}: {actions:?}"
     );
-    let expected = if external {
-        EXTERNAL
-    } else {
-        by_nova(PauseCause::UserPause)
-    };
-    assert_eq!(h.status(), expected, "{case}");
+    assert_eq!(h.status(), BY_USER, "{case}");
 }
 
 #[test]
 fn a_controller_reboot_between_the_press_and_the_hold_keeps_the_pause() {
-    for external in [false, true] {
+    for unexplained in [false, true] {
         for presses in 1..=2 {
             for lost_notice in [false, true] {
-                reboot_between_the_press_and_the_hold(external, presses, lost_notice);
+                reboot_between_the_press_and_the_hold(unexplained, presses, lost_notice);
             }
         }
     }
 }
 
 #[test]
-fn an_external_stop_after_the_press_does_not_drop_the_restored_pause() {
+fn an_unexplained_stop_after_the_press_holds_the_user_pause() {
     // Proptest seed of the re-pass: the press ends the user pause, the controller reboots
-    // into its delay-timer sleep (a new external stop), then the hold. When the controller
-    // later wakes by itself the external stop ends: the restored user pause must still hold
-    // it (`$FS`, never `$SB`).
+    // into its delay-timer sleep, which cancels the resume, then the hold. When the controller
+    // later wakes by itself, the user pause must still hold it (`$FS`, never a charge).
     let mut h = paused_by_the_button();
     let (from, events) = (h.sent.len(), h.events.len());
     let an = h.ctl.press_button(h.now, false);
@@ -269,23 +260,21 @@ fn an_external_stop_after_the_press_does_not_drop_the_restored_pause() {
     let boot = h.ctl.boot(h.now, true);
     h.receive(&boot);
     h.hold_local_resume(true);
-    assert_eq!(
-        button_events(&h, events),
-        vec![ButtonAction::Resumed, ButtonAction::ResumeCancelled]
-    );
+    // The sleep ended the resume: the hold has nothing to take back.
+    assert_eq!(button_events(&h, events), vec![ButtonAction::Resumed]);
     let wake = h.ctl.wake_by_itself(h.now);
     h.inject(&wake);
     h.advance(120_000);
     assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
     assert!(h.count(from, "FS") >= 1, "{:?}", h.bodies_from(from));
     assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), by_nova(PauseCause::UserPause));
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
-fn the_restore_keeps_an_external_stop_latched_after_the_press() {
+fn the_restore_keeps_an_unexplained_stop_latched_after_the_press() {
     // Nova's own gate pause, still in its dwell: the press resumes it early, then the
-    // controller reboots into its delay-timer sleep (an external stop) before the hold.
+    // controller reboots into its delay-timer sleep (an unexplained stop) before the hold.
     // Taking the press back must not clear that stop: it would show as Nova's gate pause
     // and leave only Nova's dwell between the controller and a `$FE`.
     let mut h = charging();
@@ -302,22 +291,20 @@ fn the_restore_keeps_an_external_stop_latched_after_the_press() {
     let boot = h.ctl.boot(h.now, true);
     h.receive(&boot);
     h.hold_local_resume(true);
-    assert_eq!(
-        button_events(&h, events),
-        vec![ButtonAction::Resumed, ButtonAction::ResumeCancelled]
-    );
-    assert_eq!(h.status(), EXTERNAL);
+    // The sleep ended the resume: the hold has nothing to take back.
+    assert_eq!(button_events(&h, events), vec![ButtonAction::Resumed]);
+    assert_eq!(h.status(), BY_USER);
     h.advance(120_000);
     assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
 fn a_press_consumed_by_a_local_wake_is_not_taken_back() {
-    // The controller wakes by itself after the press, before the hold: the external stop
+    // The controller wakes by itself after the press, before the hold: the unexplained stop
     // ended (charge-control D5) and nothing is left to take back. Restoring it would keep
     // a stale stop that blocks Nova's later dwell resume.
-    let mut h = stopped_externally();
+    let mut h = stopped_by_itself();
     let events = h.events.len();
     let an = h.ctl.press_button(h.now, false);
     h.receive(&an);
@@ -449,18 +436,18 @@ proptest! {
 
     /// No `$FE` or `$SB` is emitted after the hold is set, whatever the controller does:
     /// presses (short and long), its own sleeps and wakes, reboots and the passing of time.
-    /// Nova starts from a pause it holds for the user or for an external stop, so only a
+    /// Nova starts from a pause it holds for the user or for an unexplained stop, so only a
     /// button resume could wake the controller, and the controller is never active unless
     /// it woke by itself. Link cuts are left out: a cut closes a gate and Nova's own dwell
     /// resume after it is legitimate.
     #[test]
     fn no_wake_frame_after_the_hold(
-        external in any::<bool>(),
+        unexplained in any::<bool>(),
         presses in 0u8..=3,
         between in 0u8..5,
         inputs in prop::collection::vec(input(), 0..30),
     ) {
-        let mut h = if external { stopped_externally() } else { paused_by_the_button() };
+        let mut h = if unexplained { stopped_by_itself() } else { paused_by_the_button() };
         let from = h.sent.len();
         // Presses decided just before the hold, their frame not taken.
         for _ in 0..presses {
@@ -484,11 +471,7 @@ proptest! {
             _ => {}
         }
         h.hold_local_resume(true);
-        // Held for the user: only a resume ends it, a wake of the controller does not (the
-        // button is Nova's). An external stop alone ends when the controller wakes by
-        // itself: Nova may then release the boot lock (`$SB`), which the harness oracle
-        // (`check_frame`) still checks.
-        let user_paused = !external || between == 1;
+        // Only a resume ends the pause; a wake of the controller does not (the button is Nova's).
         let mut woke_by_itself = false;
         for i in inputs {
             match i {
@@ -507,9 +490,6 @@ proptest! {
                     h.inject(&bytes);
                 }
                 _ => {}
-            }
-            if woke_by_itself && !user_paused {
-                break;
             }
             prop_assert_eq!(wake_frames(&h, from), 0, "{:?}", h.bodies_from(from));
             prop_assert!(
@@ -536,14 +516,14 @@ fn the_defaults_are_unchanged_without_a_hold() {
 /// permission is gone, so nothing starts once the hold is let go, whoever asks but a new tap.
 #[test]
 fn a_pending_badge_start_is_cancelled_by_the_hold() {
-    for external in [false, true] {
+    for unexplained in [false, true] {
         let mut h = charging();
         h.set_access(true, false);
         h.advance(MIN_OFF_MS + 1_000);
         assert_eq!(h.tap(3), TapEffect::Started);
         h.advance(60_000);
         assert_eq!(h.ctl.state, 0x03);
-        let bytes = if external {
+        let bytes = if unexplained {
             h.ctl.sleep_by_itself(h.now, Cause::Own)
         } else {
             h.ctl.press_button(h.now, false)
@@ -552,17 +532,21 @@ fn a_pending_badge_start_is_cancelled_by_the_hold() {
         h.advance(5_000);
         let from = h.sent.len();
         assert_eq!(h.tap(3), TapEffect::Started);
-        assert_eq!(wake_frames(&h, from), 0, "{external}: before the off time");
+        assert_eq!(
+            wake_frames(&h, from),
+            0,
+            "{unexplained}: before the off time"
+        );
         h.hold_local_resume(true);
         assert!(h.badges.missing());
         assert_eq!(h.tap(3), TapEffect::Ignored);
         h.advance(60_000);
         h.hold_local_resume(false);
         h.advance(120_000);
-        assert_eq!(wake_frames(&h, from), 0, "{external}");
+        assert_eq!(wake_frames(&h, from), 0, "{unexplained}");
         assert_eq!(h.tap(3), TapEffect::Started);
         h.advance(1_000);
-        assert_eq!(h.ctl.state, 0x03, "{external}");
+        assert_eq!(h.ctl.state, 0x03, "{unexplained}");
     }
 }
 

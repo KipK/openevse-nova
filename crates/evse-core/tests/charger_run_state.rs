@@ -6,7 +6,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL, INSTALLER_MAX_MA};
+use charger_support::{by_nova, config, normal, ChargerHarness, BY_USER, INSTALLER_MAX_MA};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
     UserSettings, DEFAULT_RESUME_DWELL_MS, MIN_OFF_MS,
@@ -61,14 +61,14 @@ fn scenario_local_stop_during_charge() {
     let mut h = charging_local_button();
     let from = h.sent.len();
     local_stop(&mut h);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(120_000);
     assert_eq!(h.count(from, "FE"), 0);
     let from = h.sent.len();
     h.command(Command::SetPermanentLimit { limit_ma: 10_000 })
         .unwrap();
     assert_eq!(h.control_frames_from(from), vec!["SC 10 V"]);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn scenario_controller_boots_asleep() {
     let boot = h.ctl.boot(h.now, true);
     h.inject(&boot);
     assert_eq!(h.ctl.sleep_cause(), Some(Cause::DelayTimer));
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
     h.advance(MIN_OFF_MS + 5000);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Normal)).unwrap();
@@ -141,7 +141,7 @@ fn scenario_controller_boots_asleep() {
     assert_eq!(
         h.count(from, "FE"),
         1,
-        "Off → Normal is a user resume, of an external stop too (Q1 reversed 2026-12-13)"
+        "Off → Normal is a user resume, of an unexplained stop too"
     );
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
@@ -154,13 +154,13 @@ fn scenario_controller_boots_asleep_in_normal_is_respected() {
     let boot = h.ctl.boot(h.now, true);
     h.inject(&boot);
     assert_eq!(h.ctl.sleep_cause(), Some(Cause::DelayTimer));
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(MIN_OFF_MS + 5000);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(180_000);
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -170,8 +170,8 @@ fn scenario_held_after_a_controller_reboot() {
     let boot = h.ctl.boot(h.now, false);
     h.inject(&boot);
     h.advance(5000);
-    assert_eq!(h.ctl.state, 0x00);
-    assert_eq!(h.status(), EXTERNAL);
+    assert!(h.ctl.boot_locked);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -180,11 +180,11 @@ fn scenario_sleeping_controller_at_nova_start() {
     let _ = ctl.sleep_by_itself(0, Cause::DelayTimer);
     let mut h = ChargerHarness::new(config(), normal(16_000), ctl);
     h.start();
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(h.count(0, "FE"), 0);
     assert_eq!(h.count(0, "SB"), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn scenario_local_stop_survives_a_link_flap() {
     let from = h.sent.len();
     h.advance(180_000);
     assert_eq!(h.count(from, "FE"), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -229,28 +229,32 @@ fn scenario_gate_blip_does_not_undo_a_local_stop() {
     )));
     h.advance(180_000);
     assert_eq!(h.count(from, "FE"), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
 fn scenario_controller_reboot_keeps_a_local_stop() {
     let mut h = charging_local_button();
     local_stop(&mut h);
+    h.advance(MIN_OFF_MS);
     let from = h.sent.len();
     let boot = h.ctl.boot(h.now, false);
     h.inject(&boot);
     h.advance(180_000);
+    assert!(h.count(from, "FS") > 0);
+    // The button is the controller's: it keeps its lock.
     assert_eq!(h.count(from, "SB"), 0);
     assert_eq!(h.count(from, "FE"), 0);
     assert!(h.ctl.boot_locked);
     let from = h.sent.len();
     h.command(Command::Resume).unwrap();
-    assert!(h.index_of(from, "SB").is_some());
+    h.advance(5000);
+    assert_eq!((h.count(from, "SB"), h.count(from, "FE")), (1, 1));
     assert_eq!(h.ctl.state, 0x03);
 }
 
 #[test]
-fn scenario_local_resume_ends_the_stop() {
+fn scenario_local_wake_with_a_button_that_nova_does_not_own() {
     let mut h = charging_local_button();
     local_stop(&mut h);
     h.advance(10_000);
@@ -260,7 +264,7 @@ fn scenario_local_resume_ends_the_stop() {
     h.advance(10_000);
     let from = h.sent.len();
     local_stop(&mut h);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(h.count(from, "FE"), 0);
 }
@@ -268,7 +272,7 @@ fn scenario_local_resume_ends_the_stop() {
 /// Residual risk of groups 1–2: a `$FS` kept across a link cut must not make a sleep the
 /// controller entered unseen (reboot under its delay timer) look like Nova's.
 #[test]
-fn controller_rebooted_asleep_during_a_cut_is_an_external_stop() {
+fn controller_rebooted_asleep_during_a_cut_is_an_unexplained_stop() {
     let mut h = charging();
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.advance(5000);
@@ -279,13 +283,13 @@ fn controller_rebooted_asleep_during_a_cut_is_an_external_stop() {
     let _lost = h.ctl.boot(h.now, true);
     h.ctl.mute = false;
     h.advance_until(20_000, |h| h.health() == Health::Up);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
     // Nothing ends it while the mode is left alone.
     let from = h.sent.len();
     h.advance(180_000);
     assert_eq!(h.count(from, "FE"), 0);
-    assert_eq!(h.status(), EXTERNAL);
-    // Off → Normal is an explicit resume (Q1 reversed 2026-12-13): one `$FE`.
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    // Off → Normal is an explicit resume: one `$FE`.
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(10_000);
     assert_eq!(h.count(from, "FE"), 1);
@@ -315,18 +319,18 @@ fn pause_from_before_a_cut_does_not_explain_a_later_sleep() {
     assert_eq!(h.ch.link().snapshot().run_command, None);
     let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     let from = h.sent.len();
     h.advance(180_000);
-    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    assert_eq!(h.wakes_from(from).count(), 0);
 }
 
-/// A reboot whose `$AT 00` boot marker is lost: the sleeping state found after it is not
-/// attributed to the `$FS` re-sent after `$AB`.
+/// A reboot whose `$AT 00` boot marker is lost: the `$FS` sent again after `$AB` explains the sleep
+/// (change `m4-unlock-every-pause`, D1), so the pause stays Nova's.
 #[test]
-fn reboot_without_boot_marker_is_an_external_stop() {
+fn reboot_without_boot_marker_keeps_novas_pause() {
     let mut h = charging();
-    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.set_installer_max(0);
     h.advance(5000);
     let boot = h.ctl.boot(h.now, true);
     // Drop the `$AT 00` line.
@@ -337,7 +341,7 @@ fn reboot_without_boot_marker_is_an_external_stop() {
         .collect();
     h.inject(kept.as_bytes());
     h.advance(5000);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
 }
 
 // ---- 5.2 pause, resume, dwell ------------------------------------------------------------
@@ -355,7 +359,7 @@ fn scenario_user_pause() {
 }
 
 #[test]
-fn scenario_user_resumes_an_external_stop() {
+fn scenario_user_resumes_after_a_sleep_that_nova_cannot_explain() {
     let mut h = charging_local_button();
     local_stop(&mut h);
     h.advance(MIN_OFF_MS);
@@ -375,7 +379,7 @@ fn scenario_user_resumes_an_external_stop() {
 }
 
 #[test]
-fn scenario_resume_cancelled_by_a_closing_gate() {
+fn scenario_cancelled_resume_leaves_a_pause_of_nova() {
     let mut h = charging_local_button();
     local_stop(&mut h);
     h.advance(MIN_OFF_MS + 5000);
@@ -398,10 +402,18 @@ fn scenario_resume_cancelled_by_a_closing_gate() {
     }
     assert!(h.ch.state(h.now).closed.contains(Gate::ControllerFault));
     h.pump();
-    h.advance(300_000);
+    h.advance_until(10_000, |h| h.ch.state(h.now).closed.is_empty());
+    let opened = h.now;
     assert_eq!(h.count(from, "FE"), 0, "{:?}", h.control_frames_from(from));
-    assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), EXTERNAL, "only a resume ends it");
+    let state = h.ch.state(opened);
+    assert_eq!(state.status, by_nova(PauseCause::Gate));
+    let dwell_end = opened + u64::from(DEFAULT_RESUME_DWELL_MS);
+    assert!(state.resume_at_ms.is_some_and(|at| at <= dwell_end));
+    h.advance(300_000);
+    let fe = fe_times(&h, from);
+    assert_eq!(fe.len(), 1, "{:?}", h.control_frames_from(from));
+    assert!(Some(fe[0]) >= state.resume_at_ms);
+    assert_eq!(h.ctl.state, 0x03);
 }
 
 #[test]
@@ -690,7 +702,7 @@ fn scenario_controller_reboot_inside_the_minimum_off_time_keeps_the_lock() {
 
 // ---- review fixes ------------------------------------------------------------------------
 
-/// Review B1: a link flap does not turn Nova's own pause into an external stop. Mode Off,
+/// Review B1: a link flap does not turn Nova's own pause into an unexplained stop. Mode Off,
 /// then a cut until the link is down and a resync: the pause is still Nova's, and Normal
 /// resumes it with `$FE`.
 #[test]
@@ -761,38 +773,6 @@ fn scenario_power_restore_with_the_boot_lock() {
     assert_eq!(h.ch.state(h.now).resume_at_ms, None);
 }
 
-/// Review S1: a resumed external stop whose resume a closing gate cancelled sleeps with
-/// nothing of Nova's holding it: "paused externally" (a `Resume` ends it), not "paused by
-/// Nova (gate)".
-#[test]
-fn scenario_cancelled_resume_leaves_an_external_stop() {
-    let mut h = charging_local_button();
-    local_stop(&mut h);
-    h.advance(MIN_OFF_MS + 5000);
-    h.ctl.at_events = false;
-    let seen = h.ch.link().snapshot().state.unwrap().observed_at_ms;
-    h.jump(seen + 14_900 - h.now);
-    h.ch.command(h.now, Command::SetPermanentLimit { limit_ma: 10_000 })
-        .unwrap();
-    let from = h.sent.len();
-    h.ch.command(h.now, Command::Resume).unwrap();
-    h.resumes.push(h.now);
-    let chunks = h.send_one().expect("SC");
-    h.jump(200);
-    for c in chunks {
-        h.receive(&c);
-    }
-    h.pump();
-    h.advance(120_000);
-    assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), EXTERNAL);
-    assert_eq!(h.ch.state(h.now).resume_at_ms, None);
-    // The latch itself stays, not only the status (safety review of the Off → Normal
-    // change): a reboot into the boot lock is not released.
-    h.ctl.at_events = true;
-    reboot_into_the_boot_lock_stays_held(&mut h, from);
-}
-
 /// Review S2: Nova's own pause resumed after the dwell, the controller answers `$OK` to
 /// `$FE` but stays asleep. One `$FE` for the episode; the stop is then the controller's.
 #[test]
@@ -810,7 +790,7 @@ fn scenario_one_resume_per_decision() {
             h.control_frames_from(from)
         );
         assert_eq!(h.ctl.state, 0xFE);
-        assert_eq!(h.status(), EXTERNAL, "{reply:?}");
+        assert_eq!(h.status(), BY_USER, "{reply:?}");
         // A new decision sends one more.
         let from = h.sent.len();
         h.command(Command::Resume).unwrap();
@@ -886,7 +866,7 @@ fn scenario_user_pause_during_a_cut_after_a_local_wake() {
 }
 
 /// Safety review 6.6 item 4: from the `$OK` to `$FE` until the next state reading the
-/// status is "resuming", not "paused externally"; that reading decides.
+/// status is "resuming", not "user pause"; that reading decides.
 #[test]
 fn scenario_accepted_resume_reports_resuming_until_the_next_reading() {
     let mut h = charging();
@@ -913,7 +893,7 @@ fn scenario_accepted_resume_reports_resuming_until_the_next_reading() {
     }
     assert!(answered_fe, "{:?}", h.control_frames_from(0));
     h.advance(10_000);
-    assert_eq!(h.status(), EXTERNAL, "a later reading shows it asleep");
+    assert_eq!(h.status(), BY_USER, "a later reading shows it asleep");
 }
 
 /// Safety review 6.6 item 3: a `$FS` sent while the controller was last known in state A
@@ -1023,12 +1003,11 @@ fn scenario_wake_seen_after_a_cut_keeps_the_user_pause() {
 
 /// Code review C8 (D5 "first reading with no known previous state"): a reboot into the
 /// delay timer's sleep whose every byte is lost. The link detects the reboot (boot lock
-/// shown again), so the next reading has no known previous state: the sleep is an
-/// external stop even though Nova's `$FS` had been accepted. Since the owner reversed Q1
-/// (2026-12-13), Off → Normal ends it like `Resume`: one `$FE`. A Normal that does not
-/// leave Off does not (`scenario_lost_reboot_into_sleep_in_normal_needs_a_resume`).
+/// shown again), so the next reading has no known previous state and no `$FS` of this boot: the
+/// sleep is held under mode Off, and Off → Normal sends one `$FE`. In mode Normal it needs a
+/// resume (`scenario_lost_reboot_into_sleep_in_normal_needs_a_resume`).
 #[test]
-fn scenario_lost_reboot_into_sleep_reads_as_an_external_stop() {
+fn scenario_lost_reboot_into_sleep() {
     let mut h = charging();
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.advance(2000);
@@ -1038,8 +1017,14 @@ fn scenario_lost_reboot_into_sleep_reads_as_an_external_stop() {
     assert_eq!(h.ctl.state, 0xFE, "the delay timer sleeps at boot");
     h.advance(1000);
     h.ctl.mute = false;
-    h.advance_until(20_000, |h| h.status() == EXTERNAL);
-    assert_eq!(h.status(), EXTERNAL, "first reading after a lost reboot");
+    let from = h.sent.len();
+    h.advance(2 * MIN_OFF_MS);
+    assert!(h
+        .events
+        .iter()
+        .any(|e| e.kind == EventKind::ControllerRebooted { lost_notice: true }));
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    assert_eq!(h.wakes_from(from).count(), 0);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(2 * MIN_OFF_MS);
@@ -1058,13 +1043,13 @@ fn scenario_lost_reboot_into_sleep_in_normal_needs_a_resume() {
     assert_eq!(h.ctl.state, 0xFE, "the delay timer sleeps at boot");
     h.advance(1000);
     h.ctl.mute = false;
-    h.advance_until(20_000, |h| h.status() == EXTERNAL);
-    assert_eq!(h.status(), EXTERNAL, "first reading after a lost reboot");
+    h.advance_until(20_000, |h| h.status() == BY_USER);
+    assert_eq!(h.status(), BY_USER, "first reading after a lost reboot");
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     let from = h.sent.len();
     h.advance(2 * MIN_OFF_MS);
-    assert_eq!(h.status(), EXTERNAL);
-    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    assert_eq!(h.status(), BY_USER);
+    assert_eq!(h.wakes_from(from).count(), 0);
     h.command(Command::Resume).unwrap();
     h.advance(2000);
     assert_eq!(h.count(from, "FE"), 1);
@@ -1074,7 +1059,7 @@ fn scenario_lost_reboot_into_sleep_in_normal_needs_a_resume() {
 /// Proptest seed of the 6.6 verification (spec "Pause ownership survives a link cut": a
 /// controller still sleeping after an answered `$FE` is a stop only a new resume ends).
 /// The wake's `$AT 03` is lost in a cut and the controller then sleeps by itself: Nova
-/// reads 0xFE right after its `$FE` was answered: an external stop. Leaving the mode alone
+/// reads 0xFE right after its `$FE` was answered: an unexplained stop. Leaving the mode alone
 /// (a replayed Normal included) keeps it; a later `Resume`, or Off then Normal (Q1
 /// reversed 2026-12-13), sends exactly one more `$FE`.
 #[test]
@@ -1094,11 +1079,11 @@ fn scenario_sleep_after_an_answered_resume_needs_a_resume() {
     h.ctl.mute = false;
     let at = h.ctl.sleep_by_itself(h.now, Cause::Own);
     h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(2 * MIN_OFF_MS);
-    assert_eq!(h.status(), EXTERNAL, "Normal → Normal is no resume");
+    assert_eq!(h.status(), BY_USER, "Normal → Normal is no resume");
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.advance(2000);
@@ -1284,31 +1269,26 @@ fn scenario_sleep_reported_while_the_link_is_down() {
     h.advance_until(20_000, |h| h.health() == Health::Up);
     h.advance(180_000);
     assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
-    assert_eq!(h.status(), EXTERNAL);
-    let from = h.sent.len();
-    h.command(Command::Resume).unwrap();
-    assert!(h.index_of(from, "SB").is_some());
-}
-
-/// Counterpart: no 0xFE read during the cut, and the controller comes back awake (0x00
-/// under its boot lock). The gate the cut closed cancelled the resume before its lost `$FE`
-/// got an answer, so the external stop is latched again and holds the lock, as it would
-/// hold a controller that came back asleep (change `m2-cancelled-wake-keeps-external-stop`;
-/// until then the resume "survived" here only because nothing held the lock). A new resume
-/// releases it.
-#[test]
-fn resume_during_a_cut_is_cancelled_by_the_gate_the_cut_closes() {
-    let mut h = resume_during_a_cut_then_lost_reboot();
-    let from = h.sent.len();
-    h.advance_until(20_000, |h| h.health() == Health::Up);
-    h.advance(180_000);
-    assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
-    assert_eq!(h.ctl.state, 0x00);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     let from = h.sent.len();
     h.command(Command::Resume).unwrap();
     h.advance(5000);
-    assert!(h.index_of(from, "SB").is_some());
+    assert_eq!((h.count(from, "SB"), h.count(from, "FE")), (1, 1));
+}
+
+/// Counterpart: no 0xFE read during the cut, and the controller comes back awake (0x00 under its
+/// boot lock). The gate that the cut closed cancelled the resume, whose lost `$FE` got no answer: the
+/// pause is Nova's own (change `m4-unlock-every-pause`, D2), so the charge starts once after the dwell.
+#[test]
+fn resume_during_a_cut_starts_after_the_dwell() {
+    let mut h = resume_during_a_cut_then_lost_reboot();
+    let from = h.sent.len();
+    h.advance_until(20_000, |h| h.health() == Health::Up);
+    let up = h.now;
+    h.advance(180_000);
+    assert_eq!(h.wakes_from(from).count(), 1);
+    let sb = h.sent[h.index_of(from, "SB").unwrap()].at_ms;
+    assert!(sb >= up + u64::from(DEFAULT_RESUME_DWELL_MS));
     assert_eq!(h.ctl.state, 0x03);
 }
 
@@ -1334,11 +1314,11 @@ fn scenario_button_sleep_after_a_seen_button_wake_under_the_boot_lock() {
     h.inject(&at);
     h.advance(10_000);
     assert_eq!(h.ctl.sleep_cause(), Some(Cause::Button));
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
     let from = h.sent.len();
     h.advance(180_000);
     assert_eq!(h.count(from, "SB") + h.count(from, "FE"), 0);
-    // Off → Normal is an explicit resume (Q1 reversed 2026-12-13).
+    // Off → Normal is an explicit resume.
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(10_000);
     assert!(h.index_of(from, "SB").is_some());
@@ -1374,7 +1354,7 @@ fn a_button_wake_under_the_boot_lock_is_paused_again() {
 /// above, but the second press is silent (its `$AT FE` repeats the last one sent) and
 /// Nova's `$SB` for Normal crosses it. The `$SB` only releases the lock of a sleeping
 /// controller; the next `$GS` shows the sleep after Nova's `$FS` outcome, which is an
-/// external stop, so no `$FE` follows.
+/// unexplained stop, so no `$FE` follows.
 #[test]
 fn sb_crossing_a_silent_button_sleep_is_followed_by_no_fe() {
     let mut h = charging_local_button();
@@ -1407,12 +1387,12 @@ fn sb_crossing_a_silent_button_sleep_is_followed_by_no_fe() {
         (h.ctl.state, h.ctl.sleep_cause()),
         (0xFE, Some(Cause::Button))
     );
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 /// The exception: Nova's `$FS` for mode Off is lost on a cut line (unconfirmed when the
 /// link drops), then the controller's `$AT FE` arrives while the link is still down. It
-/// reads as that `$FS` with its reply lost (D5 "Attribution"), not as an external stop.
+/// reads as that `$FS` with its reply lost (D5 "Attribution"), not as an unexplained stop.
 #[test]
 fn scenario_own_pause_reported_while_the_link_is_down() {
     let mut h = charging();
@@ -1432,6 +1412,35 @@ fn scenario_own_pause_reported_while_the_link_is_down() {
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(180_000);
     assert!(h.index_of(from, "FE").is_some());
+}
+
+/// Nova takes the sleep for the one of its own `$FS`, which it never saw settled: under mode Off
+/// nothing starts either way.
+#[test]
+fn scenario_own_pause_lost_then_a_reboot_into_the_boot_lock() {
+    let mut h = charging_local_button();
+    h.ctl.mute = true;
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance_until(20_000, |h| h.health() == Health::Down);
+    let _lost = h.ctl.sleep_by_itself(h.now, Cause::Own);
+    let _lost = h.ctl.reboot(h.now, 0x00);
+    assert!(h.ctl.boot_locked);
+    let at = h.ctl.press_button(h.now, false);
+    let vflags = String::from_utf8_lossy(&at);
+    assert!(vflags.starts_with("$AT fe"), "{vflags}");
+    let flags = vflags.split([' ', '^']).nth(4).unwrap();
+    assert!(u16::from_str_radix(flags, 16).unwrap() & 0x4000 != 0);
+    h.ctl.mute = false;
+    h.inject(&at);
+    let from = h.sent.len();
+    h.advance(3 * MIN_OFF_MS);
+    assert_eq!(h.health(), Health::Up);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
+    assert_eq!(h.wakes_from(from).count(), 0);
+    assert_eq!(h.ctl.state, 0xFE);
+    h.command(Command::SetMode(Mode::Normal)).unwrap();
+    h.advance(3 * MIN_OFF_MS);
+    assert_eq!(h.ctl.state, 0x03, "leaving Off starts it");
 }
 
 // ---- `m2-stop-while-resyncing`: the cut lasts until the link is synced or a reboot is handled
@@ -1464,7 +1473,7 @@ fn held_until_a_resume(h: &mut ChargerHarness) {
     h.set_installer_max(INSTALLER_MAX_MA);
     h.advance(2 * RESUME_AT_MS + MIN_OFF_MS);
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
-    assert_eq!((h.health(), h.status()), (Health::Up, EXTERNAL));
+    assert_eq!((h.health(), h.status()), (Health::Up, BY_USER));
     h.command(Command::Resume).unwrap();
     h.advance(5_000);
     assert_eq!(h.ctl.state, 0x03);
@@ -1487,7 +1496,7 @@ fn scenario_local_stop_during_the_resync_after_a_cut() {
 
 /// The first `$NK` of a probe is not final: the link waits 1 s and asks again.
 #[test]
-fn local_stop_after_a_refused_probe_is_external() {
+fn local_stop_after_a_refused_probe_is_held() {
     let mut h = local_wake_lost_on_a_cut();
     h.ctl.override_next("GV", Override::Nk(""));
     assert!(h.start_resync());
@@ -1499,7 +1508,7 @@ fn local_stop_after_a_refused_probe_is_external() {
 }
 
 #[test]
-fn local_stop_after_a_resync_that_failed_is_external() {
+fn local_stop_after_a_resync_that_failed_is_held() {
     let mut h = local_wake_lost_on_a_cut();
     assert!(h.start_resync());
     h.ctl.mute = true;
@@ -1511,7 +1520,7 @@ fn local_stop_after_a_resync_that_failed_is_external() {
 
 /// Only `$AB` leaves "unsupported": a stop before it is still one of the cut.
 #[test]
-fn local_stop_after_a_resync_that_ended_unsupported_is_external() {
+fn local_stop_after_a_resync_that_ended_unsupported_is_held() {
     let mut h = local_wake_lost_on_a_cut();
     h.ctl.override_next("GV", Override::Nk(""));
     h.ctl.override_next("GV", Override::Nk(""));
@@ -1544,12 +1553,12 @@ fn scenario_reboot_handled_during_the_resync_after_a_cut() {
     }
 }
 
-/// `$AB` with its `$AT 00` lost: the state before the sleep is not known, so the sleep of the
-/// `$FS` sent again is external, as without a cut ("External stops are respected").
+/// `$AB` with its `$AT 00` lost: the state before the sleep is not known, but the `$FS` sent again
+/// explains it, as without a cut (change `m4-unlock-every-pause`, D1).
 #[test]
 fn reboot_without_its_boot_report_during_the_resync_after_a_cut() {
     let mut h = charging();
-    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.set_installer_max(0);
     h.advance(5_000);
     h.ctl.mute = true;
     h.advance_until(20_000, |h| h.health() == Health::Down);
@@ -1560,7 +1569,10 @@ fn reboot_without_its_boot_report_during_the_resync_after_a_cut() {
     assert_eq!(h.sent[from].body, "FS", "sent again");
     h.advance(10_000);
     assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova));
-    assert_eq!((h.health(), h.status()), (Health::Up, EXTERNAL));
+    assert_eq!(
+        (h.health(), h.status()),
+        (Health::Up, by_nova(PauseCause::Gate))
+    );
 }
 
 #[test]
@@ -1655,10 +1667,10 @@ fn scenario_link_flap_over_a_pause_of_nova() {
     assert_eq!(h.ctl.state, 0x03);
 }
 
-// ---- Off → Normal resumes an external stop (owner decision 2026-12-13, Q1 reversed) ----
+// ---- Off → Normal ends an unexplained stop (owner decision 2026-12-13) --------------------
 
 /// The controller already sleeps when Nova starts with mode Normal persisted (another
-/// unit's Off, or an ESP-only reboot over a sleeping controller): an external stop.
+/// unit's Off, or an ESP-only reboot over a sleeping controller): an unexplained stop.
 fn nova_starts_over_a_sleeping_controller(mode: Mode) -> ChargerHarness {
     let mut ctl = at_events(FakeController::charging_v9());
     let _before_nova = ctl.sleep_by_itself(0, Cause::Own);
@@ -1669,14 +1681,18 @@ fn nova_starts_over_a_sleeping_controller(mode: Mode) -> ChargerHarness {
     let mut h = ChargerHarness::new(config(), settings, ctl);
     h.start();
     h.advance(5000);
-    assert_eq!(h.status(), EXTERNAL, "first reading 0xFE at start (D5)");
+    let cause = match mode {
+        Mode::Off => PauseCause::ModeOff,
+        _ => PauseCause::UserPause,
+    };
+    assert_eq!(h.status(), by_nova(cause), "first reading 0xFE at start");
     h
 }
 
 /// Bench report 2026-12-13 (L3, 4 MB board): Normal alone never resumed, nor did Off then
 /// Normal; only `Resume` did.
 #[test]
-fn scenario_normal_after_off_resumes_an_external_stop() {
+fn scenario_normal_after_off_with_the_controller_found_asleep() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
     let from = h.sent.len();
     // Nobody touches the mode: respected, a replayed Normal included.
@@ -1684,7 +1700,7 @@ fn scenario_normal_after_off_resumes_an_external_stop() {
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     h.advance(MIN_OFF_MS);
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.advance(MIN_OFF_MS + 10_000);
     assert_eq!(h.count(from, "FE"), 0);
@@ -1700,7 +1716,7 @@ fn scenario_normal_after_off_resumes_an_external_stop() {
 /// Same, with Normal inside the minimum off time (here Nova's start window): accepted, the
 /// resume deferred to the end of the window, then exactly one `$FE`.
 #[test]
-fn scenario_normal_after_off_resumes_an_external_stop_after_the_min_off_time() {
+fn normal_after_off_resumes_after_the_min_off_time() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
@@ -1714,10 +1730,10 @@ fn scenario_normal_after_off_resumes_an_external_stop_after_the_min_off_time() {
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// Mode Off persisted at Nova's start over a sleeping controller: the external stop
+/// Mode Off persisted at Nova's start over a sleeping controller: the unexplained stop
 /// latches while the mode is already Off, and Normal then resumes it.
 #[test]
-fn scenario_normal_after_a_persisted_off_resumes_an_external_stop() {
+fn normal_after_a_persisted_off_resumes_once() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Off);
     h.advance(MIN_OFF_MS);
     let from = h.sent.len();
@@ -1727,12 +1743,10 @@ fn scenario_normal_after_a_persisted_off_resumes_an_external_stop() {
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// A gate closed at the moment of Normal (stale state, link silent): nothing is resumed and
-/// the external stop stays once the gate reopens. A controller reboot into its boot lock
-/// then shows the latch (status alone cannot: a sleep with nothing of Nova's holding it
-/// reads "paused externally" anyway): the lock is not released.
+/// A gate closed at the moment of Normal (stale state, link silent): the pause ends, and the charge
+/// starts by the rules of Nova's own pause, after the dwell.
 #[test]
-fn scenario_normal_after_off_with_a_closed_gate_keeps_the_external_stop() {
+fn scenario_normal_after_off_with_a_closed_gate() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
     h.command(Command::SetMode(Mode::Off)).unwrap();
     h.advance(MIN_OFF_MS);
@@ -1745,25 +1759,18 @@ fn scenario_normal_after_off_with_a_closed_gate_keeps_the_external_stop() {
     assert!(!h.ch.state(h.now).closed.is_empty(), "a gate is closed");
     h.ctl.mute = false;
     h.advance_until(30_000, |h| h.ch.state(h.now).closed.is_empty());
+    let opened = h.now;
+    assert_eq!(h.count(from, "FE"), 0);
     h.advance(3 * MIN_OFF_MS);
-    assert_eq!(h.status(), EXTERNAL);
-    reboot_into_the_boot_lock_stays_held(&mut h, from);
+    let fe = fe_times(&h, from);
+    assert_eq!(fe.len(), 1, "{fe:?}");
+    // The gate opened in the last 10 ms.
+    assert!(fe[0] + 10 >= opened + u64::from(DEFAULT_RESUME_DWELL_MS));
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// The controller reboots into 0x00 under its boot lock: an external stop still latched
-/// holds it (D5: a reboot clears neither latch), so neither `$SB` nor `$FE` follows.
-fn reboot_into_the_boot_lock_stays_held(h: &mut ChargerHarness, from: usize) {
-    let boot = h.ctl.boot(h.now, false);
-    h.inject(&boot);
-    assert!(h.ctl.boot_locked);
-    h.advance(3 * MIN_OFF_MS);
-    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
-    assert!(h.ctl.boot_locked);
-    assert_eq!(h.status(), EXTERNAL);
-}
-
-/// A fault at the moment of Normal closes a gate: no resume, and the external stop still
-/// holds the boot lock when the controller reboots out of the fault.
+/// A fault at the moment of Normal closes a gate: no resume during it. The choice has ended the pause,
+/// so a reboot out of the fault is followed by the usual start.
 #[test]
 fn scenario_normal_after_off_during_a_fault_resumes_nothing() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
@@ -1774,13 +1781,22 @@ fn scenario_normal_after_off_during_a_fault_resumes_nothing() {
     h.inject(&fault);
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     assert!(h.ch.state(h.now).closed.contains(Gate::ControllerFault));
-    h.advance(10_000);
-    reboot_into_the_boot_lock_stays_held(&mut h, from);
+    h.advance(60_000);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    let rebooted_at = h.now;
+    h.advance(3 * MIN_OFF_MS);
+    let woke = h.wakes_from(from).next().map(|s| s.at_ms);
+    assert!(
+        woke.is_some_and(|at| at >= rebooted_at + MIN_OFF_MS),
+        "{woke:?}"
+    );
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// A disabled controller (0xFF) at the moment of Normal: `Resume` would be refused, so Off
-/// → Normal resumes nothing either, and the external stop still holds the boot lock when
-/// the controller reboots.
+/// A disabled controller (0xFF) at the moment of Normal: `Resume` would be refused, so Off → Normal
+/// resumes nothing either while it lasts. A reboot ends it, and the usual start follows.
 #[test]
 fn scenario_normal_after_off_on_a_disabled_controller_resumes_nothing() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
@@ -1792,14 +1808,24 @@ fn scenario_normal_after_off_on_a_disabled_controller_resumes_nothing() {
     h.inject(&at);
     assert_eq!(h.status(), ChargeStatus::Disabled);
     h.command(Command::SetMode(Mode::Normal)).unwrap();
-    h.advance(10_000);
-    reboot_into_the_boot_lock_stays_held(&mut h, from);
+    h.advance(60_000);
+    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    let boot = h.ctl.boot(h.now, false);
+    h.inject(&boot);
+    let rebooted_at = h.now;
+    h.advance(3 * MIN_OFF_MS);
+    let woke = h.wakes_from(from).next().map(|s| s.at_ms);
+    assert!(
+        woke.is_some_and(|at| at >= rebooted_at + MIN_OFF_MS),
+        "{woke:?}"
+    );
+    assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// Off → Normal inside the minimum off time, its resume deferred: the line goes silent and
-/// a gate closes before the `$FE`. Safety review of the Off → Normal change (2026-12-13):
-/// the cancelled decision must leave the external stop latched.
-fn deferred_resume_cancelled_by_a_gate() -> (ChargerHarness, usize) {
+/// Off → Normal inside the minimum off time, its resume deferred: the line goes silent and a gate
+/// closes before the `$FE`.
+#[test]
+fn scenario_deferred_resume_cancelled_by_a_gate() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
@@ -1811,34 +1837,19 @@ fn deferred_resume_cancelled_by_a_gate() -> (ChargerHarness, usize) {
     assert!(h.now < MIN_OFF_MS, "the gate closes during the deferral");
     h.ctl.mute = false;
     h.advance_until(30_000, |h| h.ch.state(h.now).closed.is_empty());
-    h.advance(2 * MIN_OFF_MS);
-    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
-    assert_eq!(h.status(), EXTERNAL);
-    (h, from)
-}
-
-#[test]
-fn scenario_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
-    let (mut h, from) = deferred_resume_cancelled_by_a_gate();
-    reboot_into_the_boot_lock_stays_held(&mut h, from);
-}
-
-#[test]
-fn scenario_deferred_resume_cancelled_by_a_gate_then_off_normal_resumes() {
-    let (mut h, from) = deferred_resume_cancelled_by_a_gate();
-    h.command(Command::SetMode(Mode::Off)).unwrap();
-    h.advance(3000);
-    h.command(Command::SetMode(Mode::Normal)).unwrap();
-    h.advance(10_000);
-    assert_eq!(h.count(from, "FE"), 1);
+    let opened = h.now;
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
+    h.advance(3 * MIN_OFF_MS);
+    let fe = fe_times(&h, from);
+    assert_eq!(fe.len(), 1, "{fe:?}");
+    // The gate opened in the last 10 ms.
+    assert!(fe[0] + 10 >= opened + u64::from(DEFAULT_RESUME_DWELL_MS));
     assert_eq!(h.status(), ChargeStatus::Charging);
 }
 
-/// A pause replacing a deferred Off → Normal resume of an external stop keeps the stop
-/// latched (`RunLatches::pause`): a later Off → Normal with a gate closed only ends the
-/// pause, and nothing then releases the boot lock after a reboot.
+/// A pause replaces a deferred Off → Normal resume: only a new decision starts the charge.
 #[test]
-fn scenario_pause_over_a_deferred_resume_keeps_the_external_stop() {
+fn pause_over_a_deferred_resume_wins() {
     let mut h = nova_starts_over_a_sleeping_controller(Mode::Normal);
     let from = h.sent.len();
     h.command(Command::SetMode(Mode::Off)).unwrap();
@@ -1846,22 +1857,15 @@ fn scenario_pause_over_a_deferred_resume_keeps_the_external_stop() {
     h.command(Command::SetMode(Mode::Normal)).unwrap();
     assert_eq!(h.ch.state(h.now).resume_at_ms, Some(MIN_OFF_MS));
     h.command(Command::Pause).unwrap();
-    h.command(Command::SetMode(Mode::Off)).unwrap();
-    h.ctl.mute = true;
-    h.advance_until(30_000, |h| {
-        h.ch.state(h.now).closed.iter().any(|g| g != Gate::ModeOff)
-    });
-    h.command(Command::SetMode(Mode::Normal)).unwrap();
-    assert!(!h.ch.state(h.now).closed.is_empty(), "a gate is closed");
-    h.ctl.mute = false;
-    h.advance_until(30_000, |h| h.ch.state(h.now).closed.is_empty());
-    h.advance(2 * MIN_OFF_MS);
+    h.advance(3 * MIN_OFF_MS);
     assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
-    assert_eq!(h.status(), EXTERNAL);
-    reboot_into_the_boot_lock_stays_held(&mut h, from);
+    assert_eq!(h.status(), BY_USER);
+    h.command(Command::Resume).unwrap();
+    h.advance(5000);
+    assert_eq!(h.count(from, "FE"), 1);
 }
 
-// ---- change `m2-cancelled-wake-keeps-external-stop` ----------------------------------------
+// ---- a resume cancelled without a final answer -------------------------------------------
 
 /// How the `$FE` of a resume ends without a final answer before a gate closes.
 #[derive(Clone, Copy, Debug)]
@@ -1874,13 +1878,12 @@ enum UnansweredFe {
     BareNak,
 }
 
-/// An external stop, then a `Resume` (recorded in the harness like `ChargerHarness::command`
+/// An unexplained stop, then a `Resume` (recorded in the harness like `ChargerHarness::command`
 /// does), and frames taken until Nova's `$FE`, whose controller answer is returned unsent.
-fn resume_external_stop_until_fe(h: &mut ChargerHarness) -> (usize, Vec<Vec<u8>>) {
+fn resume_unexplained_stop_until_fe(h: &mut ChargerHarness) -> (usize, Vec<Vec<u8>>) {
     let from = h.sent.len();
     h.ch.command(h.now, Command::Resume).unwrap();
     h.resumes.push(h.now);
-    h.stop_resumes.push(h.now);
     loop {
         let chunks = h.send_one().expect("a frame before $FE");
         if h.sent.last().is_some_and(|s| s.body == "FE") {
@@ -1903,12 +1906,11 @@ fn installer_gate(h: &mut ChargerHarness, closed: bool) {
     );
 }
 
-/// Safety re-check of `m2-ota-not-while-charging` (task 8.3): the user resumes an external
-/// stop, its `$FE` gets no final answer, and a gate closes before the link sends it again.
-/// The gate's `$FS` is accepted with the controller still asleep. The stop must stay the
-/// controller's: "paused externally", and no `$FE` once the gate reopens.
+/// The user resumes an unexplained stop, its `$FE` gets no final answer, and a gate closes before the
+/// link sends it again, the controller still asleep: the pause is Nova's own, and one `$FE` follows the
+/// dwell once the gate reopens.
 #[test]
-fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
+fn scenario_gate_closed_after_an_unanswered_fe() {
     for case in [
         UnansweredFe::InFlight,
         UnansweredFe::TimedOut,
@@ -1917,7 +1919,7 @@ fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
         let mut h = charging_local_button();
         local_stop(&mut h);
         h.advance(MIN_OFF_MS + 5000);
-        assert_eq!(h.status(), EXTERNAL);
+        assert_eq!(h.status(), BY_USER);
         h.ctl.override_next(
             "FE",
             match case {
@@ -1925,7 +1927,7 @@ fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
                 _ => Override::Mute,
             },
         );
-        let (from, chunks) = resume_external_stop_until_fe(&mut h);
+        let (from, chunks) = resume_unexplained_stop_until_fe(&mut h);
         match case {
             UnansweredFe::InFlight => {}
             UnansweredFe::TimedOut => {
@@ -1943,36 +1945,20 @@ fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
         assert_ne!(rc.outcome, RunOutcome::Accepted, "{case:?}");
         assert_ne!(rc.outcome, RunOutcome::Refused, "{case:?}");
         installer_gate(&mut h, true);
-        // The gate's `$FS` is accepted with the controller asleep, then a `$GS` reads 0xFE.
-        // Design D1: the stop is latched at the cancel, so no instant reads "paused by Nova
-        // (gate)", neither before the `$FS` is answered nor between it and that reading.
-        assert_eq!(h.status(), EXTERNAL, "{case:?}: at the cancel");
+        let gate = by_nova(PauseCause::Gate);
+        assert_eq!(h.status(), gate, "{case:?}: at the cancel");
         for _ in 0..100 {
             h.advance(100);
-            assert_eq!(h.status(), EXTERNAL, "{case:?} at {}", h.now);
+            assert_eq!(h.status(), gate, "{case:?} at {}", h.now);
         }
         assert_eq!(h.count(from, "FE"), 1, "{case:?}");
-        assert_eq!(h.count(from, "FS"), 1, "{case:?}");
         assert_eq!(h.ctl.state, 0xFE, "{case:?}");
-        assert_eq!(
-            h.status(),
-            EXTERNAL,
-            "{case:?}: after the next 0xFE reading"
-        );
         installer_gate(&mut h, false);
+        let opened = h.now;
         h.advance(DEFAULT_RESUME_DWELL_MS as u64 + 120_000);
-        assert_eq!(
-            h.count(from, "FE"),
-            1,
-            "{case:?}: {:?}",
-            h.control_frames_from(from)
-        );
-        assert_eq!(h.status(), EXTERNAL, "{case:?}");
-        assert_eq!(h.ch.state(h.now).resume_at_ms, None, "{case:?}");
-        // Only a new resume decision ends it.
-        h.command(Command::Resume).unwrap();
-        h.advance(5000);
-        assert_eq!(h.count(from, "FE"), 2, "{case:?}");
+        let fe = fe_times(&h, from);
+        assert_eq!(fe.len(), 2, "{case:?}: {:?}", h.control_frames_from(from));
+        assert!(fe[1] >= opened + u64::from(DEFAULT_RESUME_DWELL_MS));
         assert_eq!(h.status(), ChargeStatus::Charging, "{case:?}");
     }
 }
@@ -1987,12 +1973,12 @@ fn scenario_lost_fe_that_did_wake_the_controller() {
     h.advance(MIN_OFF_MS + 5000);
     h.ctl.override_next("FE", Override::ReplyLost);
     // The answer (and any trailing `$AT`) is lost with the reply.
-    let (from, _lost) = resume_external_stop_until_fe(&mut h);
+    let (from, _lost) = resume_unexplained_stop_until_fe(&mut h);
     installer_gate(&mut h, true);
     // `Enable()` reaches 0x03 after 250 ms: its `$AT 03` is the next reading.
     h.jump(300);
     assert_eq!(h.ctl.state, 0x03);
-    assert_ne!(h.status(), EXTERNAL, "an active reading ends the stop");
+    assert_ne!(h.status(), BY_USER, "an active reading ends the stop");
     h.advance(10_000);
     assert_eq!(h.ctl.state, 0xFE);
     assert_eq!(h.status(), by_nova(PauseCause::Gate));
@@ -2074,7 +2060,7 @@ fn scenario_pause_after_a_wake_whose_relay_closure_was_not_seen() {
 fn scenario_sleep_after_a_wake_whose_relay_closure_was_not_seen() {
     let mut h = wake_with_an_unseen_closure();
     let _slept_at = own_sleep_read_by_a_poll(&mut h, Cause::DelayTimer);
-    assert_eq!((h.now, h.status()), (65_100, EXTERNAL));
+    assert_eq!((h.now, h.status()), (65_100, BY_USER));
     h.advance(70_000 - h.now);
     // 25.1 s left. Counted from the 0x00 reading it would be 20.1 s: refused too, so the
     // time left is what tells them apart.
@@ -2147,9 +2133,8 @@ fn pause_after_a_boot_lock_release_of_a_controller_last_read_asleep() {
     h.set_installer_max(0);
     h.advance_until(3000, |h| h.index_of(from, "FS").is_some());
     assert!(!h.ctl.drop_next_at, "the `$AT fe` was lost");
-    let frames = h.bodies_from(from);
-    assert_eq!(frames[..3], ["SC 16 V", "SB", "FS"], "no reading between");
-    let fs_at = h.sent[from + 2].at_ms;
+    let fs = h.index_of(from, "FS").unwrap();
+    let fs_at = h.sent[fs].at_ms;
     h.set_installer_max(32_000);
     assert_no_wake_for_one_off_time(&mut h, fs_at, "$FS");
 }
@@ -2206,7 +2191,7 @@ fn scenario_asleep_before_and_after_a_wake() {
         assert_eq!(h.ctl.state, 0x03, "the relay closed");
         assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
         let slept_at = own_sleep_read_by_a_poll(&mut h, Cause::DelayTimer);
-        assert_eq!((h.now, h.status()), (65_000, EXTERNAL));
+        assert_eq!((h.now, h.status()), (65_000, BY_USER));
         let from = h.sent.len();
         let what = format!("reply lost: {reply_lost}");
         assert_no_wake_for_one_off_time(&mut h, slept_at, &what);
@@ -2299,7 +2284,7 @@ fn ignored_wakes_delay_each_resume_by_one_off_time_only() {
             h.command(Command::Resume).unwrap();
             assert_eq!(h.count(from, "FE"), attempt);
             h.advance(5000);
-            assert_eq!(h.status(), EXTERNAL, "still asleep");
+            assert_eq!(h.status(), BY_USER, "still asleep");
             if delay_ms > 0 {
                 assert!(matches!(
                     h.command(Command::Resume),
@@ -2436,7 +2421,8 @@ fn controller_that_stays_in_state_0x00_after_a_fault_is_not_held() {
 
 /// A press or the delay timer wakes a sleeping controller at t = 99900 ms, with no command of
 /// Nova's: `Enable()` passes through 0x00, which a `$GS` reads at 100000 ms, and closes the
-/// relay at 100150 ms, its `$AT 03` lost. Returned at 102900 ms.
+/// relay at 100150 ms, its `$AT 03` lost. Returned at 100900 ms, before the link reads the 0x00 again
+/// to pause it.
 fn local_wake_with_an_unseen_closure(cause: Cause) -> ChargerHarness {
     let mut h = charging_local_button();
     h.advance(3000);
@@ -2444,7 +2430,7 @@ fn local_wake_with_an_unseen_closure(cause: Cause) -> ChargerHarness {
     h.advance(99_900 - h.now);
     assert!(h.ctl.wake_locally(h.now, cause));
     h.ctl.drop_next_at = true;
-    h.advance(3000);
+    h.advance(1000);
     assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
     assert_eq!(h.ctl.state, 0x03, "the relay closed");
     let read = h.ch.link().snapshot().state.unwrap();
@@ -2540,22 +2526,45 @@ const LOCAL_WAKES: [(Cause, bool); 3] = [
 fn gate_blip(h: &mut ChargerHarness) -> u64 {
     let from = h.sent.len();
     h.set_installer_max(0);
+    // At once, or once the `$FS` in flight has got no answer.
+    h.advance_until(2500, |h| h.index_of(from, "FS").is_some());
     let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
     h.set_installer_max(32_000);
     fs_at
 }
 
+/// The controller sleeps by itself, Nova's `$FS` for it is lost, and it is woken 100 ms later by the
+/// button or the delay timer with no report read: the relay is closed, the last reading 0xFE.
+fn silent_wake_before_novas_pause(cause: Cause, button_local: bool) -> ChargerHarness {
+    let mut h = if button_local {
+        charging_local_button()
+    } else {
+        charging()
+    };
+    h.ctl.override_next("FS", Override::Mute);
+    let at = h.ctl.sleep_by_itself(h.now, cause);
+    h.inject(&at);
+    h.advance(100);
+    assert!(h.ctl.wake_locally(h.now, cause));
+    h.ctl.drop_next_at = true;
+    h.advance(500);
+    assert!(!h.ctl.drop_next_at, "the `$AT 03` was lost");
+    assert_eq!(h.ctl.state, 0x03, "the relay closed");
+    assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+    h
+}
+
 #[test]
 fn scenario_pause_after_a_wake_of_which_nothing_was_read() {
     for (cause, button_local) in LOCAL_WAKES {
-        let mut h = silent_local_wake(cause, button_local, 0xFE);
-        assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFE);
+        let mut h = silent_wake_before_novas_pause(cause, button_local);
         let fs_at = gate_blip(&mut h);
         assert_no_wake_for_one_off_time(&mut h, fs_at, "gate");
 
-        let mut h = silent_local_wake(cause, button_local, 0xFE);
+        let mut h = silent_wake_before_novas_pause(cause, button_local);
         let from = h.sent.len();
         h.command(Command::Pause).unwrap();
+        h.advance_until(2500, |h| h.index_of(from, "FS").is_some());
         let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
         assert_no_wake_for_one_off_time(&mut h, fs_at, "user pause");
     }
@@ -2607,9 +2616,10 @@ fn sleep_after_a_charge_that_started_unseen_from_state_a() {
 fn pause_after_a_silent_wake_from_disabled() {
     let mut h = silent_local_wake(Cause::Button, true, 0xFF);
     assert_eq!(h.ch.link().snapshot().state.unwrap().value, 0xFF);
+    let from = h.sent.len();
     h.advance(105_200 - h.now);
-    // `$GS` at 105000 read 0x03: the ordinary rule. Now the same with a 0x00 read.
-    let fs_at = gate_blip(&mut h);
+    // `$GS` at 105000 read 0x03, during a pause: the ordinary rule. Now with a 0x00 read.
+    let fs_at = h.sent[h.index_of(from, "FS").expect("FS")].at_ms;
     assert_no_wake_for_one_off_time(&mut h, fs_at, "0x03 read");
 
     let mut h = charging_local_button();

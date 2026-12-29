@@ -7,10 +7,10 @@ mod link_support;
 
 use charger_support::house::{House, Sun};
 use charger_support::week::{at, car, night, press, shed, DAY, HEAVY, NIGHT};
-use charger_support::{by_nova, ChargerHarness, EXTERNAL};
+use charger_support::{ChargerHarness, BY_USER};
 use evse_core::charger::{
-    ButtonAction, ChargeStatus, Command, EventKind, LimitValue, Mode, PauseCause, Rejected,
-    RfidAccess, RfidPolicy, TapEffect, MIN_OFF_MS,
+    ButtonAction, ChargeStatus, Command, EventKind, LimitValue, Mode, Rejected, RfidAccess,
+    RfidPolicy, TapEffect, MIN_OFF_MS,
 };
 use evse_core::constraints::{ControllerTarget, Gate, Gates};
 use link_support::{without_boot_notice, FakeController, FrontButton, Override};
@@ -19,7 +19,6 @@ use TapEffect::{Ignored, Started, Stopped};
 
 const A: u8 = 3;
 const B: u8 = 7;
-const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 /// Past the minimum off time and the readings after it.
 const RESTED_MS: u64 = MIN_OFF_MS + 5_000;
 
@@ -858,16 +857,16 @@ fn a_badge_start_under_load_shedding_is_kept() {
     assert_eq!(fe(&house, from), 1);
 }
 
-/// The start ends an external stop, although a cancelled start would give it back.
+/// The start ends an unexplained stop, although a cancelled start would give it back.
 #[test]
-fn a_badge_start_under_load_shedding_ends_an_external_stop() {
+fn a_badge_start_under_load_shedding_ends_an_unexplained_stop() {
     let mut house = charging();
     house.stop_by_itself();
     house.run(RESTED_MS);
     shed(&mut house);
     house.sun(HEAVY);
     house.run(30_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     let from = house.h.sent.len();
     assert_eq!(house.h.tap(A), Started);
     house.stays_asleep(600_000);
@@ -882,17 +881,17 @@ fn a_badge_start_under_load_shedding_ends_an_external_stop() {
 /// The power is short in the 30 s that defer the start.
 #[test]
 fn a_deferred_badge_start_outlives_load_shedding() {
-    for external in [false, true] {
+    for unexplained in [false, true] {
         let mut house = charging();
         shed(&mut house);
-        if external {
+        if unexplained {
             house.stop_by_itself();
         } else {
             assert_eq!(house.h.tap(A), Stopped);
         }
         house.run(5_000);
         let from = house.h.sent.len();
-        assert_eq!(house.h.tap(A), Started, "{external}");
+        assert_eq!(house.h.tap(A), Started, "{unexplained}");
         house.run(5_000);
         house.sun(HEAVY);
         house.run(1_000);
@@ -900,7 +899,7 @@ fn a_deferred_badge_start_outlives_load_shedding() {
         house.stays_asleep(120_000);
         house.sun(DAY);
         house.starts_once(from, 300_000);
-        assert_eq!(fe(&house, from), 1, "{external}");
+        assert_eq!(fe(&house, from), 1, "{unexplained}");
     }
 }
 
@@ -927,10 +926,10 @@ fn an_unanswered_badge_start_outlives_load_shedding() {
     assert_eq!(fe(&house, from), 1);
 }
 
-/// An update or a link cut in the 30 s that defer the start cancels it: the external stop is back,
-/// the permission stays, and the same badge starts.
+/// An update or a link cut in the 30 s that defer the start leaves Nova's own pause: the permission
+/// stays, and the charge starts once.
 #[test]
-fn a_cancelled_badge_start_gives_the_external_stop_back() {
+fn a_badge_start_outlives_an_update_or_a_cut() {
     for cut in [false, true] {
         let mut house = charging();
         house.stop_by_itself();
@@ -945,13 +944,10 @@ fn a_cancelled_badge_start_gives_the_external_stop_back() {
             house.run(1_000);
             house.h.hold_for_update(0);
         }
-        house.run(120_000);
         assert_eq!(fe(&house, from), 0, "{cut}");
-        assert_eq!(house.h.status(), EXTERNAL, "{cut}");
         assert_eq!(house.h.access(), RfidAccess::Granted, "{cut}");
-        let from = house.h.sent.len();
-        assert_eq!(house.h.tap(A), Started, "{cut}");
-        house.starts_once(from, 1_000);
+        house.starts_once(from, 120_000);
+        assert_eq!(fe(&house, from), 1, "{cut}");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Session limits under random sun, commands, presses, wakes, faults, plugs and cuts, in the three
 //! modes (change `m2-session-limits`, group 1): INV1, INV2, INV4, INV5, INV9. Every frame and every
 //! state also meet the oracles of `charger_support`: `charger_support::limit` follows the limit, and
-//! no `$FE` or `$SB` leaves while it is reached, nor during a user pause or an external stop, but
+//! no `$FE` or `$SB` leaves while it is reached, nor during a user pause or an unexplained stop, but
 //! the release of the boot lock (`charger_support::unlock`), which wakes nothing. INV3 with restarts of
 //! Nova, from copies of the limit and of the meter as old as they may be. L1.
 mod charger_support;
@@ -12,7 +12,7 @@ use charger_support::crash::Blind;
 use charger_support::flash::{LIMIT_AGE_MS, METER_AGE_MS};
 use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::limit::Restarts;
-use charger_support::{by_nova, config};
+use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
     PausedBy, Rejected,
@@ -248,21 +248,11 @@ struct Met {
     command_refused: u32,
     press_refused: u32,
     off_while_reached: u32,
-    /// A limit set, replaced or removed during a user pause, during an external stop.
+    /// A limit set, replaced or removed during a user pause.
     during_user_pause: u32,
-    during_external_stop: u32,
-    /// The boot lock released under a reached limit, by the lack of sun alone.
+    /// The boot lock released under a reached limit, during any other pause.
     unlocked_reached: u32,
-    unlocked_by_sun: u32,
-}
-
-fn held_by(house: &House) -> Option<PausedBy> {
-    match house.h.status() {
-        ChargeStatus::Paused {
-            by: by @ (PausedBy::External | PausedBy::Nova(PauseCause::UserPause)),
-        } => Some(by),
-        _ => None,
-    }
+    unlocked_otherwise: u32,
 }
 
 fn reached(house: &House) -> bool {
@@ -284,7 +274,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
     let before = reached(house);
     let times = house.h.limit.times_reached;
     let was_off = house.h.mode_off;
-    let held = held_by(house);
+    let paused = house.h.status() == BY_USER;
     let events = house.h.events.len();
     let unlocks = house.h.unlocks.len();
     let answer = run_op(house, op);
@@ -294,7 +284,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
     if after {
         met.unlocked_reached += unlocks;
     } else {
-        met.unlocked_by_sun += unlocks;
+        met.unlocked_otherwise += unlocks;
     }
     let times = (house.h.limit.times_reached - times) as u32;
     match house.h.ch.settings().mode {
@@ -343,11 +333,9 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
         Command::SetSessionLimit(_) | Command::ClearSessionLimit => {
             prop_assert_eq!(answer, Ok(()));
             prop_assert!(!after);
-            let Some(by) = held else { return Ok(()) };
-            prop_assert_eq!(held_by(house), Some(by));
-            match by {
-                PausedBy::External => met.during_external_stop += 1,
-                PausedBy::Nova(_) => met.during_user_pause += 1,
+            if paused {
+                prop_assert_eq!(house.h.status(), BY_USER);
+                met.during_user_pause += 1;
             }
         }
         _ => {}
@@ -357,7 +345,7 @@ fn step(house: &mut House, op: Op, met: &mut Met) -> Result<(), TestCaseError> {
 
 /// INV2: no wake while the limit is reached. INV4: an accepted resume of a reached limit
 /// leaves none, a refused one leaves it reached. INV5: a limit set, reached, replaced, removed or
-/// ended by an unplug never ends a user pause or an external stop. Longer by hand:
+/// ended by an unplug never ends a user pause. Longer by hand:
 /// `PROPTEST_CASES=20000`.
 #[test]
 fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
@@ -411,9 +399,8 @@ fn a_reached_limit_holds_until_a_resume_and_ends_nothing_else() {
     assert!(share(met.press_refused) > 0.003, "{met:?}");
     assert!(share(met.off_while_reached) > 0.02, "{met:?}");
     assert!(share(met.during_user_pause) > 0.1, "{met:?}");
-    assert!(share(met.during_external_stop) > 0.05, "{met:?}");
     assert!(share(met.unlocked_reached) > 0.02, "{met:?}");
-    assert!(share(met.unlocked_by_sun) > 0.02, "{met:?}");
+    assert!(share(met.unlocked_otherwise) > 0.02, "{met:?}");
 }
 
 /// Found by the property above: the resume starts the controller, which reboots unseen to its 32 A

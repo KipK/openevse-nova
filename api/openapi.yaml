@@ -813,7 +813,7 @@ paths:
     post:
       tags: [commands]
       operationId: resume
-      summary: End a user pause or an external stop
+      summary: End a user pause
       description: |
         Maps to `Resume`. Refused in mode Off, while any gate is closed, while the controller is
         disabled by someone else, and within 30000 ms of Nova's last pause (`too_soon`). During
@@ -886,7 +886,7 @@ paths:
         solar cap, no schedule gate, no goal. Every other cap and gate applies, and the mode does
         not change. It needs neither the time nor a connected vehicle. Sent while one runs, it
         replaces it. It is accepted when a resume would be, judged as if the Boost ran, and then
-        acts as a resume: it ends a user pause, an external stop and a reached session limit (one
+        acts as a resume: it ends a user pause and a reached session limit (one
         still counting stays). Within the minimum off time it is accepted and the start is
         deferred (`resume_in_ms`). The state shows it as `boost`. It is lost at a Nova restart.
       security: []
@@ -8245,12 +8245,12 @@ components:
             are as of that last snapshot, and `status: unknown` overrides them: a client must not read `link: up` as live then). `disabled` = controller disabled by someone else.
         paused_by:
           type: [string, "null"]
-          enum: [external, mode_off, user_pause, gate, min_off_time, resuming, null]
+          enum: [mode_off, user_pause, gate, min_off_time, resuming, null]
           description: |
-            Set when `kind` is `paused`. `external`: the controller stopped on its own (button,
-            delay timer, another firmware) or was found asleep at Nova start, unless Nova knows
-            that the pause was its own; it stays paused until a resume. The others are Nova's pauses:
+            Set when `kind` is `paused`.
             - `mode_off`, `user_pause`: held until the user changes them; `resume_in_ms` is null.
+              `user_pause` also covers a controller that went to sleep, or was found asleep at
+              Nova start, for a reason that Nova does not know: nobody may have paused it.
             - `gate`: a gate is closed, or the resume dwell after it reopened is running;
               `resume_in_ms` counts down the dwell once the gates are open, null while one is closed.
             - `min_off_time`: Nova holds the relay open for the 30000 ms minimum off time after
@@ -8461,7 +8461,7 @@ components:
           description: |
             Time until a pending resume is due: the end of the resume dwell (`paused_by` `gate`,
             once the gates are open) or of the 30000 ms minimum off time (`min_off_time`). Null
-            when no resume is pending: `mode_off`, `user_pause`, `external`, `resuming`, a closed
+            when no resume is pending: `mode_off`, `user_pause`, `resuming`, a closed
             gate, or not paused. Shown as a countdown.
         button_owned:
           type: boolean

@@ -180,7 +180,6 @@ enum State {
     HomePower,
     TooLow,
     Starting,
-    ControllerPause,
     Disabled,
 }
 
@@ -209,7 +208,6 @@ static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
     ["Home power high", "Delestage"],
     ["Current too low", "Courant trop bas"],
     ["Starting soon", "Reprise bientot"],
-    ["Paused (charger)", "Pause (borne)"],
     ["Disabled", "Desactivee"],
 ];
 
@@ -304,9 +302,6 @@ fn pause(by: PausedBy, inputs: &Inputs) -> State {
         || closed(Gate::InstallerConfigInvalid)
     {
         State::SeePage
-    } else if by == PausedBy::External {
-        // Only a resume ends it: nothing below would.
-        State::ControllerPause
     } else if inputs.access == RfidAccess::Waiting {
         // One tap ends this wait, and a reached limit too: it comes before one.
         State::TapBadge
@@ -387,7 +382,7 @@ fn change_line(inputs: &Inputs, french: bool) -> Option<Line> {
         facts.status,
         ChargeStatus::Disabled
             | ChargeStatus::Paused {
-                by: PausedBy::External | PausedBy::Nova(PauseCause::UserPause)
+                by: PausedBy::Nova(PauseCause::UserPause)
             }
     ) || facts.closed.contains(Gate::SessionLimit)
         || (schedule.goal_reached && facts.status != ChargeStatus::Disconnected);

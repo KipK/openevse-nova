@@ -267,7 +267,7 @@ pub enum Command {
     ClearSessionLimit,
     /// Transient: pause until a resume, never persisted.
     Pause,
-    /// Transient: end a user pause or an external stop.
+    /// Transient: end a user pause, or a sleep that Nova cannot explain.
     Resume,
     /// Transient: a resume, then the charge of mode Normal in mode Solar or Scheduled, for this long;
     /// `None`: until the vehicle is unplugged. Replaces the Boost that runs.
@@ -341,6 +341,8 @@ pub enum LinkStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseCause {
     ModeOff,
+    /// Held until a resume: asked by the user, or a sleep of the controller that Nova cannot
+    /// explain (change `m4-unlock-every-pause` D1).
     UserPause,
     /// A closed gate, or the dwell after it reopened (`resume_at_ms` while it runs).
     Gate,
@@ -354,10 +356,6 @@ pub enum PauseCause {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PausedBy {
-    /// The controller stopped on its own (button, delay timer, another firmware), was
-    /// found sleeping at Nova start, or sleeps with nothing of Nova's holding it (e.g. its
-    /// `$FE` was refused); held until a resume (design D5, D9).
-    External,
     Nova(PauseCause),
 }
 

@@ -6,7 +6,7 @@ mod charger_support;
 mod link_support;
 
 use charger_support::house::{controller, option_on, House, Sun};
-use charger_support::{by_nova, config, EXTERNAL};
+use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
     Rejected, SessionLimitView,
@@ -16,7 +16,6 @@ use rapi::link::Health;
 use LimitValue::{DurationS, EnergyWh};
 
 const BY_GATE: ChargeStatus = by_nova(PauseCause::Gate);
-const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 const NJ_PER_WH: u64 = 3_600_000_000_000;
 
 /// 32 A on three phases, 22 kW, for a minute, the vehicle shown by the EV-connected flag too.
@@ -560,9 +559,9 @@ fn scenario_resume_before_the_limit_is_reached() {
 #[test]
 fn one_resume_ends_the_limit_and_the_pause_on_top_of_it() {
     for by_press in [false, true] {
-        for external in [false, true] {
+        for unexplained in [false, true] {
             let mut house = stopped_by_the_limit();
-            if external {
+            if unexplained {
                 let awake = house.h.ctl.wake_by_itself(house.h.now);
                 let asleep = house
                     .h
@@ -570,7 +569,7 @@ fn one_resume_ends_the_limit_and_the_pause_on_top_of_it() {
                     .sleep_by_itself(house.h.now, link_support::Cause::Own);
                 house.h.ch.handle_bytes(house.h.now, &awake);
                 house.h.inject(&asleep);
-                assert_eq!(house.h.status(), EXTERNAL);
+                assert_eq!(house.h.status(), BY_USER);
             } else {
                 house.command(Command::Pause);
             }

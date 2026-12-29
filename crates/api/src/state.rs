@@ -721,7 +721,6 @@ pub(crate) fn status(s: ChargeStatus) -> StatusDoc {
 /// resume waiting for the controller's answer have their own values (contract `Status`).
 fn paused_by(by: PausedBy) -> &'static str {
     match by {
-        PausedBy::External => "external",
         PausedBy::Nova(PauseCause::ModeOff) => "mode_off",
         PausedBy::Nova(PauseCause::UserPause) => "user_pause",
         PausedBy::Nova(PauseCause::Gate) => "gate",

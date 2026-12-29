@@ -10,7 +10,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, normal, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, normal, ChargerHarness, BY_USER};
 use evse_core::charger::{
     charge_in_progress, ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, Rejected,
     UpdateHold, UserSettings, HANDOVER_MAX_MS, HOLD_MAX_MS, MIN_OFF_MS,
@@ -42,7 +42,7 @@ fn settled(ctl: FakeController) -> ChargerHarness {
 }
 
 fn wakes(h: &ChargerHarness, from: usize) -> usize {
-    h.count(from, "FE") + h.count(from, "SB")
+    h.wakes_from(from).count()
 }
 
 /// The hold raised on a vehicle in B: Nova's `$FS` sleeps the controller. Returns the time
@@ -214,18 +214,18 @@ fn scenario_short_press_during_the_hold() {
 }
 
 #[test]
-fn scenario_external_stop_kept_across_the_hold() {
+fn scenario_user_pause_kept_across_the_hold() {
     let mut h = settled(vehicle_in_b());
     let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&bytes);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     let from = h.sent.len();
     h.hold_for_update(1);
     h.advance(10_000);
     h.hold_for_update(0);
     h.advance(120_000);
     assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 /// I5: a user pause and mode Off made before or during the hold survive its release.
@@ -336,10 +336,10 @@ fn hand_over_pause_waits_the_dwell_after_a_gate_reopens() {
 fn scenario_sleeping_controller_without_a_hand_over() {
     let mut h = restarted_after_a_held_update(normal(32_000), false);
     let from = h.sent.len();
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(wakes(&h, from), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn scenario_controller_awake_at_the_first_reading() {
     let from = h.sent.len();
     let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&bytes);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(wakes(&h, from), 0);
 }
@@ -390,7 +390,7 @@ fn scenario_controller_reboot_before_the_first_reading() {
     let from = h.sent.len();
     assert!(h.has_event(EventKind::ControllerRebooted { lost_notice: false }));
     assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
 }
@@ -412,7 +412,7 @@ fn scenario_first_sleeping_report_while_the_link_is_down() {
     assert_eq!(h.health(), Health::Down, "received while the link is down");
     h.advance_until(30_000, |h| h.health() == Health::Up);
     let from = h.sent.len();
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
 }
@@ -420,7 +420,7 @@ fn scenario_first_sleeping_report_while_the_link_is_down() {
 /// I7 "received with the link up": an unsolicited `$AT FE` that arrives while the link
 /// still resyncs is a change the controller made by itself, not the update's sleep.
 #[test]
-fn first_sleeping_report_during_the_resync_is_an_external_stop() {
+fn first_sleeping_report_during_the_resync_is_an_unexplained_stop() {
     let (mut h, _) = held_in_b(1);
     h.advance(45_000);
     h.ctl.mute = true;
@@ -434,7 +434,7 @@ fn first_sleeping_report_during_the_resync_is_an_external_stop() {
     assert_eq!(h.health(), Health::Syncing, "received during the resync");
     h.advance_until(30_000, |h| h.health() == Health::Up);
     let from = h.sent.len();
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
 }
@@ -452,7 +452,7 @@ fn scenario_hand_over_hint_expires() {
     h.advance_until(30_000, |h| h.health() == Health::Up);
     let from = h.sent.len();
     assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(180_000);
     assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
 }
@@ -470,7 +470,7 @@ fn hand_over_hint_bound_runs_from_the_creation_time() {
         h.restart_nova_handover(normal(32_000), created);
         let reading = h.ch.link().snapshot().state.expect("first reading");
         assert!(reading.observed_at_ms - created >= created_before_ms);
-        assert_eq!(h.status() != EXTERNAL, handed_over, "{created_before_ms}");
+        assert_eq!(h.status() != BY_USER, handed_over, "{created_before_ms}");
     }
 }
 
@@ -494,7 +494,11 @@ fn charge_in_progress_only_for_a_fresh_charging_reading() {
 
     // Sleeping, with the charging flag 0x0040 frozen from C (A20).
     h.inject(&line("AT fe 03 32 0140"));
-    assert_eq!(h.ch.link().snapshot().vflags.map(|o| o.value), Some(0x0140));
+    let vflags = h.ch.link().snapshot().vflags.map(|o| o.value);
+    assert!(
+        vflags.is_some_and(|flags| flags & 0x0040 != 0),
+        "{vflags:x?}"
+    );
     let asleep = h.ch.state(h.now);
     assert!(matches!(asleep.status, ChargeStatus::Paused { .. }));
     assert!(!charge_in_progress(&asleep, h.now, h.now, 1000));

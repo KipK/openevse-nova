@@ -7,7 +7,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, config, normal, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, config, normal, ChargerHarness, BY_USER};
 use evse_core::charger::{
     ChargeStatus, Command, EventKind, LinkStatus, Mode, PauseCause, Warning, MIN_OFF_MS,
 };
@@ -51,14 +51,14 @@ fn offered(h: &ChargerHarness) -> bool {
 }
 
 fn wakes(h: &ChargerHarness, from: usize) -> usize {
-    h.count(from, "FE") + h.count(from, "SB")
+    h.wakes_from(from).count()
 }
 
 /// No wake for 5 minutes, then a user's `Resume` ends the stop.
 fn stays_stopped_until_a_resume(h: &mut ChargerHarness) {
     let from = h.sent.len();
     h.advance(300_000);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     assert_eq!(wakes(h, from), 0, "{:?}", h.bodies_from(from));
     h.command(Command::Resume).unwrap();
     h.advance(5_000);
@@ -103,11 +103,11 @@ fn stale_reading() -> ChargerHarness {
     h
 }
 
-fn external_stop_then_gate() -> ChargerHarness {
+fn unexplained_stop_then_gate() -> ChargerHarness {
     let mut h = settled(vehicle_in_b());
     let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     close_gate(&mut h);
     h
 }
@@ -172,7 +172,7 @@ fn each_condition_alone_refuses_the_offer() {
     let cases: [Case; 9] = [
         ("link resyncing", resyncing, 0),
         ("stale reading", stale_reading, 1),
-        ("external stop", external_stop_then_gate, 1),
+        ("unexplained stop", unexplained_stop_then_gate, 1),
         ("user pause", || gate_then(Command::Pause), 1),
         ("mode Off", || gate_then(Command::SetMode(Mode::Off)), 1),
         ("pending resume", pending_resume, 1),
@@ -197,11 +197,11 @@ fn each_condition_alone_refuses_the_offer() {
 // ---- the offer -------------------------------------------------------------------------------
 
 #[test]
-fn scenario_external_stop_latched_before_the_gate_closed() {
+fn scenario_user_pause_held_before_the_gate_closed() {
     let mut h = settled(vehicle_in_b());
+    let from = h.sent.len();
     let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&at);
-    let from = h.sent.len();
     h.set_installer_max(0);
     for _ in 0..600 {
         assert!(!offered(&h), "at {}", h.now);
@@ -326,12 +326,11 @@ fn taken_over_pause_is_offered_once_this_run_confirmed_it() {
     assert_eq!(h.count(from, "FS"), 1);
     assert!(offered(&h));
     assert!(h.crash_nova());
-    assert_ne!(h.status(), EXTERNAL);
+    assert_ne!(h.status(), BY_USER);
 }
 
-/// An external stop, a user's resume refused by the controller (`$NK`), then the hold of an
-/// upload, whose `$FS` adopts the sleep: the status says "gate" until the next reading latches
-/// the external stop again.
+/// An unexplained stop, a user's resume refused by the controller (`$NK`), then the hold of an
+/// upload, whose `$FS` reaches the sleeping controller.
 fn hold_after_a_refused_resume() -> ChargerHarness {
     let mut h = settled(vehicle_in_b());
     let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
@@ -348,18 +347,22 @@ fn hold_after_a_refused_resume() -> ChargerHarness {
 }
 
 #[test]
-fn scenario_no_note_for_an_external_stop_after_a_refused_resume() {
+fn scenario_no_note_after_a_refused_resume() {
     // The restart before the next reading.
     let mut h = hold_after_a_refused_resume();
     assert!(!h.crash_nova());
     stays_stopped_until_a_resume(&mut h);
-    // No restart: never offered, up to and past the next reading.
+    // No restart: the resume is final (D2), so the next reading shows the pause of the hold.
     let mut h = hold_after_a_refused_resume();
-    for _ in 0..150 {
-        assert!(!offered(&h), "at {}", h.now);
-        h.advance(100);
-    }
-    assert_eq!(h.status(), EXTERNAL);
+    let accepted_ms = h.now;
+    h.advance_until(6_000, |h| {
+        let read_ms = h.ch.link().snapshot().status_sent_at_ms;
+        let read = read_ms.is_some_and(|at| at > accepted_ms);
+        assert_eq!(offered(h), read, "at {}", h.now);
+        read
+    });
+    assert!(offered(&h));
+    assert_eq!(h.status(), by_nova(PauseCause::Gate));
 }
 
 /// An update holds a running charge, then is given up without a switch.
@@ -428,7 +431,7 @@ fn scenario_controller_rebooted_while_nova_was_down() {
     let _ = h.ctl.boot(h.now, true);
     assert_eq!((h.ctl.state, h.ctl.boot_locked), (0xFE, true));
     assert!(h.crash_nova());
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.set_installer_max(32_000);
     stays_stopped_until_a_resume(&mut h);
 }
@@ -505,7 +508,7 @@ fn scenario_reply_lost() {
             assert!(warned(&h), "{button:?} {how:?}");
             assert_eq!(takeovers(&h), 3, "{button:?} {how:?}");
             assert!(!h.crash_nova());
-            assert_eq!(h.status(), EXTERNAL);
+            assert_eq!(h.status(), BY_USER);
         }
     }
 }
@@ -561,7 +564,7 @@ fn scenario_old_or_unknown_version() {
             assert!(warned(&h), "{version} {button:?}");
             assert_eq!(takeovers(&h), 2, "{version} {button:?}");
             assert!(!h.crash_nova());
-            assert_eq!(h.status(), EXTERNAL);
+            assert_eq!(h.status(), BY_USER);
         }
     }
 }
@@ -619,7 +622,7 @@ fn scenario_every_reply_lost_then_a_new_sync() {
 }
 
 /// The first answer of a sync is lost, and an `$AT` confirms the pause meanwhile: no offer until
-/// two refusals came, and a restart before it finds an external stop.
+/// two refusals came, and a restart before it finds an unexplained stop.
 #[test]
 fn scenario_restart_before_the_button_is_known() {
     let unknown = || {

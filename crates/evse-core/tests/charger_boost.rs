@@ -8,7 +8,7 @@ mod link_support;
 
 use charger_support::house::{option_on, House, Sun};
 use charger_support::week::*;
-use charger_support::{by_nova, config, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, config, ChargerHarness, BY_USER};
 use evse_core::charger::{
     BoostView, ButtonAction, Command, LimitValue, Mode, PauseCause, Rejected, UserSettings,
     BOOST_MAX_S, BOOST_MIN_S, MIN_OFF_MS,
@@ -194,9 +194,9 @@ fn scenario_after_a_user_pause() {
     boosted(house, boost(HOUR_S));
 }
 
-/// It ends an external stop too, like a resume.
+/// It ends an unexplained stop too, like a resume.
 #[test]
-fn a_boost_ends_an_external_stop() {
+fn a_boost_ends_an_unexplained_stop() {
     boosted(stopped(), boost(HOUR_S));
 }
 
@@ -591,7 +591,7 @@ fn scenario_boost_stopped_at_once() {
         Some(at(0, 19, 0)),
     );
     house.until(at(0, 19, 10));
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     // The next state reading is a second away at least.
     house.h.ctl.at_events = false;
     house.h.ctl.override_next("GS", Override::Mute);
@@ -679,7 +679,7 @@ fn scenario_off_during_the_start() {
     }
 }
 
-/// A Boost that ends an external stop, its `$FE` without an answer, then stopped 1 s later.
+/// A Boost that ends an unexplained stop, its `$FE` without an answer, then stopped 1 s later.
 fn stopped_without_an_answer() -> House {
     let mut house = stopped();
     let start = house.h.now;
@@ -690,7 +690,7 @@ fn stopped_without_an_answer() -> House {
     house.until_it(15_000, |house| house.closed() == [Gate::Schedule]);
     let took = house.h.now - start;
     assert!((14_000..=15_500).contains(&took), "{took}");
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), WAITS);
     house.h.ctl.clear_overrides();
     house
 }
@@ -698,11 +698,19 @@ fn stopped_without_an_answer() -> House {
 #[test]
 fn scenario_boost_stopped_no_answer() {
     let mut house = stopped_without_an_answer();
+    next_slot_starts(&mut house);
+}
+
+#[test]
+fn scenario_pause_after_the_boost() {
+    let mut house = stopped_without_an_answer();
+    house.command(Command::Pause);
     let from = house.h.sent.len();
     house.until(at(0, 22, 30));
-    assert_eq!(house.h.status(), EXTERNAL);
-    let starts = (house.h.count(from, "FE"), house.h.count(from, "SB"));
-    assert_eq!(starts, (0, 0));
+    assert_eq!((house.h.status(), house.wakes(from)), (BY_USER, 0));
+    house.command(Command::Resume);
+    house.run(1_000);
+    assert_eq!(house.h.count(from, "FE"), 1);
 }
 
 /// The Boost is over, so the resume is one made while Nova waits, by a command or a press.
@@ -729,8 +737,7 @@ fn scenario_resume_after_the_boost_was_stopped() {
     }
 }
 
-/// A resume that waits has ended the external stop for good: a slot whose `$FE` gets no answer gives
-/// nothing back, and the next one starts the charge.
+/// A slot whose `$FE` gets no answer leaves Nova's own pause, and the next one starts the charge.
 #[test]
 fn a_resume_that_outlived_a_start_waits_through_a_slot_without_an_answer() {
     let mut house = House::with_schedule(
@@ -766,9 +773,9 @@ fn a_resume_that_outlived_a_start_waits_through_a_slot_without_an_answer() {
     house.starts_once(from, 30_000);
 }
 
-/// A Boost is no such resume, on a start of the sun either: its end takes the start back.
+/// The start was asked for: once the Boost is over, it is the sun's to give.
 #[test]
-fn a_boost_during_a_start_by_the_sun_gives_the_stop_back() {
+fn a_boost_during_a_start_by_the_sun_leaves_the_sun_to_decide() {
     let mut house =
         House::with_schedule(stopped_car(), Mode::Solar, night(), DAY, Some(at(0, 12, 0)));
     house.until(at(0, 12, 10));
@@ -777,9 +784,13 @@ fn a_boost_during_a_start_by_the_sun_gives_the_stop_back() {
     house.command(boost(HOUR_S));
     house.command(Command::StopBoost);
     house.run(16_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(
+        (house.h.status(), house.closed()),
+        (WAITS, vec![Gate::BelowMinimum])
+    );
     house.h.ctl.clear_overrides();
-    house.stays_asleep(60_000);
+    let from = house.h.sent.len();
+    house.starts_once(from, 120_000);
 }
 
 #[test]
@@ -804,7 +815,7 @@ fn scenario_boost_stopped_before_the_start_command() {
         NIGHT,
         Some(at(0, 19, 0)),
     );
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     assert!(house.h.now < MIN_OFF_MS);
     let from = house.h.sent.len();
     house.command(boost(HOUR_S));

@@ -27,12 +27,12 @@ fn assert_paused(ex: &Exchange, by: &str, resume_in_ms: &str) {
 }
 
 #[test]
-fn paused_by_external_after_a_local_stop() {
+fn paused_by_user_pause_after_a_sleep_that_nova_cannot_explain() {
     let mut h = charging(FrontButton::Kept);
     let at = h.ctl.press_button(h.now, false);
     h.inject(&at);
-    let ex = get_state(&h, h.now, &context(), "paused_external");
-    assert_paused(&ex, r#""external""#, "null");
+    let ex = get_state(&h, h.now, &context(), "paused_after_a_local_stop");
+    assert_paused(&ex, r#""user_pause""#, "null");
 }
 
 #[test]

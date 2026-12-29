@@ -4,17 +4,16 @@
 //! observations the charger feeds in wire order (one received line at a time), on
 //! commands and on button presses. Nothing here reads a clock: times are passed in.
 //!
-//! - A transition into sleeping (0xFE) is Nova's when the latest `$FS` of the current
-//!   controller boot is pending, or answered (accepted or unconfirmed) with no state other
-//!   than sleeping (0x00 included) received after its outcome; otherwise it latches an
-//!   external stop. An `$AT FE` received from the moment the link goes down until it is
-//!   synced again or a controller reboot is handled latches one too, unless Nova's `$FS` was
-//!   still unsettled when the link dropped (task 6.7, `m2-stop-while-resyncing`). The first
-//!   observation after Nova starts, or after a controller reboot whose `$AT 00` boot marker
-//!   was not seen (lost `$AB`, or a reboot during a link cut detected by the link), has no
-//!   known previous state: a sleeping controller is then an external stop (owner decision
-//!   Q1). A link cut alone keeps the previous state and the run command: the latches
-//!   describe the controller, not the line (design D5, review B1).
+//! - Nova is the author of every pause (change `m4-unlock-every-pause`, D1). A transition into
+//!   sleeping (0xFE), or a first reading of it, is explained when the latest `$FS` of the
+//!   current controller boot is pending, or answered (accepted or unconfirmed) with no state
+//!   other than sleeping (0x00 included) received after its outcome. Any other one is held like
+//!   a user pause, until a resume. So is an `$AT FE` received from the moment the link goes
+//!   down until it is synced again or a controller reboot is handled, unless Nova's `$FS` was
+//!   still unsettled when the link dropped (`m2-stop-while-resyncing`). The first observation
+//!   after Nova starts has no `$FS` to explain it, but a hand-over hint can. A link cut alone
+//!   keeps the previous state and the run command: the latches describe the controller, not the
+//!   line (design D5, review B1).
 //! - The minimum off time (D11, as amended by the safety reviews) starts at Nova start, at
 //!   a `$FS` sent while the last known state was 0x01–0x03, at an observed 0x02/0x03 →
 //!   0xFE transition, and at a controller reboot while last known in 0x02/0x03 (its
@@ -55,7 +54,7 @@ fn relay_may_close(state: u8) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UserIntent {
     None,
-    /// Pause command or short press: hold until a resume.
+    /// Pause command, short press or a sleep that Nova cannot explain: hold until a resume.
     Pause,
     /// An explicit resume decision waiting for the controller.
     Resume,
@@ -89,25 +88,9 @@ enum ConsoleWake {
     Ended,
 }
 
-/// What an explicit resume replaces, kept to take the decision back before its `$FE` or
-/// `$SB` is sent (`Charger::hold_local_resume`).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BeforeResume {
-    external_stop: bool,
-    intent: UserIntent,
-}
-
-impl BeforeResume {
-    /// The resume ended a user pause or an external stop.
-    pub(crate) fn was_stopped(self) -> bool {
-        self.external_stop || self.intent == UserIntent::Pause
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RunLatches {
     pub(crate) nova_paused: bool,
-    pub(crate) external_stop: bool,
     pub(crate) intent: UserIntent,
     /// 0xFE was read since the latest user pause was accepted. Until then the wake that a
     /// reading shows may be older than the pause (its `$AT` lost or not sent yet) and does
@@ -122,9 +105,6 @@ pub(crate) struct RunLatches {
     boot_marker: bool,
     /// Start of the minimum off time window.
     off_since_ms: u64,
-    /// Nova's `$FE` got `$OK` and no state was read since: the status stays "resuming"
-    /// until the controller shows whether it woke (safety review 6.6 item 4).
-    wake_reply_pending: bool,
     /// Nova's `$FE` got a final answer (`$OK` or `$NK`) and no state was read since.
     wake_answered: bool,
     /// The link went down and no state was read since: a wake first seen after the cut may
@@ -158,16 +138,6 @@ pub(crate) struct RunLatches {
     /// First of the latest 0xFE readings in a row that show the relay still closed (see
     /// [`RunLatches::asleep_with_the_relay`]).
     asleep_closed_since_ms: Option<u64>,
-    /// The pending resume decision ended an external stop and its `$FE` has no final
-    /// answer yet (not taken, in flight, timed out or answered by a bare `$NK`): a decision
-    /// dropped before that (closing gate, Off, a pause) latches the stop again, so a
-    /// cancelled resume cannot leave a sleeping controller with nothing holding it, whose
-    /// boot lock a later reboot would see released (safety review of the Off → Normal
-    /// change, 2026-12-13), or whose sleep the gate's `$FS` would make Nova's (change
-    /// `m2-cancelled-wake-keeps-external-stop`). A `$FE` that woke the controller is shown
-    /// by the next reading, whose active state ends the stop again. Kept across `$SB`: a
-    /// released lock is not a wake of a sleeping controller.
-    resume_ends_stop: bool,
     /// A console `$FE` was taken: a wake read from then until the first reading after its
     /// exchange ended is the console's, not a local resume (see [`RunLatches::on_state`]).
     console_wake: ConsoleWake,
@@ -179,20 +149,17 @@ impl RunLatches {
     pub(crate) fn new(now_ms: u64) -> RunLatches {
         RunLatches {
             nova_paused: false,
-            external_stop: false,
             intent: UserIntent::None,
             asleep_since_pause: false,
             prev_state: None,
             boot_marker: false,
             off_since_ms: now_ms,
-            wake_reply_pending: false,
             wake_answered: false,
             wake_unconfirmed: false,
             closure_unseen: false,
             asleep_closed_since_ms: None,
             after_cut: false,
             in_cut: false,
-            resume_ends_stop: false,
             console_wake: ConsoleWake::None,
         }
     }
@@ -227,28 +194,37 @@ impl RunLatches {
         self.in_cut = false;
     }
 
+    /// Hold a sleep that nothing of Nova's explains: a user pause that was read asleep, so a press
+    /// that wakes the controller still ends it. A pending resume decision has no effect.
+    fn hold_unexplained_sleep(&mut self) {
+        self.intent = UserIntent::Pause;
+        self.nova_paused = true;
+    }
+
+    /// The last reading showed the controller asleep.
+    pub(crate) fn read_asleep(&self) -> bool {
+        self.prev_state == Some(STATE_SLEEPING)
+    }
+
     /// A 0xFE reading received while the link is down or resyncs after that (`in_cut`), after
     /// [`RunLatches::on_state`]. Only an unsolicited `$AT` arrives then (no command of a
     /// resync changes what it tells, and the `$GS` comes with the link synced or a reboot
     /// handled), and a controller sends one only for a change of its own: it slept by itself
-    /// during the cut, even when Nova's last reading was 0xFE already, e.g. a press after a
-    /// reboot Nova cannot detect (task 6.7). It latches an external stop and cancels a pending
-    /// resume, unless Nova's `$FS` was still unsettled when the link dropped (pending, or
-    /// unconfirmed with no other state read since): that is the `$AT` of its own pause.
-    /// The other source of such an `$AT`, a vehicle plugged or unplugged while asleep
-    /// (v9 `Update()`), also latches one: the conservative side. Without such a reading, a
-    /// resume accepted during a cut stands until a gate closes; the gate the cut closes
-    /// then cancels it, its `$FE` unanswered, and latches the stop again
-    /// (`resume_ends_stop`).
-    pub(crate) fn sleep_reported_while_down(&mut self, rc: Option<RunCommand>) {
-        let own_pause_unsettled = rc.is_some_and(|rc| {
-            rc.op == RunOp::Sleep
-                && matches!(rc.outcome, RunOutcome::Pending | RunOutcome::Unconfirmed)
-                && !rc.not_asleep_after_outcome
-        });
-        if !own_pause_unsettled {
-            self.external_stop = true;
-            self.cancel_resume();
+    /// during the cut. Two of them are not held: the `$AT` of Nova's own pause, whose `$FS` was
+    /// still unsettled when the link dropped, and the one of a vehicle plugged or unplugged while
+    /// asleep (v9 `Update()`). `was_asleep`: the reading before was 0xFE already; where no press
+    /// can act, only that vehicle explains the report.
+    pub(crate) fn sleep_reported_while_down(
+        &mut self,
+        rc: Option<RunCommand>,
+        was_asleep: bool,
+        no_local_press: bool,
+    ) {
+        let own_pause_unsettled =
+            nova_stop(rc) && rc.is_some_and(|rc| rc.outcome != RunOutcome::Accepted);
+        let vehicle_moved = was_asleep && no_local_press;
+        if !own_pause_unsettled && !vehicle_moved {
+            self.hold_unexplained_sleep();
         }
     }
 
@@ -263,7 +239,6 @@ impl RunLatches {
     ) {
         let prev = self.prev_state;
         self.prev_state = Some(state);
-        self.wake_reply_pending = false;
         let wake_answered = core::mem::replace(&mut self.wake_answered, false);
         let after_cut = core::mem::replace(&mut self.after_cut, false);
         let console_wake = self.console_wake != ConsoleWake::None;
@@ -326,27 +301,18 @@ impl RunLatches {
                 self.start_off_window(now_ms);
             }
         }
-        if state == STATE_SLEEPING && prev != Some(STATE_SLEEPING) {
-            if prev.is_some() && nova_stop(rc) {
+        // The first reading after Nova's answered `$FE` counts like a transition: a controller
+        // still asleep then needs a new decision, not a later pause of Nova's and its dwell. A
+        // `$FS` sent since explains it.
+        if state == STATE_SLEEPING && (prev != Some(STATE_SLEEPING) || wake_answered) {
+            if nova_stop(rc) {
                 self.nova_paused = true;
             } else {
-                self.external_stop = true;
-                self.cancel_resume();
+                self.hold_unexplained_sleep();
             }
         }
-        // The first reading after Nova's answered `$FE` shows the controller asleep: nothing
-        // of Nova's holds it (status "paused externally", D9), so it is latched as an
-        // external stop that only a new resume decision ends (a resume command or press, or
-        // Off → Normal since the owner reversed Q1 on 2026-12-13), not a later Nova pause on
-        // top of it nor its dwell (proptest seed of the 6.6 verification: a wake and a local
-        // sleep, both unseen during a cut).
-        if state == STATE_SLEEPING && wake_answered {
-            self.external_stop = true;
-        }
         if is_active(state) {
-            self.external_stop = false;
-            self.resume_ends_stop = false;
-            self.cancel_resume();
+            self.end_resume();
             let pause_pending =
                 rc.is_some_and(|rc| rc.op == RunOp::Sleep && rc.outcome == RunOutcome::Pending);
             if !pause_pending {
@@ -400,37 +366,32 @@ impl RunLatches {
         }
     }
 
-    /// The first observation after Nova's start showed the controller sleeping and the
-    /// hand-over hint holds (change `m2-pause-across-restart`, design D2): the
-    /// sleep is Nova's own gate pause, ended only by the resume rules (the dwell, and the
-    /// minimum off time that runs from Nova's start), not an external stop. Called right
-    /// after [`RunLatches::on_state`] for that observation.
+    /// The first observation after Nova's start shows the controller sleeping and the hand-over
+    /// hint holds (change `m2-pause-across-restart`, design D2): the sleep is Nova's own gate
+    /// pause, ended only by the resume rules (the dwell, and the minimum off time that runs from
+    /// Nova's start). Called right before [`RunLatches::on_state`] for that observation, which
+    /// then finds a known sleep; a pause that the user asked for meanwhile stays.
     pub(crate) fn handed_over(&mut self) {
         debug_assert!(
-            self.prev_state == Some(STATE_SLEEPING),
-            "hand-over on a reading that is not a sleep"
+            self.prev_state.is_none(),
+            "hand-over after the first reading"
         );
-        self.external_stop = false;
+        self.prev_state = Some(STATE_SLEEPING);
         self.nova_paused = true;
     }
 
     /// Nova's `$FS` accepted while the controller already sleeps.
     pub(crate) fn pause_accepted_while_sleeping(&mut self) {
-        if !self.external_stop {
-            self.nova_paused = true;
-        }
+        self.nova_paused = true;
     }
 
     /// Nova's `$FE` got a final answer (`$OK` or `$NK`): the resume decision is consumed,
     /// whether or not the controller woke up. Nova does not repeat it on its own (review
     /// S2); a new decision (command, button, a new Nova pause and its dwell) does.
-    pub(crate) fn resume_answered(&mut self, accepted: bool) {
-        // The answer settles the decision: from here the next reading decides
-        // (`wake_answered`), so its end does not latch the stop again.
-        self.resume_ends_stop = false;
-        self.cancel_resume();
+    pub(crate) fn resume_answered(&mut self) {
+        // From here the next reading decides (`wake_answered`).
+        self.end_resume();
         self.nova_paused = false;
-        self.wake_reply_pending = accepted;
         self.wake_answered = true;
     }
 
@@ -446,11 +407,6 @@ impl RunLatches {
         if self.console_wake == ConsoleWake::InFlight {
             self.console_wake = ConsoleWake::Ended;
         }
-    }
-
-    /// `$FE` was accepted and no state was read since.
-    pub(crate) fn wake_reply_pending(&self) -> bool {
-        self.wake_reply_pending
     }
 
     /// The link went down (the previous state and run command are kept, D5). A 0xFE with the
@@ -475,10 +431,9 @@ impl RunLatches {
     /// press waking a boot-locked controller): the wake may have closed the relay since, so
     /// the boot marker must not let the notice skip the minimum off time (D5 "Unconfirmed
     /// wake"; proptest seed "SB at 67000 within the minimum off time from 66000").
-    /// Nova's `$FE` leaves the resume decision as it is: until the `$FE` gets a final
-    /// answer, a dropped decision still latches the stop it ended (see `resume_ends_stop`);
-    /// after it, a controller still asleep at the next reading is an external stop again
-    /// (one `$FE` per decision, D4).
+    /// Nova's `$FE` leaves the resume decision as it is: only its final answer consumes it, and
+    /// a controller still asleep at the next reading then needs a new one (one `$FE` per
+    /// decision, D4).
     pub(crate) fn wake_sent(&mut self) {
         self.wake_unconfirmed = true;
         self.closure_unseen |= self.prev_state != Some(STATE_SLEEPING);
@@ -519,7 +474,7 @@ impl RunLatches {
 
     /// A pause (or a resume decision) is held: neither `$SB` nor `$FE` without a resume.
     pub(crate) fn held(&self) -> bool {
-        self.external_stop || self.nova_paused || self.intent != UserIntent::None
+        self.nova_paused || self.intent != UserIntent::None
     }
 
     pub(crate) fn user_pause(&self) -> bool {
@@ -530,25 +485,20 @@ impl RunLatches {
         self.intent == UserIntent::Resume
     }
 
-    /// A closing gate, Off, a new external stop or an observed active state cancels a
-    /// pending resume decision; a user pause stays. An external stop the decision ended
-    /// is latched again unless its `$FE` got a final answer.
-    pub(crate) fn cancel_resume(&mut self) {
+    /// A resume decision is consumed; a user pause stays.
+    fn end_resume(&mut self) {
         if self.intent == UserIntent::Resume {
             self.intent = UserIntent::None;
-            self.restore_stop();
         }
     }
 
-    /// Nova only waits, for the sun or for the schedule: a pending resume decision is not cancelled,
-    /// it becomes Nova's own pause for that gate, which ends by the resume rules (changes
-    /// `m2-solar-divert` D6b, `m2-schedule-boost` D5). The user pause and the external stop that
-    /// the decision ended stay ended. Returns whether there was one.
+    /// A gate is closed, mode Off included: a pending resume decision becomes Nova's own pause for
+    /// that gate, which ends by the resume rules. The user pause that the decision ended stays
+    /// ended. Returns whether there was one.
     pub(crate) fn wait(&mut self) -> bool {
-        let pending = self.intent == UserIntent::Resume;
+        let pending = self.user_resume();
         if pending {
             self.intent = UserIntent::None;
-            self.resume_ends_stop = false;
             self.nova_paused = true;
         }
         pending
@@ -560,20 +510,13 @@ impl RunLatches {
         self.wake_unconfirmed || self.closure_unseen
     }
 
-    fn restore_stop(&mut self) {
-        if core::mem::take(&mut self.resume_ends_stop) {
-            self.external_stop = true;
-        }
-    }
-
     /// The resume decision (D5), before the gates and the minimum off time.
     pub(crate) fn resume_wanted(&self, dwell_ok: bool) -> bool {
-        !self.external_stop
-            && match self.intent {
-                UserIntent::Pause => false,
-                UserIntent::Resume => true,
-                UserIntent::None => self.nova_paused && dwell_ok,
-            }
+        match self.intent {
+            UserIntent::Pause => false,
+            UserIntent::Resume => true,
+            UserIntent::None => self.nova_paused && dwell_ok,
+        }
     }
 
     /// Start policy of the run target (D5, D11): `may_resume` = mode Normal and every gate
@@ -590,55 +533,35 @@ impl RunLatches {
         }
     }
 
-    /// Accept an explicit resume (command, short press, Off → Normal with every gate
-    /// open): it ends an external stop too, for good once its `$FE` is taken.
+    /// Accept an explicit resume (command, short press, badge, Boost, Off left with every gate
+    /// open): it ends a user pause for good.
     pub(crate) fn resume(&mut self) {
-        self.resume_ends_stop |= self.external_stop;
-        self.external_stop = false;
         self.intent = UserIntent::Resume;
     }
 
-    /// `Some` when [`RunLatches::resume`] would change the decision: nothing to take back
-    /// when a resume is already decided.
-    pub(crate) fn before_resume(&self) -> Option<BeforeResume> {
-        (self.intent != UserIntent::Resume).then_some(BeforeResume {
-            external_stop: self.external_stop,
-            intent: self.intent,
-        })
+    /// The intent that [`RunLatches::resume`] would replace; `None` when a resume is already
+    /// decided: nothing to take back.
+    pub(crate) fn before_resume(&self) -> Option<UserIntent> {
+        (!self.user_resume()).then_some(self.intent)
     }
 
-    /// Take back the resume decision made after `before` was read, whether it still stands
-    /// or was cancelled since (closing gate, reboot, new external stop). It only adds
-    /// holds: an external stop latched since stays, and it is called only while no user
-    /// pause is held (`intent` is `Resume` or `None`).
-    pub(crate) fn undo_resume(&mut self, before: BeforeResume) {
-        self.restore_stop();
-        self.external_stop |= before.external_stop;
-        self.intent = before.intent;
+    /// Take back the resume decision made after `before` was read, before its `$FE` or `$SB` is
+    /// sent (`Charger::hold_local_resume`), whether it still stands or was ended since (closing
+    /// gate, reboot). Called only while no user pause is held.
+    pub(crate) fn undo_resume(&mut self, before: UserIntent) {
+        debug_assert!(!self.user_pause());
+        self.intent = before;
     }
 
-    /// A pause replacing a resume decision whose `$FE` got no final answer leaves the
-    /// external stop it ended latched (see `resume_ends_stop`).
     pub(crate) fn pause(&mut self) {
-        if self.intent == UserIntent::Resume {
-            self.restore_stop();
-        }
         self.intent = UserIntent::Pause;
         self.asleep_since_pause = false;
     }
 
-    /// Off → Normal with a gate closed: it ends a user pause but resumes nothing (with every
-    /// gate open it is [`RunLatches::resume`]).
-    pub(crate) fn leave_off(&mut self) {
-        // The ModeOff gate cancels any resume (and re-latches its stop) before this runs.
-        debug_assert!(self.intent != UserIntent::Resume, "resume pending in Off");
-        self.intent = UserIntent::None;
-    }
-
-    /// Mode Solar or Scheduled chosen during a user pause: Nova's own pause goes on by its rules.
-    /// An external stop stays.
+    /// Off left with a gate closed, or mode Solar or Scheduled chosen: the user pause ends, and
+    /// Nova's own pause goes on by its rules.
     pub(crate) fn end_user_pause(&mut self) {
-        debug_assert!(self.user_pause());
+        debug_assert!(!self.user_resume(), "a resume is pending");
         self.intent = UserIntent::None;
     }
 }
@@ -676,15 +599,36 @@ mod tests {
         ] {
             let mut r = charging();
             r.on_state(10, STATE_SLEEPING, rc, true);
-            assert_eq!((r.nova_paused, r.external_stop), (nova, !nova), "{rc:?}");
+            assert!(r.nova_paused, "{rc:?}");
+            assert_eq!(r.user_pause(), !nova, "{rc:?}");
         }
     }
 
+    /// Change `m4-unlock-every-pause`, D1: with no previous state known, Nova's `$FS` of this
+    /// controller boot decides alone.
     #[test]
-    fn first_observation_asleep_is_external_whatever_the_run_command() {
-        let mut r = RunLatches::new(0);
-        r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
-        assert!(r.external_stop && !r.nova_paused);
+    fn first_observation_asleep_is_explained_only_by_a_pause_of_this_boot() {
+        for (rc, nova) in [(None, false), (fs(RunOutcome::Accepted, false), true)] {
+            let mut r = RunLatches::new(0);
+            r.on_state(10, STATE_SLEEPING, rc, true);
+            assert!(r.nova_paused);
+            assert_eq!(r.user_pause(), !nova, "{rc:?}");
+        }
+    }
+
+    /// The hint comes first: it explains the sleep, and takes no pause of the user away.
+    #[test]
+    fn a_hand_over_explains_the_first_sleep_and_keeps_a_user_pause() {
+        for paused in [false, true] {
+            let mut r = RunLatches::new(0);
+            if paused {
+                r.pause();
+            }
+            r.handed_over();
+            r.on_state(10, STATE_SLEEPING, None, true);
+            assert!(r.nova_paused);
+            assert_eq!(r.user_pause(), paused);
+        }
     }
 
     /// Change `m3-cable-current-detection`, D3: read again, but not cut.
@@ -702,18 +646,42 @@ mod tests {
         assert!(r.in_cut);
     }
 
+    /// Change `m4-unlock-every-pause`, D2: a closed gate brings back no pause of the user.
     #[test]
-    fn a_resume_that_waits_brings_no_stop_back() {
+    fn a_resume_that_a_gate_cancels_leaves_novas_own_pause() {
         let mut r = charging();
         r.on_state(10, STATE_SLEEPING, None, true);
-        assert!(r.external_stop);
+        assert!(r.user_pause());
         assert!(!r.wait(), "no resume was decided");
-        r.resume();
-        assert!(r.resume_ends_stop);
-        assert!(r.wait());
-        assert!(!r.resume_ends_stop && r.nova_paused);
-        r.cancel_resume();
-        assert!(!r.external_stop);
+        assert!(r.user_pause(), "a user pause stays behind a gate");
+        for sent in [false, true] {
+            r.resume();
+            if sent {
+                r.enable_sent();
+            }
+            assert!(r.wait());
+            assert!(r.nova_paused && !r.user_pause() && !r.user_resume());
+        }
+    }
+
+    /// Nova's `$FE` was answered, and a gate closed before any reading: its `$FS` explains the
+    /// sleep read next. With no `$FS` since, only a new decision ends it.
+    #[test]
+    fn asleep_after_an_answered_enable_is_explained_only_by_a_later_pause() {
+        for (rc, nova) in [
+            (fe(RunOutcome::Accepted), false),
+            (fe(RunOutcome::Refused), false),
+            (fs(RunOutcome::Accepted, false), true),
+        ] {
+            let mut r = RunLatches::new(0);
+            r.on_state(10, STATE_SLEEPING, None, true);
+            r.resume();
+            r.enable_sent();
+            r.resume_answered();
+            r.on_state(20, STATE_SLEEPING, rc, true);
+            assert!(r.nova_paused);
+            assert_eq!(r.user_pause(), !nova, "{rc:?}");
+        }
     }
 
     #[test]
@@ -723,13 +691,16 @@ mod tests {
         r.controller_rebooted(20);
         r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Pending, false), true);
         assert!(
-            r.nova_paused && !r.external_stop,
+            r.nova_paused && !r.user_pause(),
             "post-$AB re-send of Nova's pause"
         );
-        let mut r = charging();
-        r.controller_rebooted(20);
-        r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Pending, false), true);
-        assert!(r.external_stop, "boot marker lost: unknown previous state");
+        // Boot marker lost: the `$FS` of this boot still explains it, an older one does not.
+        for (rc, nova) in [(fs(RunOutcome::Pending, false), true), (None, false)] {
+            let mut r = charging();
+            r.controller_rebooted(20);
+            r.on_state(20, STATE_SLEEPING, rc, true);
+            assert_eq!(r.user_pause(), !nova, "{rc:?}");
+        }
     }
 
     #[test]
@@ -1083,21 +1054,19 @@ mod tests {
     }
 
     #[test]
-    fn accepted_wake_stays_resuming_until_the_next_reading() {
+    fn the_first_reading_after_an_answered_wake_decides() {
         let mut r = charging();
-        r.resume_answered(true);
-        assert!(r.wake_reply_pending());
+        r.resume_answered();
+        assert!(!r.held());
         r.on_state(10, STATE_SLEEPING, None, true);
-        assert!(!r.wake_reply_pending());
         assert!(
-            r.external_stop,
+            r.user_pause(),
             "still asleep after the answer: only a resume ends it"
         );
         let mut r = charging();
-        r.resume_answered(false);
-        assert!(!r.wake_reply_pending(), "refused: nothing pending");
+        r.resume_answered();
         r.on_state(10, 0x03, None, true);
-        assert!(!r.external_stop, "woke after all");
+        assert!(!r.held(), "woke after all");
     }
 
     /// Debug-console D6: a wake read while a console `$FE` may explain it (during its
@@ -1149,8 +1118,8 @@ mod tests {
     }
 
     #[test]
-    fn sleep_reported_while_down_is_external_unless_the_own_pause_is_unsettled() {
-        for (rc, external) in [
+    fn sleep_reported_while_down_is_held_unless_the_own_pause_is_unsettled() {
+        for (rc, held) in [
             (None, true),
             (fs(RunOutcome::Accepted, false), true),
             (fs(RunOutcome::Refused, false), true),
@@ -1161,83 +1130,45 @@ mod tests {
             let mut r = RunLatches::new(0);
             r.on_state(10, STATE_SLEEPING, rc, true);
             r.resume();
-            r.sleep_reported_while_down(rc);
-            assert_eq!(r.external_stop, external, "{rc:?}");
-            assert_eq!(r.user_resume(), !external, "{rc:?}");
+            r.sleep_reported_while_down(rc, false, true);
+            assert_eq!(r.user_pause(), held, "{rc:?}");
+            assert_eq!(r.user_resume(), !held, "{rc:?}");
         }
     }
 
-    /// Safety review of the Off → Normal change: a resume that ended an external stop and
-    /// is dropped before its `$FE` got a final answer leaves the stop latched; once the
-    /// `$FE` is answered, or the controller is seen active, it does not.
+    /// Asleep before the report already, and no press can act: a vehicle was plugged or unplugged.
     #[test]
-    fn dropped_resume_latches_the_external_stop_again() {
+    fn a_vehicle_moved_during_a_cut_changes_nothing() {
+        for (was_asleep, no_local_press, held) in [
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+        ] {
+            let mut r = charging();
+            r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, false), true);
+            r.sleep_reported_while_down(None, was_asleep, no_local_press);
+            assert!(r.nova_paused);
+            assert_eq!(r.user_pause(), held, "{was_asleep} {no_local_press}");
+        }
+    }
+
+    #[test]
+    fn a_pause_wins_over_a_resume_and_an_awake_state_ends_only_the_resume() {
         let asleep = || {
             let mut r = RunLatches::new(0);
             r.on_state(10, STATE_SLEEPING, None, true);
-            assert!(r.external_stop);
             r.resume();
-            assert!(!r.external_stop && r.user_resume());
+            r.enable_sent();
             r
         };
         let mut r = asleep();
-        r.cancel_resume();
-        assert!(r.external_stop, "closing gate or Off");
-        let mut r = asleep();
         r.pause();
-        assert!(r.external_stop && r.user_pause(), "pause");
-        let mut r = asleep();
-        r.wake_sent();
-        r.cancel_resume();
-        assert!(r.external_stop, "`$SB` alone wakes no sleeping controller");
-        // `$FE` taken with no final answer (in flight, timed out, bare `$NK`): change
-        // `m2-cancelled-wake-keeps-external-stop`.
-        let mut r = asleep();
-        r.wake_sent();
-        r.cancel_resume();
-        assert!(
-            r.external_stop,
-            "`$FE` unanswered: a dropped decision latches it"
-        );
-        r.pause_accepted_while_sleeping();
-        assert!(
-            !r.nova_paused,
-            "the gate's `$FS` does not make the sleep Nova's"
-        );
-        let mut r = asleep();
-        r.wake_sent();
-        r.pause();
-        assert!(
-            r.external_stop && r.user_pause(),
-            "pause over an unanswered `$FE`"
-        );
-        // The unanswered `$FE` did wake the controller: the next reading ends the stop.
-        let mut r = asleep();
-        r.wake_sent();
-        r.cancel_resume();
+        assert!(r.user_pause());
         r.on_state(20, 0x03, None, true);
-        assert!(!r.external_stop, "seen active after the cancel");
-        // A final answer settles the decision: the next reading decides.
-        for accepted in [true, false] {
-            let mut r = asleep();
-            r.wake_sent();
-            r.resume_answered(accepted);
-            assert!(
-                !r.external_stop,
-                "answered {accepted}: no latch on the answer"
-            );
-            r.on_state(20, STATE_SLEEPING, None, true);
-            assert!(r.external_stop, "answered {accepted}, still asleep");
-        }
+        assert!(r.user_pause(), "no press woke it");
         let mut r = asleep();
         r.on_state(20, 0x03, None, true);
-        r.cancel_resume();
-        assert!(!r.external_stop, "seen active");
-        // Nothing to restore when no stop was ended.
-        let mut r = RunLatches::new(0);
-        r.resume();
-        r.cancel_resume();
-        assert!(!r.external_stop);
+        assert!(!r.held());
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, config, normal, ChargerHarness, Grid, EXTERNAL, INSTALLER_MAX_MA};
+use charger_support::{by_nova, config, normal, ChargerHarness, Grid, BY_USER, INSTALLER_MAX_MA};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, Mode, PauseCause, Rejected,
     TemporarySetting, UserSettings, Warning, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
@@ -166,10 +166,10 @@ fn scenario_off_during_charge() {
     h.ch.command(h.now, Command::SetMode(Mode::Off)).unwrap();
     h.mode_off = true;
     // The link holds the pause target before any other call (D6).
-    assert_eq!(
-        h.target(),
-        Some(TargetKind::Pause),
-        "pause from the accepting call"
+    let target = h.target();
+    assert!(
+        matches!(target, Some(TargetKind::Pause | TargetKind::PauseUnlock)),
+        "pause from the accepting call: {target:?}"
     );
     h.pump();
     h.advance(2000);
@@ -550,22 +550,36 @@ fn scenario_short_press_while_held_after_a_reboot() {
     let mut h = charging(16_000);
     let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
-    h.advance(1000);
-    let boot = h.ctl.boot(h.now, false);
-    h.inject(&boot);
+    assert_eq!(h.status(), BY_USER);
     h.advance(61_000);
-    assert_eq!(h.ctl.state, 0x00);
-    assert!(h.ctl.boot_locked);
+    let boot = h.ctl.boot(h.now, false);
+    h.receive(&boot);
+    // Nova's `$FS` is lost until every gate is open: the press comes first.
+    while !h.ch.state(h.now).closed.is_empty() {
+        assert!(h.now < 200_000, "a gate stays closed");
+        if h.ctl.pending_overrides() == 0 {
+            h.ctl.override_next("FS", Override::Mute);
+        }
+        h.advance(10);
+    }
+    assert_eq!(h.status(), BY_USER);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x00, true));
     let from = h.sent.len();
+    let events = h.events.len();
     let an = h.ctl.press_button(h.now, false);
     h.inject(&an);
+    assert_eq!(
+        button_events(&h, events),
+        vec![(false, ButtonAction::Resumed)]
+    );
+    // The lost `$FS` is still in flight for 2 s at most.
+    h.advance(3000);
     assert!(
-        h.index_of(from, "SB").is_some(),
+        h.wakes_from(from).any(|s| s.body == "SB"),
         "{:?}",
         h.control_frames_from(from)
     );
-    assert!(!h.ctl.boot_locked);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0x03, false));
 }
 
 /// 0x00 with the boot lock about to be released (no pause held, past the start window,
@@ -686,7 +700,7 @@ fn scenario_button_cannot_be_disabled() {
     let at = h.ctl.press_button(h.now, false);
     assert_eq!(h.ctl.state, 0xFE, "acted on locally");
     h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(120_000);
     assert_eq!(h.count(0, "FE"), 0);
 }
@@ -819,8 +833,7 @@ fn pause_while_a_wake_of_nova_is_pending_holds() {
         h.advance(120_000);
         assert_eq!(h.count(from, "FE"), 1, "{case}");
         assert_eq!(h.ctl.state, 0xFE, "{case}");
-        // "Externally" if 0xFE is the first reading after the answer to the `$FE`.
-        assert!(matches!(h.status(), ChargeStatus::Paused { .. }), "{case}");
+        assert_eq!(h.status(), BY_USER, "{case}");
         h.command(Command::Resume).unwrap();
         h.advance(6000);
         assert_eq!(h.status(), ChargeStatus::Charging, "{case}");
@@ -886,18 +899,18 @@ fn scenario_installer_lowers_the_maximum_during_a_charge() {
 }
 
 #[test]
-fn scenario_external_stop_kept_across_an_installer_change() {
+fn scenario_user_pause_kept_across_an_installer_change() {
     let mut h = charging(16_000);
     let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&at);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     let from = h.sent.len();
     h.set_installer_max(20_000);
     h.advance(70_000);
     h.set_installer_max(10_000);
     h.advance(70_000);
     assert_eq!(h.count(from, "FE"), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]

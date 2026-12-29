@@ -4,7 +4,7 @@ mod charger_support;
 mod link_support;
 
 use charger_support::house::{controller, option_on, House, Sun};
-use charger_support::{by_nova, config, EXTERNAL};
+use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, Rejected, MIN_OFF_MS,
 };
@@ -20,7 +20,6 @@ const HOUR_MS: u64 = 3_600_000;
 /// Two readings, 60 s of sun and the dwell.
 const MORNING_MS: u64 = 110_000;
 const BY_SUN: ChargeStatus = by_nova(PauseCause::Gate);
-const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 
 /// The sun comes back, and one `$FE` follows.
 fn morning_starts(house: &mut House) {
@@ -55,7 +54,7 @@ fn stopped_at_night() -> House {
     let mut house = House::with(config(), option_on(), Mode::Solar, NIGHT, ctl);
     house.start();
     house.stays_asleep(120_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     house
 }
 
@@ -116,9 +115,9 @@ fn scenario_restart_in_the_night() {
 fn scenario_stop_at_the_charger_in_the_night() {
     let mut house = House::at_night(option_on());
     wakes_and_stops_by_itself(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     morning_starts_nothing(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
 }
 
 #[test]
@@ -152,10 +151,10 @@ fn scenario_power_cut() {
         house.h.restart_nova(settings);
         let (cut, from) = (house.h.now, house.h.sent.len());
         house.stays_asleep(HOUR_MS);
-        // The wait for the sun releases the boot lock once; mode Off keeps it.
+        // Every pause releases the boot lock once.
         let at = |i: &usize| house.h.sent[*i].at_ms;
         let unlocks: Vec<u64> = house.h.unlocks.iter().map(at).collect();
-        assert_eq!(unlocks.len(), usize::from(!off));
+        assert_eq!(unlocks.len(), 1);
         assert!(unlocks.iter().all(|at| *at >= cut + MIN_OFF_MS));
         if off {
             house.sun(DAY);
@@ -193,12 +192,12 @@ fn scenario_short_press_at_night_in_mode_solar() {
     morning_starts(&mut house);
 }
 
-/// An external stop, in the sun for long enough that a resume sends `$FE` at once.
+/// An unexplained stop, in the sun for long enough that a resume sends `$FE` at once.
 fn stopped_by_day() -> House {
     let mut house = House::charging(option_on());
     house.stop_by_itself();
     house.stays_asleep(300_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     assert_eq!(house.cap(), 9_000);
     house
 }
@@ -266,7 +265,7 @@ fn scenario_stop_after_the_resume() {
     house.command(Command::Resume);
     house.stays_asleep(HOUR_MS);
     wakes_and_stops_by_itself(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     morning_starts_nothing(&mut house);
 }
 
@@ -282,8 +281,9 @@ fn scenario_another_gate_closes_after_fe() {
     house.run(20_000);
     assert_eq!(house.h.health(), Health::Down);
     house.h.ctl.mute = false;
-    house.stays_asleep(300_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    let from = house.h.sent.len();
+    house.starts_once(from, MORNING_MS);
+    assert_eq!(house.h.count(from, "FE"), 1);
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn scenario_nova_restarts_while_waiting() {
     let settings = house.h.ch.settings();
     house.h.restart_nova(settings);
     house.run(60_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     morning_starts_nothing(&mut house);
     let from = house.h.sent.len();
     house.command(Command::Resume);
@@ -342,7 +342,7 @@ fn a_resumed_user_pause_is_handed_over() {
 
 /// Only after a `$FS` of Nova's that a reading confirmed.
 #[test]
-fn a_resumed_external_stop_is_handed_over_with_a_confirmed_pause_only() {
+fn a_resumed_unexplained_stop_is_handed_over_with_a_confirmed_pause_only() {
     for confirmed in [true, false] {
         let mut ctl = controller();
         let _before_nova = ctl.sleep_by_itself(0, Cause::Own);
@@ -354,7 +354,7 @@ fn a_resumed_external_stop_is_handed_over_with_a_confirmed_pause_only() {
         let mut house = House::with(config(), option_on(), Mode::Solar, NIGHT, ctl);
         house.start();
         house.run(60_000);
-        assert_eq!(house.h.status(), EXTERNAL);
+        assert_eq!(house.h.status(), BY_USER);
         assert!(!house.h.ch.own_pause_to_hand_over());
         house.command(Command::Resume);
         house.run(10_000);
@@ -412,35 +412,21 @@ fn scenario_solar_after_off_with_another_gate_closed() {
     house.command(Command::SetMode(Mode::Solar));
     house.h.ctl.mute = false;
     house.stays_asleep(HOUR_MS);
-    morning_starts_nothing(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
-    let from = house.h.sent.len();
-    house.command(Command::Resume);
-    house.starts_once(from, 5_000);
-}
-
-#[test]
-fn scenario_normal_to_solar_keeps_an_external_stop() {
-    for sun in [NIGHT, DAY] {
-        let mut house = House::new(option_on(), Mode::Normal, sun);
-        house.start();
-        house.run(60_000);
-        house.stop_by_itself();
-        for mode in [Mode::Solar, Mode::Normal] {
-            house.command(Command::SetMode(mode));
-            house.stays_asleep(300_000);
-            assert_eq!(house.h.status(), EXTERNAL, "{mode:?}");
-        }
-    }
+    assert_eq!(house.h.status(), BY_SUN);
+    morning_starts(&mut house);
 }
 
 #[test]
 fn scenario_solar_ends_a_user_pause() {
-    for sun in [NIGHT, DAY] {
+    for (sun, unexplained) in [(NIGHT, false), (DAY, false), (NIGHT, true), (DAY, true)] {
         let mut house = House::new(option_on(), Mode::Normal, sun);
         house.start();
         house.run(60_000);
-        house.command(Command::Pause);
+        if unexplained {
+            house.stop_by_itself();
+        } else {
+            house.command(Command::Pause);
+        }
         house.stays_asleep(60_000);
         assert_eq!(house.h.status(), BY_USER);
         let from = house.h.sent.len();
@@ -494,7 +480,7 @@ fn scenarios_second_and_third_press() {
 }
 
 #[test]
-fn scenario_external_stop_ended_by_mistake() {
+fn scenario_pause_ended_by_mistake() {
     for by_command in [false, true] {
         let mut house = stopped_at_night();
         assert_eq!(press(&mut house), ButtonAction::Resumed);

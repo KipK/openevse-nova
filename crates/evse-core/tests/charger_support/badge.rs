@@ -73,8 +73,6 @@ pub struct Badges {
     polled_at_ms: Option<u64>,
     permission: Option<Permission>,
     truth: Truth,
-    /// The latest resume decision is a badge start.
-    starting: bool,
     /// The last reading, and whether a wake sent or begun before it may still close the relay.
     read: Option<Observed<u8>>,
     wake_unread: bool,
@@ -104,7 +102,6 @@ impl Default for Badges {
             polled_at_ms: None,
             permission: None,
             truth: Truth::default(),
-            starting: false,
             read: None,
             wake_unread: false,
             boot_read: None,
@@ -148,21 +145,9 @@ impl Badges {
                 .is_some_and(|at| now_ms.saturating_sub(at) <= READER_AGE_MS)
     }
 
-    /// Another decision than a badge start.
-    pub(super) fn other_resume(&mut self) {
-        self.starting = false;
-    }
-
-    /// The current below 6 A keeps the badge start, whatever else only waits.
-    pub(super) fn start_waits(&self, closed: Gates) -> bool {
-        let others = closed.without(Gate::Schedule).without(Gate::SessionLimit);
-        self.starting && others.iter().eq([Gate::BelowMinimum])
-    }
-
     pub(super) fn restart(&mut self) {
         self.permission = None;
         self.polled_at_ms = None;
-        self.starting = false;
         self.read = None;
         self.wake_unread = false;
         self.waited = false;
@@ -392,7 +377,6 @@ impl ChargerHarness {
         self.drain_events();
         let now = self.now;
         let before = self.ch.state(now);
-        let outlives_start = self.only_a_start_keeps();
         let effect = self
             .share_badges(0, Some(BadgeTap { slot, at_ms }))
             .expect("a tap has an effect");
@@ -413,12 +397,8 @@ impl ChargerHarness {
                 self.give(Some(slot), at_ms, &before);
                 self.badges.started += 1;
                 self.forget_button_resumes();
-                self.decision.resumed(outlives_start);
                 self.limit.resumed();
                 self.resumes.push(now);
-                self.stop_resumes.push(now);
-                self.pending_stop_resumes += 1;
-                self.badges.starting = true;
             }
             TapEffect::Stopped => {
                 self.badges.permission = None;
@@ -474,12 +454,10 @@ impl ChargerHarness {
             return TapEffect::Ignored;
         }
         let asleep = matches!(read, Some(0x00 | 0xFE)) && !self.badges.wake_unread;
-        // Nova may hold an external stop that was none, or a user pause that a press ended, when a
-        // sleep or a wake has two explanations, and shows it: the driver acts on what is shown.
-        let only_a_resume = matches!(before.status, EXTERNAL | BY_USER)
-            || self.user_pause_truth().is_some()
-            || self.external_stop_held()
-            || self.limit.reached();
+        // Nova may hold a user pause that was none, or that a press ended, when a sleep or a wake
+        // has two explanations, and shows it: the driver acts on what is shown.
+        let only_a_resume =
+            before.status == BY_USER || self.user_pause_truth().is_some() || self.limit.reached();
         // Mode Off hides a user pause that Nova may still hold. It refuses the start of such a tap.
         let hidden = before.status == by_nova(PauseCause::ModeOff);
         if may_start && asleep && only_a_resume {

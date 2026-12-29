@@ -5,7 +5,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, config, normal, ChargerHarness, Grid, EXTERNAL};
+use charger_support::{by_nova, config, normal, ChargerHarness, Grid, BY_USER};
 use evse_core::charger::{
     ChargeStatus, Command, Mode, PauseCause, PausedBy, Rejected, DEFAULT_RESUME_DWELL_MS,
     MIN_OFF_MS,
@@ -92,7 +92,7 @@ fn below_minimum() -> Gates {
 }
 
 fn wakes(h: &ChargerHarness, from: usize) -> usize {
-    h.count(from, "FE") + h.count(from, "SB")
+    h.wakes_from(from).count()
 }
 
 /// The fallback `stop` in force: the meter died, the controller sleeps by Nova's pause.
@@ -480,7 +480,7 @@ fn scenario_off_then_normal_during_a_shedding_pause() {
 
 #[test]
 fn a_resume_refused_during_the_stop_does_not_come_later() {
-    // An external stop, which only an accepted resume ends, then the shedding stop.
+    // An unexplained stop, which only an accepted resume ends, then the shedding stop.
     let mut h = charging(16, Fallback::Stop, 3_000);
     let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&bytes);
@@ -491,25 +491,25 @@ fn a_resume_refused_during_the_stop_does_not_come_later() {
     let from = h.sent.len();
     feed(&mut h, GridPower, 3_000, 180_000);
     assert!(h.ch.state(h.now).closed.is_empty());
-    assert_eq!((wakes(&h, from), h.status()), (0, EXTERNAL));
+    assert_eq!((wakes(&h, from), h.status()), (0, BY_USER));
     h.command(Command::Resume).unwrap();
     h.advance(1_000);
     assert_eq!(h.count(from, "FE"), 1);
 }
 
 #[test]
-fn an_external_stop_stays_after_the_shedding_stop() {
+fn an_unexplained_stop_stays_after_the_shedding_stop() {
     let mut h = charging(16, Fallback::Stop, 3_000);
     let bytes = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
     h.inject(&bytes);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     h.advance(200_000);
     assert_eq!(h.shedding_cap_ma(), Some(0));
     let from = h.sent.len();
     feed(&mut h, GridPower, 3_000, 180_000);
     assert!(h.ch.state(h.now).closed.is_empty());
     assert_eq!(wakes(&h, from), 0);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -1121,7 +1121,7 @@ fn scenario_user_pause_before_a_restart() {
     feed(&mut h, GridPower, 4_000, 300_000);
     assert!(h.ch.state(h.now).closed.is_empty());
     assert_eq!(h.ch.state(h.now).permitted_ma, 16_000);
-    assert_eq!(h.status(), EXTERNAL);
+    assert_eq!(h.status(), BY_USER);
     assert_eq!(wakes(&h, from), 0, "{:?}", h.bodies_from(from));
     h.command(Command::Resume).unwrap();
     feed(&mut h, GridPower, 4_000, 5_000);

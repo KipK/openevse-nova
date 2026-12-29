@@ -11,7 +11,7 @@
 //! Ownership: one task drives the charger; it owns the link, the user settings, the
 //! latches and the event queue. No locking inside. Cancellation is not a concept here:
 //! every call completes synchronously. A Nova reboot is a new `Charger` (user pause and
-//! latches are lost, a sleeping controller is then an external stop, owner decision Q1),
+//! latches are lost, a sleeping controller is then held as if by the user),
 //! unless the previous run handed its own pause over ([`Charger::own_pause_to_hand_over`]).
 mod decision;
 mod energy;
@@ -77,7 +77,7 @@ use energy::{power_w, Departure, EnergyTracker, Turn};
 use events::EventQueue;
 use health::{reduced_by_temperature, Currents};
 use rfid::{Access, Holder};
-use run_state::{RunLatches, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
+use run_state::{RunLatches, UserIntent, STATE_BOOT, STATE_DISABLED, STATE_SLEEPING};
 
 /// `t + ms`, saturating (times near `u64::MAX` never panic).
 fn after(t: u64, ms: impl Into<u64>) -> u64 {
@@ -198,13 +198,6 @@ pub struct Charger {
     /// (`m2-solar-divert` D4). In progress for [`START_MAX_MS`] only; kept after that, so the same
     /// `$FE` sent again does not begin a new start.
     start_sent_ms: Option<u64>,
-    /// The latest resume decision was made while only the start in [`Self::start_sent_ms`] kept who
-    /// decides: what allowed it was gone already, so its end cancels nothing (`m2-schedule-boost`
-    /// D6b).
-    resume_outlives_start: bool,
-    /// The latest resume decision was a badge start: a current below the minimum does not cancel it
-    /// (`m4-rfid` D3).
-    resume_by_badge: bool,
     /// Permission by badge (`m4-rfid`).
     rfid: Access,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
@@ -225,7 +218,7 @@ pub struct Charger {
     local_resume_held: bool,
     /// What the first button resume of a run of presses replaced, kept while its effect
     /// is in force (see [`Charger::button_resume_spent`]) and its wake frame is not sent.
-    button_resume_undo: Option<run_state::BeforeResume>,
+    button_resume_undo: Option<UserIntent>,
     /// The latest resume decision became a wait for the sun or the schedule
     /// ([`run_state::RunLatches::wait`]) and nothing followed it.
     resume_waits: bool,
@@ -277,8 +270,6 @@ impl Charger {
             decided: (mode, decide(mode, false, Scheduled::default())),
             boost: None,
             start_sent_ms: None,
-            resume_outlives_start: false,
-            resume_by_badge: false,
             rfid,
             button_checked_gen: 0,
             button_request: None,
@@ -336,10 +327,10 @@ impl Charger {
     /// `m2-pause-across-restart` D2), with `now_ms`, the time of this creation on the clock of
     /// every later call. The first state observation decides: a reading received with the link
     /// up that shows the controller sleeping and its boot lock released is Nova's own gate
-    /// pause, not an external stop, if it comes within [`HANDOVER_MAX_MS`] of `now_ms` and no
+    /// pause, not one that waits for the user, if it comes within [`HANDOVER_MAX_MS`] of `now_ms` and no
     /// controller reboot was seen or detected before it. Any other first observation, a first
     /// sleeping report received while the link is not up, or a reboot first, discards the
-    /// hint: the sleep is then an external stop, as without it. The boot lock shown means that
+    /// hint: the sleep is then held like a user pause, as without it. The boot lock shown means that
     /// the controller rebooted while Nova was down, into the sleep of its delay timer.
     pub fn with_start_hint(mut self, hint: StartHint, now_ms: u64) -> Charger {
         match hint {
@@ -354,7 +345,7 @@ impl Charger {
     /// every doubt says no.
     pub fn own_pause_to_hand_over(&self) -> bool {
         // 1. Link up, a fresh state, and nothing but a gate (its dwell included) holds the
-        // pause: no external stop, user pause, mode Off or pending resume.
+        // pause: no user pause, mode Off or pending resume.
         let gate_pause = self.link.health() == Health::Up
             && self.status(self.now_ms)
                 == ChargeStatus::Paused {
@@ -364,13 +355,13 @@ impl Charger {
             // 2. A press cannot have put the controller to sleep.
             && self.no_local_press()
             // 3. A reading after the accepted `$FS` showed the sleep. The one before it could
-            // still be an external stop that the next reading latches again.
+            // still show that a resume was refused, and that the user must decide again.
             && self.obs.pause_confirmed_at_ms.is_some()
             // 4. The next run tells by the lock whether the controller rebooted meanwhile.
             && boot_lock_released(self.link.snapshot());
         // What the takeover sets again follows from rules 1 and 3 together.
         debug_assert!(
-            !offered || (self.run.nova_paused && !self.run.external_stop),
+            !offered || (self.run.nova_paused && !self.run.user_pause()),
             "a pause offered for a hand-over is not Nova's"
         );
         offered
@@ -588,8 +579,7 @@ impl Charger {
             return;
         };
         // Whether the decision still stands (`Resume`) or was cancelled since (a closing
-        // gate, a controller reboot, a new external stop): the press's end of the pause is
-        // still in force.
+        // gate, a controller reboot): the press's end of the pause is still in force.
         self.run.undo_resume(before);
         self.emit(EventKind::Button {
             long_press: false,
@@ -723,20 +713,20 @@ impl Charger {
                     self.short.end();
                 }
                 match mode {
-                    Mode::Off => self.run.cancel_resume(),
-                    // A real Off → Normal is an explicit user resume, an external stop
-                    // included (Q1 reversed by the owner, 2026-12-13). With a gate closed
-                    // or a disabled controller (where `Resume` is refused) nothing is
-                    // resumed and an external stop stays. Deferred to the end of the
-                    // minimum off time (D11).
+                    // Its gate, closed by the `update` below, ends a pending resume.
+                    Mode::Off => {}
+                    // A real Off → Normal is an explicit user resume (owner, 2026-12-13),
+                    // deferred to the end of the minimum off time (D11). With a gate closed or
+                    // a disabled controller (where `Resume` is refused) it only ends the user
+                    // pause.
                     Mode::Normal | Mode::Solar | Mode::Scheduled
                         if from_off && self.off_to_normal_resumes() =>
                     {
                         self.wake.user_resume();
-                        self.decide_resume(false)
+                        self.decide_resume()
                     }
                     Mode::Normal | Mode::Solar | Mode::Scheduled if from_off => {
-                        self.run.leave_off()
+                        self.run.end_user_pause()
                     }
                     // Nova decides from here on: a pause forgotten earlier must not hold it.
                     Mode::Solar | Mode::Scheduled if changed && self.run.user_pause() => {
@@ -787,7 +777,7 @@ impl Charger {
                 };
                 self.button_resume_undo = None;
                 // Not one that an automation repeats, during the pause of a try for instance.
-                if grants || self.run.user_pause() || self.run.external_stop {
+                if grants || self.run.user_pause() {
                     self.wake.user_resume();
                 }
                 if grants {
@@ -795,7 +785,7 @@ impl Charger {
                 }
                 self.end_reached_limit();
                 if resumes {
-                    self.decide_resume(self.only_a_start_keeps());
+                    self.decide_resume();
                 }
                 false
             }
@@ -815,7 +805,7 @@ impl Charger {
                 }
                 self.boost = Some(Boost::starting(now, duration_s));
                 if resumes {
-                    self.decide_resume(false);
+                    self.decide_resume();
                 }
                 false
             }
@@ -1003,7 +993,7 @@ impl Charger {
         let frame = self.link.poll_transmit(self.now_ms)?;
         if self.link.console_send_by().is_some() {
             // A console frame is not Nova's decision: the latches learn its effect from the
-            // readings (a sleep seen without Nova's `$FS` is an external stop). Only the
+            // readings (a sleep seen without Nova's `$FS` waits for a resume). Only the
             // minimum off time is taken at once, as for any frame that may open or close
             // the relay; Nova's own wake bookkeeping (button undo, resume decision) stays.
             // A console `$FE` also marks the wake it may cause as not a local resume, so a
@@ -1037,7 +1027,6 @@ impl Charger {
                     self.button_resume_undo = None;
                     if self.start_sent_ms.is_none() {
                         self.start_sent_ms = Some(self.now_ms);
-                        self.resume_outlives_start = false;
                     }
                 }
                 if is_enable_frame(&frame) {
@@ -1347,9 +1336,8 @@ impl Charger {
                     }
                     (RunOp::Sleep, _) => {}
                     (RunOp::Enable, outcome) => {
-                        let accepted = outcome == RunOutcome::Accepted;
-                        self.run.resume_answered(accepted);
-                        self.wake.enable_answered(accepted);
+                        self.run.resume_answered();
+                        self.wake.enable_answered(outcome == RunOutcome::Accepted);
                     }
                 }
             }
@@ -1382,6 +1370,10 @@ impl Charger {
                     && boot_lock_released(snap)
                     && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             });
+            if handed_over {
+                self.run.handed_over();
+            }
+            let was_asleep = self.run.read_asleep();
             self.run.on_state(now, state, rc, no_local_press);
             if !snap.own_disabled {
                 let short = self.decided.1 == Decision::Short;
@@ -1393,11 +1385,9 @@ impl Charger {
             });
             self.run
                 .asleep_with_the_relay(now, o.value == STATE_SLEEPING && relay_closed);
-            if handed_over {
-                self.run.handed_over();
-            }
             if o.value == STATE_SLEEPING && self.run.in_cut {
-                self.run.sleep_reported_while_down(rc);
+                self.run
+                    .sleep_reported_while_down(rc, was_asleep, no_local_press);
             }
         }
         self.obs.last_rc = rc;
@@ -1508,8 +1498,7 @@ impl Charger {
         self.follow_sun(asked_ma, handed_over);
         // A pause from before the plug-in only puts the short charge off: a badge that ends it in time
         // still gives it.
-        let paused = self.run.user_pause() || self.run.external_stop;
-        let plugged_ms = if paused {
+        let plugged_ms = if self.run.user_pause() {
             None
         } else {
             self.short.take_plug_in(now)
@@ -1528,15 +1517,8 @@ impl Charger {
         }
         if !r.closed.is_empty() {
             self.start_sent_ms = None;
-            if self.only_waits(&r) {
-                self.resume_waits |= self.run.wait();
-            } else if self.resume_by_badge && held_by_the_current(r.closed) {
-                // The driver has gone when the current is back: Nova's own pause, not cancelled.
-                self.run.wait();
-            } else {
-                // A closing gate (or Off) cancels a resume decision (D5).
-                self.run.cancel_resume();
-            }
+            let was_resuming = self.run.wait();
+            self.resume_waits |= was_resuming && self.only_waits(&r);
         }
         self.start = self
             .run
@@ -1554,9 +1536,9 @@ impl Charger {
         };
     }
 
-    /// Nothing but the wake itself holds the charge: no gate, mode Off, user pause or external stop.
+    /// Nothing but the wake itself holds the charge: no gate, mode Off nor user pause.
     fn wake_allowed(&self) -> bool {
-        self.resolution.closed.is_empty() && !self.run.user_pause() && !self.run.external_stop
+        self.resolution.closed.is_empty() && !self.run.user_pause()
     }
 
     /// A vehicle that arrives now finds a wait for the sun or the schedule, which the short charge
@@ -1606,7 +1588,7 @@ impl Charger {
     fn who_decides(&mut self) -> bool {
         self.slotted
             .follow(self.user.known_unix_s(self.now_ms), self.cfg.schedule_seed);
-        if self.run.user_pause() || self.run.external_stop {
+        if self.run.user_pause() {
             self.start_sent_ms = None;
         }
         self.boost = self.boost.filter(|boost| boost.runs(self.now_ms));
@@ -1623,18 +1605,11 @@ impl Charger {
             Decision::Full | Decision::Short | Decision::Sun => decision == Decision::Wait,
             Decision::Wait => false,
         };
-        if ends {
-            // Solar charging disabled has no current to hold a start at.
-            let holds = was_full || self.solar.enabled();
-            if holds && self.starting() {
-                // A start finishes first (D6b). It only keeps what was: it makes no decision Full.
-                decision = last;
-            } else if self.start_sent_ms.is_some() && !self.resume_outlives_start {
-                // No reading told its outcome in time. What allowed the start is gone: a resume that
-                // has no final answer is cancelled, and gives the external stop back, rather than
-                // wait for the next slot.
-                self.run.cancel_resume();
-            }
+        // Solar charging disabled has no current to hold a start at.
+        let holds = was_full || self.solar.enabled();
+        if ends && holds && self.starting() {
+            // A start finishes first (D6b). It only keeps what was: it makes no decision Full.
+            decision = last;
         }
         if last == Decision::Short && decision != Decision::Short {
             self.wake.short_ended(self.now_ms);
@@ -1654,11 +1629,6 @@ impl Charger {
         } else {
             decision
         }
-    }
-
-    /// Right after an evaluation: who decides is only kept by a start in progress (D6b).
-    fn only_a_start_keeps(&self) -> bool {
-        self.decided.1 != self.decision_now()
     }
 
     /// A start of Nova's is in progress.
@@ -1722,18 +1692,11 @@ impl Charger {
         closed
     }
 
-    /// The pause target only waits, and the controller sleeps by Nova alone: its boot lock would
-    /// hide for hours that the car left (`m2-session-limits` D4b). As for a hand-over, no press may
-    /// have put it to sleep.
+    /// The boot lock may go while the controller sleeps: it would hide, for as long as the pause
+    /// lasts, that the car left (`m2-session-limits` D4b, `m4-unlock-every-pause` D3). Under the
+    /// lock a press starts nothing, so it stays while one could act.
     fn pause_unlocks(&self) -> bool {
-        let r = &self.resolution;
-        // A wait for a badge is a wait here only: the vehicle must be seen for a remote start.
-        let closed = r.closed.without(Gate::Rfid);
-        self.gates_beyond_waits(&Resolution { closed, ..*r }).is_empty()
-            // The link asks for more, an accepted `$FS`: kept as the rule itself, on Nova's latch.
-            && self.run.nova_paused
-            && !self.run.user_pause()
-            && !self.run.external_stop
+        !keeps_the_lock(self.resolution.closed)
             && self.no_local_press()
             && self.now_ms >= self.run.min_off_end_ms()
     }
@@ -1824,9 +1787,7 @@ impl Charger {
     fn asleep_until_a_resume(&self) -> bool {
         matches!(self.run_state(), Some(STATE_SLEEPING | STATE_BOOT))
             && !self.run.wake_unread()
-            && (self.run.user_pause()
-                || self.run.external_stop
-                || self.user.session_limit_reached())
+            && (self.run.user_pause() || self.user.session_limit_reached())
     }
 
     /// Never refused: with the link down the pause follows when it is back. The gate that closes
@@ -1850,8 +1811,7 @@ impl Charger {
         self.wake.user_resume();
         self.end_reached_limit();
         if resumes {
-            self.decide_resume(self.only_a_start_keeps());
-            self.resume_by_badge = true;
+            self.decide_resume();
         }
         true
     }
@@ -2024,11 +1984,9 @@ impl Charger {
     }
 
     /// An accepted resume decision.
-    fn decide_resume(&mut self, outlives_start: bool) {
+    fn decide_resume(&mut self) {
         self.run.resume();
         self.resume_waits = false;
-        self.resume_outlives_start = outlives_start;
-        self.resume_by_badge = false;
     }
 
     /// An accepted resume, or the end of mode Off, comes with no limit left if it was reached (change
@@ -2041,12 +1999,12 @@ impl Charger {
         }
     }
 
-    /// The charge waits for the sun or the schedule because an earlier press ended a user pause or
-    /// an external stop: the next press takes that back (`m2-solar-divert` D6b).
+    /// The charge waits for the sun or the schedule because an earlier press ended a user pause:
+    /// the next press takes that back (`m2-solar-divert` D6b).
     fn press_stays_paused(&self) -> bool {
         self.resume_waits
-            && !self.run.external_stop
-            && self.button_resume_undo.is_some_and(|b| b.was_stopped())
+            && !self.run.user_pause()
+            && self.button_resume_undo == Some(UserIntent::Pause)
     }
 
     fn button_resume(&mut self) -> ButtonAction {
@@ -2065,12 +2023,12 @@ impl Charger {
                     // Unless that one ended nothing: this one may.
                     self.button_resume_undo = self
                         .button_resume_undo
-                        .filter(|first| first.was_stopped())
+                        .filter(|first| *first == UserIntent::Pause)
                         .or(self.run.before_resume())
                         .or(self.button_resume_undo);
                     self.end_reached_limit();
                     self.wake.user_resume();
-                    self.decide_resume(self.only_a_start_keeps());
+                    self.decide_resume();
                 }
                 ButtonAction::Resumed
             }
@@ -2081,12 +2039,11 @@ impl Charger {
     }
 
     /// The press's effect is over, so the hold has nothing to take back: a new user pause
-    /// replaced it, or the controller was seen active (the resume is consumed and an
-    /// external stop ended, charge-control D5; a press resumes only from 0xFE or 0x00).
-    /// The other ends are events: the wake frame taken, `Resume`, Off → Normal. Neither a
-    /// cancelled decision (closing gate, controller reboot) nor a new external stop ends
-    /// it: the user pause it replaced stays gone, so a resync would release the boot lock,
-    /// or a later wake of the controller would not be paused again (safety re-pass of 3.2).
+    /// or a sleep that Nova cannot explain replaced it, or the controller was seen active (the
+    /// resume is consumed, charge-control D5; a press resumes only from 0xFE or 0x00).
+    /// The other ends are events: the wake frame taken, `Resume`, Off → Normal. A cancelled
+    /// decision (closing gate, controller reboot) does not end it: the user pause it replaced
+    /// stays gone, so the charge would start by itself (safety re-pass of 3.2).
     fn button_resume_spent(&self) -> bool {
         self.run.user_pause()
             || self
@@ -2118,12 +2075,7 @@ impl Charger {
         let run = &self.run;
         // Reached with its `$FS` sent and not read yet: the minimum off time counts all the same.
         let limit_reached = self.user.session_limit_reached();
-        if !(run.user_pause()
-            || run.external_stop
-            || run.nova_paused
-            || paused_state
-            || limit_reached)
-        {
+        if !(run.user_pause() || run.nova_paused || paused_state || limit_reached) {
             return Ok(false);
         }
         let retry_after_s = run.too_soon_s(self.now_ms);
@@ -2185,7 +2137,7 @@ impl Charger {
     fn resume_at_ms(&self, now_ms: u64) -> Option<u64> {
         let r = &self.run;
         let open = self.user.settings.mode.allows_charging() && self.resolution.closed.is_empty();
-        if !open || r.user_pause() || r.external_stop {
+        if !open || r.user_pause() {
             return None;
         }
         let state = self.run_state();
@@ -2202,30 +2154,17 @@ impl Charger {
     }
 
     /// Why the controller is held (state 0xFE, or 0x00 under `Hold`/pause), D9:
-    /// - an external stop, mode Off, a user pause, a closed gate: as named;
-    /// - sleeping with nothing of Nova's holding it (no Nova pause, no pending resume): an
-    ///   external stop too, because only `Resume` ends it (e.g. a resumed external stop
-    ///   whose resume a closing gate cancelled before `$FE`);
+    /// - mode Off, a user pause, a closed gate: as named;
     /// - Nova's pause waiting for the dwell or the minimum off time: whichever ends later;
-    /// - otherwise a resume is under way (`$FE` not answered yet).
+    /// - otherwise a resume is under way (`$FE` not answered yet, or its outcome not read).
     fn paused_by(&self, now_ms: u64) -> PausedBy {
         let r = &self.run;
-        let state = self.run_state();
-        let nothing_of_nova = !r.nova_paused && !r.user_resume();
-        if r.external_stop {
-            return PausedBy::External;
-        }
         let cause = if self.user.settings.mode == Mode::Off {
             PauseCause::ModeOff
         } else if r.user_pause() {
             PauseCause::UserPause
         } else if !self.other_gates_closed().is_empty() {
             PauseCause::Gate
-        } else if state == Some(STATE_SLEEPING) && r.wake_reply_pending() {
-            // `$FE` accepted, the next reading tells whether the controller woke.
-            PauseCause::Resuming
-        } else if state == Some(STATE_SLEEPING) && nothing_of_nova {
-            return PausedBy::External;
         } else {
             let min_off_end = r.min_off_end_ms();
             let dwell_running = self
@@ -2348,13 +2287,6 @@ fn first_resolution(
     resolve(&inputs)
 }
 
-/// The current below its minimum is the only closed gate beyond the waits for the schedule and for a
-/// limit (`m4-rfid` D3).
-fn held_by_the_current(closed: Gates) -> bool {
-    let beyond = closed.without(Gate::SessionLimit).without(Gate::Schedule);
-    beyond.iter().eq([Gate::BelowMinimum])
-}
-
 /// The reading tells the outcome of a `$FE` or `$SB` sent before it. Not 0x00, which a wake passes
 /// through; nor a reading taken while the `$FE` waits for its reply, nor a sleep after one that got
 /// none: they may predate the wake, or the `$FE` was lost and is sent again.
@@ -2381,6 +2313,20 @@ fn is_sleep_frame(frame: &Frame) -> bool {
     matches!(frame.as_bytes(), [b'$', b'F', b'S', b' ' | b'^', ..])
 }
 
+/// The boot lock stays while Nova does not know the state or the limits of what it would release,
+/// and during an update, after which Nova restarts and could not pause again meanwhile.
+fn keeps_the_lock(closed: Gates) -> bool {
+    [
+        Gate::ControllerFault,
+        Gate::HeartbeatUnavailable,
+        Gate::UnsupportedController,
+        Gate::InstallerConfigInvalid,
+        Gate::FirmwareUpdate,
+    ]
+    .iter()
+    .any(|gate| closed.contains(*gate))
+}
+
 /// `$FE`, whatever its sequence id.
 fn is_enable_frame(frame: &Frame) -> bool {
     matches!(frame.as_bytes(), [b'$', b'F', b'E', b' ' | b'^', ..])
@@ -2397,6 +2343,25 @@ fn is_wake_frame(frame: &Frame) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The link refuses every target while the controller is unsupported, so no wire sequence
+    /// shows that gate alone.
+    #[test]
+    fn only_the_ordinary_gates_release_the_boot_lock() {
+        for gate in Gate::ALL {
+            let mut closed = Gates::NONE;
+            closed.insert(gate);
+            let releases = matches!(
+                gate,
+                Gate::ModeOff
+                    | Gate::BelowMinimum
+                    | Gate::SessionLimit
+                    | Gate::Schedule
+                    | Gate::Rfid
+            );
+            assert_eq!(keeps_the_lock(closed), !releases, "{gate:?}");
+        }
+    }
 
     /// A state reading always comes with its vflags, so no wire sequence reaches `None`.
     #[test]

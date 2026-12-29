@@ -8,7 +8,7 @@ mod link_support;
 
 use charger_support::flash::{Stored, LIMIT_AGE_MS, METER_AGE_MS};
 use charger_support::house::{controller, option_on, House, Sun};
-use charger_support::{by_nova, config, EXTERNAL};
+use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ChargeStatus, ChargerConfig, Command, LimitValue, Mode, PauseCause, SessionLimit,
     SessionLimitView, MIN_OFF_MS,
@@ -162,7 +162,7 @@ fn scenario_restart_after_the_limit_was_reached() {
         }
         house.stays_asleep(HOUR_MS);
         assert_eq!(closed(&house), [Gate::SessionLimit]);
-        let status = if handed_over { BY_GATE } else { EXTERNAL };
+        let status = if handed_over { BY_GATE } else { BY_USER };
         assert_eq!(house.h.status(), status);
         assert_eq!(vehicle(&house), Some(true));
     }

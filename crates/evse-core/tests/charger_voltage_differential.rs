@@ -126,8 +126,11 @@ fn run(ops: &[Op], with_voltage: bool) -> ChargerHarness {
                 let _ = h.command(Command::Resume);
             }
             Op::Unplug(unplugged) => {
-                h.ctl.state = if *unplugged { 0x01 } else { 0x03 };
-                h.ctl.awake_state = h.ctl.state;
+                // A controller that sleeps sleeps on.
+                h.ctl.awake_state = if *unplugged { 0x01 } else { 0x03 };
+                if matches!(h.ctl.state, 0x01..=0x03) {
+                    h.ctl.state = h.ctl.awake_state;
+                }
                 let line = h.ctl.at_line();
                 h.inject(&line);
             }

@@ -1840,7 +1840,7 @@ mod update_hold {
                 Just(ChargeStatus::Disconnected),
                 Just(ChargeStatus::Connected),
                 Just(ChargeStatus::Charging),
-                Just(ChargeStatus::Paused { by: PausedBy::External }),
+                Just(ChargeStatus::Paused { by: PausedBy::Nova(PauseCause::UserPause) }),
                 Just(ChargeStatus::Paused { by: PausedBy::Nova(PauseCause::Gate) }),
                 Just(ChargeStatus::Disabled),
                 Just(ChargeStatus::Fault { state: 4 }),
@@ -2050,7 +2050,7 @@ mod update_hold {
         // Another upload's number, or no echo yet.
         assert!(!p(Some((6, 1000)), Some(2000), 7));
         assert!(!p(None, Some(2000), 7));
-        // No confirmed pause: an external stop, an unanswered `$FS`, the link down.
+        // No confirmed pause: a sleep not explained, an unanswered `$FS`, the link down.
         assert!(!p(Some((7, 1000)), None, 7));
         assert!(!p(None, None, 7));
         // 0 never proves, even if a state echoed 0.

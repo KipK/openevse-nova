@@ -12,7 +12,7 @@ mod link_support;
 
 use charger_support::house::{controller, option_on, House, Sun};
 use charger_support::week::{at, night, or_sun, schedule, slot};
-use charger_support::{by_nova, config, EXTERNAL};
+use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, Mode, PauseCause, Rejected, Warning, MIN_OFF_MS,
 };
@@ -94,7 +94,7 @@ fn stopped(mode: Case) -> House {
     let mut house = charging(mode);
     house.stop_by_itself();
     house.stays_asleep(120_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     house
 }
 
@@ -124,7 +124,7 @@ fn scenario_user_pause() {
 }
 
 #[test]
-fn scenario_user_resumes_an_external_stop() {
+fn scenario_user_resumes_after_a_sleep_that_nova_cannot_explain() {
     each(|mode| {
         let mut house = stopped(mode);
         let from = house.h.sent.len();
@@ -156,7 +156,7 @@ fn scenario_resume_with_a_closed_gate() {
     });
 }
 
-/// "Resume cancelled by a closing gate", "Cancelled resume leaves an external stop".
+/// "Resume cancelled by a closing gate", "Cancelled resume leaves an unexplained stop".
 #[test]
 fn scenario_resume_cancelled_by_a_closing_gate() {
     each(|mode| {
@@ -169,12 +169,13 @@ fn scenario_resume_cancelled_by_a_closing_gate() {
         house.gate(true);
         house.run(10_000);
         house.gate(false);
-        house.stays_asleep(300_000);
-        assert_eq!(house.h.status(), EXTERNAL);
-        assert_eq!(house.h.ch.state(house.h.now).resume_at_ms, None);
-        house.reboot();
-        house.stays_asleep(200_000);
-        assert_eq!(house.h.status(), EXTERNAL);
+        let opened = house.h.now;
+        assert_eq!(house.h.status(), by_nova(PauseCause::Gate));
+        if !mode.by_the_sun() {
+            assert!(house.h.ch.state(opened).resume_at_ms.is_some());
+        }
+        house.starts_once(from, SUN_MS);
+        assert!(house.first_wake(from).unwrap() >= opened + DWELL_MS);
     });
 }
 
@@ -225,14 +226,14 @@ fn scenarios_of_the_short_press() {
 }
 
 #[test]
-fn scenario_short_press_while_held_after_a_reboot() {
+fn a_short_press_after_a_reboot_during_a_pause() {
     each(|mode| {
         let mut house = stopped(mode);
         house.reboot();
         house.stays_asleep(120_000);
         let from = house.h.sent.len();
         house.press();
-        assert_eq!(house.h.count(from, "SB"), 1);
+        assert_eq!(house.wakes(from), 1);
         house.starts_once(from, 0);
     });
 }
@@ -285,7 +286,7 @@ fn scenarios_of_a_button_that_stays_local() {
             .has_event(EventKind::Warning(Warning::ButtonNotOwned)));
         house.press();
         house.run(1_000);
-        assert_eq!(house.h.status(), EXTERNAL);
+        assert_eq!(house.h.status(), BY_USER);
         house.stays_asleep(200_000);
 
         // "Local resume ends a user pause".
@@ -380,13 +381,13 @@ fn scenario_flapping_gate() {
 // ---- Leaving mode Off is a resume ---------------------------------------------------------------
 
 #[test]
-fn scenario_after_off_an_external_stop_ends() {
+fn normal_without_off_keeps_a_user_pause_and_leaving_off_ends_it() {
     each(|mode| {
         let mut house = stopped(mode);
         // The same mode again resumes nothing.
         house.command(Command::SetMode(mode.mode()));
         house.stays_asleep(200_000);
-        assert_eq!(house.h.status(), EXTERNAL);
+        assert_eq!(house.h.status(), BY_USER);
         house.command(Command::SetMode(Mode::Off));
         house.stays_asleep(MIN_OFF_MS + 5_000);
         let from = house.h.sent.len();
@@ -396,7 +397,7 @@ fn scenario_after_off_an_external_stop_ends() {
 }
 
 #[test]
-fn scenario_after_off_with_a_closed_gate_keeps_an_external_stop() {
+fn scenario_normal_after_off_with_a_closed_gate() {
     each(|mode| {
         let mut house = stopped(mode);
         house.command(Command::SetMode(Mode::Off));
@@ -406,16 +407,13 @@ fn scenario_after_off_with_a_closed_gate_keeps_an_external_stop() {
         house.command(Command::SetMode(mode.mode()));
         let closed = house.h.ch.state(house.h.now).closed;
         assert!(closed.contains(Gate::ControllerFault), "{closed:?}");
+        house.stays_asleep(10_000);
         house.h.ctl.mute = false;
-        house.stays_asleep(300_000);
-        assert_eq!(house.h.status(), EXTERNAL);
-        house.reboot();
-        house.stays_asleep(200_000);
-        assert_eq!(house.h.status(), EXTERNAL);
-        // Until a resume.
-        let from = house.h.sent.len();
-        house.command(Command::Resume);
-        house.starts_once(from, SUN_MS);
+        // A resume dwell at least, once the reading is fresh again.
+        let (from, at) = (house.h.sent.len(), house.h.now);
+        house.starts_once(from, SUN_MS + 15_000);
+        assert!(house.first_wake(from).unwrap() >= at + DWELL_MS);
+        assert_eq!(house.h.count(from, "FE"), 1);
     });
 }
 
@@ -431,21 +429,22 @@ fn scenario_after_off_on_a_disabled_controller_resumes_nothing() {
         assert_eq!(house.h.status(), ChargeStatus::Disabled);
         let from = house.h.sent.len();
         house.command(Command::SetMode(mode.mode()));
-        house.run(10_000);
-        house.reboot();
-        house.stays_asleep(200_000);
+        house.run(200_000);
         assert_eq!(house.wakes(from), 0);
-        assert_eq!(house.h.status(), EXTERNAL);
+        // The choice of the mode has ended the pause: the next boot is the usual start.
+        house.reboot();
+        house.starts_once(from, SUN_MS + 15_000);
     });
 }
 
 #[test]
-fn scenario_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
+fn scenario_deferred_resume_cancelled_by_a_gate() {
     each(|mode| {
         let mut house = charging(mode);
         house.stop_by_itself();
         house.command(Command::SetMode(Mode::Off));
         house.run(3_000);
+        let from = house.h.sent.len();
         house.command(Command::SetMode(mode.mode()));
         if !mode.by_the_sun() {
             assert!(house.h.ch.state(house.h.now).resume_at_ms.is_some());
@@ -453,21 +452,11 @@ fn scenario_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
         house.gate(true);
         house.run(3_000);
         house.gate(false);
-        if mode.by_the_sun() {
-            // From Off there is no sun yet, so its resume waited for it, and was Nova's pause
-            // before the gate closed: "Another gate closes before the sun".
-            assert_eq!(house.h.status(), by_nova(PauseCause::Gate));
-            return;
-        }
-        house.stays_asleep(300_000);
-        assert_eq!(house.h.status(), EXTERNAL);
-        house.reboot();
-        house.stays_asleep(200_000);
-        house.command(Command::SetMode(Mode::Off));
-        house.run(MIN_OFF_MS + 5_000);
-        let from = house.h.sent.len();
-        house.command(Command::SetMode(mode.mode()));
+        let opened = house.h.now;
+        assert_eq!(house.h.status(), by_nova(PauseCause::Gate));
         house.starts_once(from, SUN_MS);
+        assert!(house.first_wake(from).unwrap() >= opened + DWELL_MS);
+        assert_eq!(house.h.count(from, "FE"), 1);
     });
 }
 
@@ -504,9 +493,9 @@ fn scenario_one_resume_per_decision() {
             house.run_with(200_000, |house| {
                 resuming |= house.h.status() == by_nova(PauseCause::Resuming);
             });
-            assert_eq!(resuming, matches!(reply, Override::Ok(_)), "{reply:?}");
+            assert!(resuming, "{reply:?}");
             assert_eq!(house.wakes(from), 1, "{mode:?} {reply:?}");
-            assert_eq!(house.h.status(), EXTERNAL);
+            assert_eq!(house.h.status(), BY_USER);
             let from = house.h.sent.len();
             house.command(Command::Resume);
             house.starts_once(from, SUN_MS);
@@ -593,10 +582,10 @@ fn scenario_power_restore_with_the_boot_lock() {
     });
 }
 
-// ---- A resume cancelled without a final answer keeps the external stop ---------------------------
+// ---- A resume cancelled without a final answer leaves Nova's own pause ------------------------------
 
 #[test]
-fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
+fn scenario_gate_closed_after_an_unanswered_fe() {
     each(|mode| {
         for reply in [Override::Mute, Override::BareNak] {
             let mut house = stopped(mode);
@@ -604,16 +593,16 @@ fn scenario_resume_cancelled_after_its_fe_got_no_answer() {
             house.h.ctl.override_next("FE", reply.clone());
             house.command(Command::Resume);
             house.gate(true);
-            assert_eq!(house.h.status(), EXTERNAL, "{mode:?} {reply:?}");
+            let gate = by_nova(PauseCause::Gate);
+            assert_eq!(house.h.status(), gate, "{mode:?} {reply:?}");
             house.run(10_000);
-            assert_eq!(house.h.status(), EXTERNAL, "{mode:?} {reply:?}");
-            house.gate(false);
-            house.run(300_000);
+            assert_eq!(house.h.status(), gate, "{mode:?} {reply:?}");
             assert_eq!(house.wakes(from), 1, "{mode:?} {reply:?}");
-            assert_eq!(house.h.status(), EXTERNAL, "{mode:?} {reply:?}");
-            let from = house.h.sent.len();
-            house.command(Command::Resume);
+            house.gate(false);
+            let (from, opened) = (house.h.sent.len(), house.h.now);
             house.starts_once(from, SUN_MS);
+            let woke = house.first_wake(from).unwrap();
+            assert!(woke >= opened + DWELL_MS, "{mode:?} {reply:?}");
         }
     });
 }

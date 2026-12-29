@@ -8,14 +8,13 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, ChargerHarness, BY_USER};
 use evse_core::charger::{ChargeStatus, Command, PauseCause, MIN_OFF_MS};
 use evse_core::constraints::{CapSource, ControllerTarget};
 use link_support::{Cause, FakeController, FrontButton, Override};
 use proptest::prelude::*;
 use rapi::link::{
-    ConsoleEffect, ConsoleRefused, ConsoleRequest, ConsoleResult, Health, Start, TargetKind,
-    CONSOLE_SEND_WINDOW_MS,
+    ConsoleEffect, ConsoleRefused, ConsoleRequest, ConsoleResult, Health, CONSOLE_SEND_WINDOW_MS,
 };
 use rapi::ConsoleCommand;
 
@@ -68,7 +67,7 @@ fn console_read_during_a_charge_changes_no_event_snapshot_or_target() {
 }
 
 /// Spec "Sleep on a wake target is kept": the charger latches the console's sleep as an
-/// external stop, so Nova sends no `$FE` until a user resume. A wake target lasts until
+/// unexplained stop, so Nova sends no `$FE` until a user resume. A wake target lasts until
 /// Nova's `$FE` is answered (the decision is then consumed, run state D5) and the console
 /// is picked only with nothing in flight, so what keeps any later wake target from
 /// re-sending `$FE` is that latch: the start policy turns to `Hold`.
@@ -97,14 +96,8 @@ fn scenario_sleep_on_a_wake_target_is_kept() {
         h.bodies_from(0)
     );
     assert_eq!(h.ctl.state, 0xFE);
-    assert_eq!(h.status(), EXTERNAL);
-    assert!(matches!(
-        h.target(),
-        Some(TargetKind::Run {
-            start: Start::Hold,
-            ..
-        })
-    ));
+    assert_eq!(h.status(), BY_USER);
+    assert_eq!(h.ch.state(h.now).requested, ControllerTarget::Pause);
     // A user resume ends it.
     h.command(Command::Resume).unwrap();
     h.advance_until(5000, |h| h.ctl.state == 0x03);
@@ -360,7 +353,7 @@ struct Bench {
     /// defect was found (`8.2.3.EU` was then read as untested). Otherwise a v9 whose button
     /// Nova owns.
     button_live: bool,
-    /// Asleep when Nova starts: an external stop is latched (owner decision Q1).
+    /// Asleep when Nova starts: an unexplained stop is latched (owner decision Q1).
     asleep_at_start: bool,
     /// The pilot state the controller wakes into: A (no vehicle), B or C.
     awake_state: u8,
@@ -418,12 +411,12 @@ fn console_fe_against_a_user_pause(b: Bench) -> (ChargerHarness, usize, u32, Opt
     h.advance(30_000);
     assert_eq!(h.ch.state(h.now).button_owned, !b.button_live, "{b:?}");
     if b.asleep_at_start {
-        assert_eq!(h.status(), EXTERNAL, "{b:?}");
+        assert_eq!(h.status(), BY_USER, "{b:?}");
     }
-    let from_pause = h.sent.len();
     h.command(Command::Pause).unwrap();
     h.advance(2000);
-    assert_eq!(h.count(from_pause, "FS"), 1, "{b:?}: Nova's pause");
+    // Sent at the first reading if the controller slept then: a user pause already.
+    assert_eq!(h.count(0, "FS"), 1, "{b:?}: Nova's pause");
     assert_eq!(h.ctl.state, 0xFE, "{b:?}");
     assert_eq!(h.ch.state(h.now).requested, ControllerTarget::Pause);
     h.advance(MIN_OFF_MS + b.extra_wait_ms);
@@ -516,17 +509,7 @@ fn assert_pause_restored(h: &ChargerHarness, b: Bench, from: usize, id: u32, wok
     assert_eq!(outcome.effect, ConsoleEffect::Restored, "{b:?}");
     let state = h.ch.state(h.now);
     assert_eq!(state.requested, ControllerTarget::Pause, "{b:?}");
-    // A reboot before the wake was read leaves the stop latched at Nova's start: no active
-    // state was read, and a reboot clears no latch (charge-control D5). The status shows
-    // that stop; the pause target is the same.
-    let fe_ms = h.console_sent.last().expect("console `$FE`").at_ms;
-    let wake_read = h.active_read_ms.iter().any(|t| *t >= fe_ms);
-    let status = if b.exchange == Exchange::Reboot && b.asleep_at_start && !wake_read {
-        EXTERNAL
-    } else {
-        by_nova(PauseCause::UserPause)
-    };
-    assert_eq!(state.status, status, "{b:?}");
+    assert_eq!(state.status, BY_USER, "{b:?}");
     assert_eq!(h.ctl.state, 0xFE, "{b:?}");
     assert_eq!(h.count(from, "FE"), 0, "{b:?}");
     let Some(woke_ms) = woke_ms else {
@@ -545,7 +528,7 @@ fn assert_pause_restored(h: &ChargerHarness, b: Bench, from: usize, id: u32, wok
 }
 
 /// Spec "Resume against a pause" (design D6 `$FE` row, `restored`) without a vehicle, as
-/// on the L3 bench: with and without the external stop latched at Nova's start, with the
+/// on the L3 bench: with and without the unexplained stop latched at Nova's start, with the
 /// button owned by Nova or not.
 #[test]
 fn scenario_resume_against_a_pause_without_a_vehicle() {

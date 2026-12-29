@@ -9,7 +9,7 @@ mod link_support;
 use charger_support::flash::METER_AGE_MS;
 use charger_support::house::{House, Sun};
 use charger_support::week::*;
-use charger_support::{config, EXTERNAL};
+use charger_support::{config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargerConfig, Command, LimitValue, Mode, Rejected, ScheduleStatus, BOOST_MIN_S,
     MIN_OFF_MS,
@@ -165,9 +165,9 @@ fn a_start_that_works_is_read_before_the_slot_ends_it() {
     assert_eq!(house.h.status(), WAITS);
 }
 
-// ---- A start without an answer gives an external stop back ---------------------------------------
+// ---- A start without an answer leaves Nova's own pause ---------------------------------------------
 
-/// An external stop in a slot, a second before it ends.
+/// An unexplained stop in a slot, a second before it ends.
 fn stopped_at_the_end_of_a_slot() -> House {
     let mut house = House::with_schedule(
         stopped_car(),
@@ -177,7 +177,7 @@ fn stopped_at_the_end_of_a_slot() -> House {
         Some(at(0, 18, 50)),
     );
     house.until(at(0, 18, 59) + 59);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     house
 }
 
@@ -186,15 +186,14 @@ fn scenario_slot_ends_no_answer() {
     let mut house = stopped_at_the_end_of_a_slot();
     house.start_unanswered(Command::Resume);
     house.until_it(16_000, |house| house.closed() == [Gate::Schedule]);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), WAITS);
     house.h.ctl.clear_overrides();
-    next_slot_starts_nothing(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
+    next_slot_starts(&mut house);
 }
 
 /// A line that loses most frames: the start is answered or the link goes down before the 15 s, so only
 /// an answer that no known controller gives (`House::start_unanswered`) reaches them. Whatever is lost,
-/// the stop is back or the pause is Nova's, as the start was answered.
+/// the pause is Nova's.
 #[test]
 fn a_noisy_line_leaves_no_start_without_an_answer_for_15_s() {
     for seed in 1u32..=300 {
@@ -206,24 +205,11 @@ fn a_noisy_line_leaves_no_start_without_an_answer_for_15_s() {
         })
         .take(60)
         .collect();
-        let from = house.h.sent.len();
         house.command(Command::Resume);
-        let mut down = false;
-        house.run_with(20_000, |house| {
-            down |= house.closed().contains(&Gate::HeartbeatUnavailable);
-        });
+        house.run(20_000);
         house.h.noise.clear();
-        assert!(house.h.decision.seen.stop_back == 0 || down, "seed {seed}");
         house.run(60_000);
-        let answered = house
-            .h
-            .active_read_ms
-            .iter()
-            .any(|at| *at >= house.h.sent[from].at_ms);
-        // A start that the noise held back until the slot was over is no start.
-        let sent = house.h.count(from, "FE") > 0;
-        let held = if answered || !sent { WAITS } else { EXTERNAL };
-        assert_eq!(house.h.status(), held, "seed {seed}");
+        assert_eq!(house.h.status(), WAITS, "seed {seed}");
     }
 }
 
@@ -243,9 +229,9 @@ fn a_single_lost_answer_is_not_the_end_of_a_start() {
     next_slot_starts(&mut house);
 }
 
-/// No answer at all takes the link down, and that gate alone cancels the resume (A17).
+/// No answer at all takes the link down (A17).
 #[test]
-fn a_start_never_answered_takes_the_link_down_and_the_stop_is_back() {
+fn a_start_never_answered_takes_the_link_down() {
     let mut house = stopped_at_the_end_of_a_slot();
     for _ in 0..10 {
         house.h.ctl.override_next("FE", Override::Mute);
@@ -258,18 +244,18 @@ fn a_start_never_answered_takes_the_link_down_and_the_stop_is_back() {
     house.run(60_000);
     assert_eq!(
         (house.h.status(), house.closed()),
-        (EXTERNAL, vec![Gate::Schedule])
+        (WAITS, vec![Gate::Schedule])
     );
-    next_slot_starts_nothing(&mut house);
+    next_slot_starts(&mut house);
 }
 
-/// The same in mode Solar, at night then in the morning.
+/// The same in mode Solar, the sun out.
 #[test]
-fn a_start_never_answered_in_mode_solar_gives_the_stop_back() {
+fn a_start_never_answered_in_mode_solar_starts_once_it_is_up() {
     let mut house =
         House::with_schedule(stopped_car(), Mode::Solar, night(), DAY, Some(at(0, 12, 0)));
     house.until(at(0, 12, 10));
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     for _ in 0..10 {
         house.h.ctl.override_next("FE", Override::Mute);
     }
@@ -278,8 +264,9 @@ fn a_start_never_answered_in_mode_solar_gives_the_stop_back() {
         house.closed().contains(&Gate::HeartbeatUnavailable)
     });
     house.h.ctl.clear_overrides();
-    house.stays_asleep(600_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    let from = house.h.sent.len();
+    house.starts_once(from, 120_000);
+    assert_eq!(house.h.count(from, "FE"), 1);
 }
 
 #[test]
@@ -299,13 +286,12 @@ fn scenario_mode_scheduled_chosen_no_answer() {
     assert_eq!(house.closed(), []);
     house.until_it(15_000, |house| house.closed() == [Gate::Schedule]);
     assert!(house.h.now - start <= 15_500);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), WAITS);
     house.h.ctl.clear_overrides();
-    next_slot_starts_nothing(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
+    next_slot_starts(&mut house);
 }
 
-/// A charge that the sun starts at noon, on an external stop that a resume ends, and the user who
+/// A charge that the sun starts at noon, on an unexplained stop that a resume ends, and the user who
 /// takes the sun away before the start is read: another mode, or the sun option.
 fn sun_taken_away_during_a_start(option: bool, answered: bool) -> House {
     let (mode, schedule) = match option {
@@ -314,7 +300,7 @@ fn sun_taken_away_during_a_start(option: bool, answered: bool) -> House {
     };
     let mut house = House::with_schedule(stopped_car(), mode, schedule, DAY, Some(at(0, 12, 0)));
     house.until(at(0, 12, 10));
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     if answered {
         // The answer comes, the state does not.
         house.h.ctl.at_events = false;
@@ -361,10 +347,9 @@ fn scenario_start_by_the_sun_no_answer() {
         let mut house = sun_taken_away_during_a_start(option, false);
         let took = house.until_it(15_500, |house| house.closed() == [Gate::Schedule]);
         assert!(took >= 14_000, "{took}");
-        assert_eq!(house.h.status(), EXTERNAL);
+        assert_eq!(house.h.status(), WAITS);
         house.h.ctl.clear_overrides();
-        next_slot_starts_nothing(&mut house);
-        assert_eq!(house.h.status(), EXTERNAL);
+        next_slot_starts(&mut house);
     }
 }
 
@@ -384,18 +369,17 @@ fn solar_charging_disabled_during_a_start_does_not_wait() {
     house.run(1_000);
     assert_eq!(
         (house.h.status(), house.closed()),
-        (EXTERNAL, vec![Gate::Schedule])
+        (WAITS, vec![Gate::Schedule])
     );
 }
 
-/// The same, with the `$FE` answered and the state not read yet: the reading after the `$FS` decides.
-/// It shows a controller that was never seen awake, so an external stop, whatever paused it before.
+/// The same, with the `$FE` answered and the state not read yet: the later `$FS` explains the sleep.
 #[test]
 fn solar_charging_disabled_after_the_answer_of_a_start() {
     for ctl in [stopped_car(), car()] {
         let start = Some(at(0, 12, 0));
         let mut house = House::with_schedule(ctl, Mode::Scheduled, or_sun(night()), DAY, start);
-        if house.h.status() != EXTERNAL {
+        if house.h.status() != BY_USER {
             house.command(Command::Pause);
         }
         house.until(at(0, 12, 10));
@@ -409,8 +393,8 @@ fn solar_charging_disabled_after_the_answer_of_a_start() {
         assert_eq!(house.closed(), [Gate::Schedule]);
         house.run(10_000);
         assert_eq!(house.h.control_frames_from(from).last(), Some(&"FS"));
-        assert_eq!((house.h.ctl.state, house.h.status()), (0xFE, EXTERNAL));
-        next_slot_starts_nothing(&mut house);
+        assert_eq!((house.h.ctl.state, house.h.status()), (0xFE, WAITS));
+        next_slot_starts(&mut house);
     }
 }
 
@@ -795,18 +779,17 @@ fn scenario_next_car_after_a_power_cut() {
     charges_to_its_own_goal(&mut house, 1_500);
 }
 
-/// The goal is reached and stored, a power cut restarts both, and load shedding at 0 mA keeps the boot
-/// lock while the car is swapped for another; then the shedding ends, in the slot.
+/// The goal is reached and stored, a power cut restarts both, and an unreadable installer record keeps
+/// the boot lock while the car is swapped for another; then the record is written again, in the slot.
 fn swapped_behind_the_lock() -> House {
     let mut house = goal_reached(1_500);
-    shed(&mut house);
-    house.sun(HEAVY);
+    house.gate(true);
     house.power_cut_until(at(0, 23, 0), 0);
     house.run(60_000);
     swap(&mut house);
     house.run(60_000);
-    assert!(house.h.ctl.boot_locked && house.closed().contains(&Gate::BelowMinimum));
-    house.sun(NIGHT);
+    assert!(house.h.ctl.boot_locked && house.closed().contains(&Gate::InstallerConfigInvalid));
+    house.gate(false);
     house
 }
 
@@ -819,6 +802,20 @@ fn scenario_car_swapped_behind_the_boot_lock() {
     assert!(status(&house).goal_reached);
     house.command(Command::Boost { duration_s: None });
     house.starts_once(from, 5_000);
+}
+
+/// The lock is released during the stop, so the departure is seen.
+#[test]
+fn scenario_car_swapped_during_a_shedding_stop() {
+    let mut house = goal_reached(1_500);
+    shed(&mut house);
+    house.sun(HEAVY);
+    house.power_cut_until(at(0, 23, 0), 0);
+    house.run(60_000);
+    assert!(!house.h.ctl.boot_locked && house.closed().contains(&Gate::BelowMinimum));
+    swap(&mut house);
+    house.sun(NIGHT);
+    charges_to_its_own_goal(&mut house, 1_500);
 }
 
 #[test]
@@ -947,13 +944,13 @@ fn scenario_off_then_scheduled_outside_the_slots() {
     next_slot_starts(&mut house);
 }
 
-/// Without a resume, the external stop outlives every slot.
+/// Without a resume, the unexplained stop outlives every slot.
 #[test]
-fn a_slot_ends_no_external_stop() {
+fn a_slot_ends_no_unexplained_stop() {
     let mut house = stopped();
     next_slot_starts_nothing(&mut house);
     house.stays_asleep(24 * HOUR_MS);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
 }
 
 #[test]
@@ -1037,9 +1034,9 @@ fn a_stop_at_the_charger_after_the_resume_outlives_the_slot() {
     house.h.ch.handle_bytes(house.h.now, &awake);
     house.h.inject(&asleep);
     house.run(1_000);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     next_slot_starts_nothing(&mut house);
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
 }
 
 /// Of `charge-control`, "Another gate closes after `$FE`": in the slot, long before its end.
@@ -1047,7 +1044,7 @@ fn a_stop_at_the_charger_after_the_resume_outlives_the_slot() {
 fn another_gate_closes_after_fe_in_a_slot() {
     let mut house = stopped_at_the_end_of_a_slot();
     house.until(at(0, 22, 30));
-    assert_eq!(house.h.status(), EXTERNAL);
+    assert_eq!(house.h.status(), BY_USER);
     let from = house.h.sent.len();
     house.h.ctl.at_events = false;
     house.h.ctl.override_next("FE", Override::Mute);
@@ -1057,8 +1054,9 @@ fn another_gate_closes_after_fe_in_a_slot() {
     house.run(20_000);
     assert!(house.closed().contains(&Gate::HeartbeatUnavailable));
     house.h.ctl.mute = false;
-    house.stays_asleep(300_000);
-    assert_eq!((house.h.status(), house.closed()), (EXTERNAL, vec![]));
+    let from = house.h.sent.len();
+    house.starts_once(from, 60_000);
+    assert_eq!(house.h.count(from, "FE"), 1);
 }
 
 #[test]
@@ -1103,26 +1101,22 @@ fn scenario_nova_restarts_while_waiting() {
 // ---- charge-control ------------------------------------------------------------------------------
 
 #[test]
-fn scenario_normal_to_scheduled_keeps_an_external_stop() {
-    let mut house = House::with_schedule(car(), Mode::Normal, night(), NIGHT, Some(at(0, 23, 0)));
-    house.run(60_000);
-    house.stop_by_itself();
-    for mode in [Mode::Scheduled, Mode::Normal, Mode::Scheduled] {
-        house.command(Command::SetMode(mode));
-        house.stays_asleep(300_000);
-        assert_eq!(house.h.status(), EXTERNAL, "{mode:?}");
-    }
-}
-
-#[test]
 fn scenario_scheduled_ends_a_user_pause() {
-    for before in [Mode::Normal, Mode::Solar] {
+    for (before, unexplained) in [
+        (Mode::Normal, false),
+        (Mode::Normal, true),
+        (Mode::Solar, false),
+    ] {
         for in_slot in [true, false] {
             let hour = if in_slot { 23 } else { 19 };
             let mut house =
                 House::with_schedule(car(), before, night(), NIGHT, Some(at(0, hour, 0)));
             house.run(60_000);
-            house.command(Command::Pause);
+            if unexplained {
+                house.stop_by_itself();
+            } else {
+                house.command(Command::Pause);
+            }
             house.run(60_000);
             assert_eq!(house.h.status(), BY_USER);
             let from = house.h.sent.len();

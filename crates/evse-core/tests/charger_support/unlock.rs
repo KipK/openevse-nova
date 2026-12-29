@@ -1,10 +1,20 @@
-//! The `$SB` that releases the boot lock during a wait (change `m2-session-limits`, design D4b,
-//! INV9). An unlock is a `$SB` under a pause target to a controller that sleeps, and still sleeps
+//! The `$SB` that releases the boot lock during a pause (changes `m2-session-limits`, design D4b,
+//! INV9, and `m4-unlock-every-pause`, D3 and I2). An unlock is a `$SB` under a pause target to a controller that sleeps, and still sleeps
 //! after it; any other `$SB` is a wake, whatever the core meant.
 use super::*;
 
 /// Greatest age of the `$GS` behind an unlock.
 const READING_MAX_AGE_MS: u64 = 1_000;
+
+/// Behind these Nova does not know the state or the limits of what it would release, or is about to
+/// restart.
+const KEEPS_THE_LOCK: [Gate; 5] = [
+    Gate::ControllerFault,
+    Gate::HeartbeatUnavailable,
+    Gate::UnsupportedController,
+    Gate::InstallerConfigInvalid,
+    Gate::FirmwareUpdate,
+];
 
 /// Since an accepted unlock: the frames and the transitions of the controller before it.
 #[derive(Clone, Copy, Debug)]
@@ -22,12 +32,10 @@ impl ChargerHarness {
         name == "SB" && target == Some(TargetKind::PauseUnlock) && asleep
     }
 
-    /// Nova put the controller to sleep, read it asleep since, and only a reached session limit,
-    /// a missing badge, the lack of sun or the schedule closes a gate; a wake of the controller's own would find an allowed current.
-    /// Mode Off, a user pause, an external stop, the update hold and the minimum off time are judged
-    /// as for any `$SB`. The reading is a second old at most, so a reset that Nova could not see is
-    /// too: such a `$SB` starts a charge (accepted, D4b "Left over"), within the caps all the same,
-    /// see [`ChargerHarness::crossed_a_reset`].
+    /// Nova put the controller to sleep and read it asleep since, whatever the pause, but behind none
+    /// of the gates that keep the lock. The minimum off time is judged as for any `$SB`. The reading is
+    /// a second old at most, so a reset that Nova could not see is too: such a `$SB` starts a charge
+    /// (accepted, D4b "Left over"), see [`ChargerHarness::crossed_a_reset`].
     pub(super) fn check_unlock(&mut self) {
         let now = self.now;
         let boot = self.ctl.transitions.last().filter(|_| self.reboot_unread());
@@ -38,14 +46,14 @@ impl ChargerHarness {
             );
             self.crossed_a_reset = true;
         }
-        let closed = self.ch.state(now).closed;
-        let others = closed.without(Gate::SessionLimit).without(Gate::Rfid);
-        let waits = if others.is_empty() {
-            self.limit.reached() || self.badges.missing()
-        } else {
-            self.wait_alone_closes(others)
-        };
-        assert!(waits, "unlock at {now} with {closed:?} closed");
+        let state = self.ch.state(now);
+        self.before_unlock = Some((state.settings.mode, state.status));
+        for gate in KEEPS_THE_LOCK {
+            assert!(
+                !state.closed.contains(gate),
+                "unlock at {now} with {gate:?} closed"
+            );
+        }
         assert!(self.no_press_acts(), "unlock at {now}, not its button");
         assert!(self.ctl.boot_locked, "second unlock of a boot at {now}");
         // By the order of the frames, within one ms too: the `$GS` behind the last status reading
@@ -92,6 +100,20 @@ impl ChargerHarness {
                 transitions: self.ctl.transitions.len(),
             });
         }
+    }
+
+    /// The unlock and its answer are read: the mode and the pause are the ones before it.
+    pub(super) fn check_unlock_ends_no_pause(&mut self) {
+        let Some(before) = self.before_unlock.take().filter(|_| !self.crossed_a_reset) else {
+            return;
+        };
+        let state = self.ch.state(self.now);
+        assert_eq!(
+            (state.settings.mode, state.status),
+            before,
+            "after the unlock at {}",
+            self.now
+        );
     }
 
     /// Whoever wakes the controller next, it is not the unlock.

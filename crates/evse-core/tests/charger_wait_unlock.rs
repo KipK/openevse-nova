@@ -1,12 +1,14 @@
-//! The boot lock released during a wait (change `m2-session-limits`, design D4b, task 1.7): specs
-//! `charge-control`, "The boot lock does not outlast a wait", and `solar-divert`, "Lock released at
-//! night". Every `$SB` also meets the oracles of `charger_support::unlock` (INV9). L1.
+//! The boot lock released during a pause (changes `m2-session-limits`, design D4b, and
+//! `m4-unlock-every-pause`, D3): specs `charge-control`, "The boot lock does not outlast a pause" and
+//! "What keeps the boot lock during a pause", and `solar-divert`, "Lock released at night". Every `$SB`
+//! also meets the oracles of `charger_support::unlock` (INV9, I2). L1.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
 use charger_support::house::{controller, option_on, House, Sun};
-use charger_support::{by_nova, config, EXTERNAL};
+use charger_support::week::{at, night};
+use charger_support::{by_nova, config, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, ChargerConfig, Command, EventKind, LimitValue, Mode, PauseCause,
     Rejected, RfidAccess, TapEffect, MIN_OFF_MS,
@@ -20,7 +22,6 @@ use rapi::link::{Health, TargetKind};
 const NIGHT: Sun = Sun::Spare(-300);
 const DAY: Sun = Sun::Spare(25_000);
 const BY_GATE: ChargeStatus = by_nova(PauseCause::Gate);
-const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 /// From a boot to the release: the minimum off time, then the readings of a resync.
 const UNLOCK_MS: u64 = MIN_OFF_MS + 15_000;
 
@@ -86,7 +87,7 @@ fn press(house: &mut House) -> ButtonAction {
     actions.next().expect("no button event")
 }
 
-// ---- The boot lock does not outlast a wait ------------------------------------------------------
+// ---- The boot lock does not outlast a pause -----------------------------------------------------
 
 /// The controller alone, then Nova too.
 #[test]
@@ -125,10 +126,11 @@ fn a_reboot_out_of_a_charge_waits_for_the_minimum_off_time() {
     assert!(house.h.sent[sb].at_ms >= rebooted + MIN_OFF_MS);
 }
 
+/// The gates behind which Nova does not know what it would release, or is about to restart.
 #[test]
-fn scenario_any_other_gate() {
+fn scenario_gate_that_keeps_the_lock() {
     type Close = fn(&mut House, bool);
-    let gates: [(Gate, Close); 4] = [
+    let gates: [(Gate, Close); 5] = [
         (Gate::InstallerConfigInvalid, |house, closed| {
             house.gate(closed)
         }),
@@ -142,14 +144,13 @@ fn scenario_any_other_gate() {
                 house.h.ctl.override_next("GS", Override::Mute);
             }
         }),
-        (Gate::BelowMinimum, |house, closed| {
-            *house.shedding() = Shedding {
-                enabled: true,
-                power_limit_w: if closed { 6_000 } else { 60_000 },
-                rise_filter_s: 0,
-                ..Shedding::DISABLED
-            };
-            house.sun(Sun::Spare(-5_000));
+        (Gate::HeartbeatUnavailable, |house, closed| {
+            house.h.ctl.heartbeat_supported = !closed;
+            house.link_flap();
+        }),
+        (Gate::UnsupportedController, |house, closed| {
+            house.h.ctl.absent = if closed { vec!["GS"] } else { Vec::new() };
+            house.reboot();
         }),
     ];
     for (gate, close) in gates {
@@ -160,9 +161,13 @@ fn scenario_any_other_gate() {
         let gates = closed(&house);
         assert!(gates.contains(&gate), "{gate:?}: {gates:?}");
         assert!(gates.contains(&Gate::SessionLimit), "{gate:?}: {gates:?}");
-        // Without a fresh reading the link would keep the lock too: the request itself.
-        assert_eq!(house.h.target(), Some(TargetKind::Pause), "{gate:?}");
-        assert_eq!(house.h.health(), Health::Up);
+        // The link may keep the lock too: the request itself. It takes none from an unsupported
+        // controller.
+        if house.h.health() == Health::Up {
+            assert_eq!(house.h.target(), Some(TargetKind::Pause), "{gate:?}");
+        } else {
+            assert_eq!(gate, Gate::UnsupportedController);
+        }
         close(&mut house, false);
         house.stays_asleep(60_000);
         assert_eq!(unlocks(&house), 1, "{gate:?}");
@@ -249,9 +254,10 @@ fn a_reboot_after_an_unanswered_release_starts_the_off_time_again() {
     house.starts_once(from, 10_000);
 }
 
-/// The delay timer sleeps right after the boot: before Nova's start, or on top of Nova's own pause.
+/// The delay timer sleeps right after the boot: before Nova's start, or on top of Nova's own pause. The
+/// lock goes, the user pause stays.
 #[test]
-fn scenario_external_stop_under_the_lock() {
+fn an_unexplained_stop_under_the_lock_is_released() {
     let before_nova = |mode| {
         let mut ctl = controller();
         let _unread = ctl.boot(0, true);
@@ -271,53 +277,77 @@ fn scenario_external_stop_under_the_lock() {
     };
     for mode in [Mode::Normal, Mode::Solar] {
         for mut house in [before_nova(mode), in_a_pause(mode)] {
-            stays_locked(&mut house, 600_000);
-            assert_eq!(house.h.status(), EXTERNAL);
+            is_released(&mut house, 600_000);
+            assert_eq!(house.h.status(), BY_USER);
+            let from = house.h.sent.len();
+            house.sun(DAY);
+            house.stays_asleep(300_000);
             house.command(Command::Resume);
             house.run(60_000);
-            assert!(!house.h.ctl.boot_locked);
+            assert_eq!(house.h.count(from, "FE"), 1);
         }
     }
 }
 
 #[test]
-fn a_user_pause_and_mode_off_keep_the_lock() {
-    for cmd in [Command::Pause, Command::SetMode(Mode::Off)] {
-        for mode in [Mode::Normal, Mode::Solar] {
-            let mut house = stopped_by_the_limit();
-            house.command(Command::SetMode(mode));
-            house.sun(NIGHT);
+fn scenario_off_or_user_pause_under_the_lock() {
+    for (cmd, cause) in [
+        (Command::Pause, PauseCause::UserPause),
+        (Command::SetMode(Mode::Off), PauseCause::ModeOff),
+    ] {
+        for (mode, there) in [(Mode::Normal, true), (Mode::Solar, false)] {
+            let mut house = house(mode, DAY);
+            house.run(180_000);
             house.command(cmd);
+            house.run(MIN_OFF_MS);
+            let from = house.h.sent.len();
+            house.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
             house.reboot();
-            stays_locked(&mut house, 600_000);
+            is_released(&mut house, 20_000);
+            assert!(house.h.index_of(from, "FS").unwrap() < house.h.index_of(from, "SB").unwrap());
+            house.stays_asleep(600_000);
+            assert_eq!(house.h.status(), by_nova(cause));
+            assert_eq!(vehicle_connected(&house), Some(there));
         }
     }
 }
 
 /// The request was in force: the reboot is known, the sleep not read yet.
 #[test]
-fn a_pause_right_before_the_release_keeps_the_lock() {
-    for cmd in [Command::Pause, Command::SetMode(Mode::Off)] {
+fn scenario_pause_right_before_the_release() {
+    for (cmd, cause) in [
+        (Command::Pause, PauseCause::UserPause),
+        (Command::SetMode(Mode::Off), PauseCause::ModeOff),
+    ] {
         let mut house = stopped_by_the_limit();
-        house.reboot();
+        let at = house.h.ctl.boot(house.h.now, false);
+        house.h.receive(&at);
+        while house.h.ctl.state != 0xFE {
+            assert!(house.h.step(), "no $FS");
+        }
         assert!(house.h.ctl.boot_locked);
+        assert_eq!(house.h.target(), Some(TargetKind::PauseUnlock));
         house.command(cmd);
-        stays_locked(&mut house, 600_000);
+        is_released(&mut house, 20_000);
+        house.stays_asleep(600_000);
+        assert_eq!(house.h.status(), by_nova(cause));
+        assert!(closed(&house).contains(&Gate::SessionLimit));
     }
 }
 
-/// A press may have put it to sleep: Nova cannot tell (as for a hand-over).
+/// A press may have put it to sleep: Nova cannot tell (as for a hand-over). Power returns before a slot.
 #[test]
-fn a_button_that_nova_does_not_own_keeps_the_lock() {
-    let mut ctl = controller();
-    ctl.button = FrontButton::Kept;
-    let mut house = House::with(config(), option_on(), Mode::Solar, NIGHT, ctl);
-    house.start();
-    house.run(120_000);
-    assert_eq!(house.h.status(), BY_GATE);
-    assert!(!house.h.ch.state(house.h.now).button_owned);
-    house.reboot();
-    stays_locked(&mut house, 600_000);
+fn scenario_button_present_and_not_owned_during_a_pause() {
+    for mode in [Mode::Solar, Mode::Scheduled] {
+        let mut ctl = controller();
+        ctl.button = FrontButton::Kept;
+        let mut house = House::with_schedule(ctl, mode, night(), NIGHT, Some(at(0, 12, 0)));
+        house.run(120_000);
+        assert_eq!(house.h.status(), BY_GATE);
+        assert!(!house.h.ch.state(house.h.now).button_owned);
+        house.reboot();
+        stays_locked(&mut house, 600_000);
+    }
 }
 
 #[test]
@@ -389,8 +419,8 @@ fn scenario_unseen_reset_release_under_a_pause() {
             house.stays_asleep(600_000);
             assert_eq!(house.h.count(from, "FE"), 0);
             assert_eq!(closed(&house), [gate]);
-            // Asleep again before Nova sees the boot: read as an external stop (design, S4b).
-            let by = if at_events { EXTERNAL } else { BY_GATE };
+            // Asleep again before Nova sees the boot: read as an unexplained stop (design, S4b).
+            let by = if at_events { BY_USER } else { BY_GATE };
             assert_eq!(house.h.status(), by);
         }
     }
@@ -401,11 +431,14 @@ fn resumed_at_night_then_released() -> House {
     let mut house = house(Mode::Solar, NIGHT);
     house.run(120_000);
     house.command(Command::Pause);
+    // The timer of the controller delays the release until after the press.
+    house.h.ctl.delay_timer_window = true;
     house.reboot();
     stays_locked(&mut house, 120_000);
     assert_eq!(house.h.status(), BY_USER);
     let from = unlocks(&house);
     assert_eq!(press(&mut house), ButtonAction::Resumed);
+    house.h.ctl.delay_timer_window = false;
     house.stays_asleep(30_000);
     assert_eq!(unlocks(&house), from + 1);
     assert_eq!(house.h.status(), BY_GATE);
@@ -583,25 +616,36 @@ fn a_missing_badge_and_the_lack_of_sun_release_the_lock() {
     house.stays_asleep(300_000);
 }
 
-/// Load shedding is no wait: the lock stays, and a tap under it starts nothing before the power is
-/// back.
+/// The wattage is short at the reboot, with a badge missing or not.
 #[test]
-fn a_missing_badge_under_load_shedding_keeps_the_lock() {
-    let mut house = house(Mode::Normal, DAY);
-    house.h.set_access(true, false);
-    house.run(60_000);
-    *house.shedding() = Shedding {
-        enabled: true,
-        power_limit_w: 6_000,
-        rise_filter_s: 0,
-        ..Shedding::DISABLED
-    };
-    house.sun(Sun::Spare(-5_000));
-    house.reboot();
-    stays_locked(&mut house, 300_000);
-    assert_eq!(closed(&house), [Gate::BelowMinimum, Gate::Rfid]);
-    house.sun(DAY);
-    house.shedding().power_limit_w = 60_000;
-    house.stays_asleep(60_000);
-    assert_eq!((unlocks(&house), closed(&house)), (1, vec![Gate::Rfid]));
+fn scenario_load_shedding_under_the_lock() {
+    for badge_missing in [false, true] {
+        let mut house = house(Mode::Normal, DAY);
+        house.h.set_access(badge_missing, false);
+        house.run(60_000);
+        *house.shedding() = Shedding {
+            enabled: true,
+            power_limit_w: 6_000,
+            rise_filter_s: 0,
+            ..Shedding::DISABLED
+        };
+        house.sun(Sun::Spare(-5_000));
+        house.run(MIN_OFF_MS);
+        let from = house.h.sent.len();
+        house.reboot();
+        is_released(&mut house, 20_000);
+        assert!(house.h.index_of(from, "FS").unwrap() < house.h.index_of(from, "SB").unwrap());
+        house.stays_asleep(300_000);
+        assert!(closed(&house).contains(&Gate::BelowMinimum));
+        // It is Nova's own pause: the power back, only a missing badge holds it.
+        let from = house.h.sent.len();
+        house.sun(DAY);
+        house.shedding().power_limit_w = 60_000;
+        if badge_missing {
+            house.stays_asleep(60_000);
+            assert_eq!(closed(&house), [Gate::Rfid]);
+        } else {
+            house.starts_once(from, 60_000);
+        }
+    }
 }

@@ -137,13 +137,11 @@ impl ChargerHarness {
         // A sleep entered while Nova is down is nobody's but the controller's or a user's.
         let carried = asleep && (moved || stopped);
         self.note_crash(offered, carried, moved, asleep);
-        // A decision whose `$FE` was not answered dies with the run that took it.
-        self.pending_stop_resumes = 0;
         if let Some(c) = self.crashes.as_mut() {
             c.readings.clear();
             c.wakes.clear();
             c.carried = carried.then_some(Carried {
-                resumes_from: self.stop_resumes.len(),
+                resumes_from: self.resumes.len(),
                 transitions_from: self.ctl.transitions.len(),
             });
         }
@@ -215,13 +213,10 @@ impl ChargerHarness {
         self.ctl.button != FrontButton::Absent && !self.button_is_novas()
     }
 
-    /// Ground truth: mode Off, a user pause or an external stop is in force, one from before the
-    /// latest crash included.
+    /// Ground truth: mode Off or a user pause is in force, one from before the latest crash
+    /// included.
     fn not_only_novas_pause(&self) -> bool {
-        self.mode_off
-            || self.user_pause_truth().is_some()
-            || self.external_stop_held()
-            || self.carried_stop_held()
+        self.mode_off || self.user_pause_truth().is_some() || self.carried_stop_held()
     }
 
     /// The stop in force at the latest crash still is: no resume and no wake of the controller
@@ -242,7 +237,7 @@ impl ChargerHarness {
             let pressed = transitions[i].cause == Cause::Button && transitions[i].to == 0x00;
             matches!(transitions[i].to, 0x01..=0x03) || ((boots_awake || pressed) && unread(i))
         });
-        self.stop_resumes.len() <= c.resumes_from && !woken
+        self.resumes.len() <= c.resumes_from && !woken
     }
 
     /// After each exchange: a pause is offered only where no press can have made it, and an offered
@@ -268,12 +263,10 @@ impl ChargerHarness {
         }
         assert!(
             !self.not_only_novas_pause(),
-            "pause offered at {}: off {}, user pause {:?}, external stop {}, from before the \
-             crash {}",
+            "pause offered at {}: off {}, user pause {:?}, from before the crash {}",
             self.now,
             self.mode_off,
             self.user_pause_truth(),
-            self.external_stop_held(),
             self.carried_stop_held()
         );
         self.note_unseen_stop();
@@ -428,8 +421,9 @@ impl ChargerHarness {
             && c.readings.iter().all(|r| r.after <= i)
     }
 
-    /// Nova's `$FE` or `$SB` is about to reach the controller; `closes`: it may close the relay.
-    pub(super) fn check_wake_after_crashes(&mut self, body: &str, closes: bool) {
+    /// Nova's `$FE` or `$SB` is about to reach the controller; `closes`: it may close the relay;
+    /// `unlock`: it ends no pause.
+    pub(super) fn check_wake_after_crashes(&mut self, body: &str, closes: bool, unlock: bool) {
         if self.crashes.is_none() {
             return;
         }
@@ -440,7 +434,7 @@ impl ChargerHarness {
             self.nova_start_ms
         );
         assert!(
-            !self.carried_stop_held(),
+            unlock || !self.carried_stop_held(),
             "{body} at {} ends a stop from before the crash without a resume",
             self.now
         );
@@ -492,7 +486,7 @@ impl ChargerHarness {
             return;
         };
         let at_ms = transitions[i].at_ms;
-        if self.stop_resumes.iter().any(|r| *r >= at_ms) {
+        if self.resumes.iter().any(|r| *r >= at_ms) {
             return;
         }
         if let Some(why) = self.stop_unseen(i) {
@@ -549,13 +543,5 @@ impl ChargerHarness {
             .iter()
             .any(waits_at_the_stop)
             .then_some(STOP_DURING_WAKE)
-    }
-
-    /// The controller refused Nova's `$FE` (`$NK`): the decision is spent and the stop stays
-    /// (`m1-charge-control` D4).
-    pub(super) fn note_refused_wake(&mut self) {
-        if self.crashes.is_some() {
-            self.drop_pending_stop_resumes();
-        }
     }
 }

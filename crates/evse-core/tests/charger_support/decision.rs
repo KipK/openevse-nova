@@ -36,8 +36,6 @@ pub struct Seen {
     pub boost_timed_out: usize,
     pub boost_unplugged: usize,
     pub boost_paused: usize,
-    /// A resume was cut without an answer to its `$FE`: an external stop is back.
-    pub stop_back: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,8 +51,6 @@ pub struct Oracle {
     start_ms: Option<u64>,
     /// That start sent a `$FE`, and none got a final answer.
     unanswered: bool,
-    /// The latest resume was accepted while only that start kept who decides.
-    outlives_start: bool,
     goal_reached: bool,
     pub seen: Seen,
 }
@@ -104,7 +100,6 @@ impl Oracle {
             since_ms: None,
             start_ms: None,
             unanswered: false,
-            outlives_start: false,
             goal_reached: false,
             seen: Seen::default(),
         }
@@ -151,31 +146,6 @@ impl Oracle {
 
     pub fn start_unanswered(&self) -> bool {
         self.unanswered
-    }
-
-    /// What allowed a start without an answer is gone since the last look, and the resume behind it
-    /// too (D6b): not by the user who chose a mode where the sun decides, and not a resume made
-    /// after that.
-    pub fn cancels_the_start(&self, ch: &Charger, now_ms: u64) -> bool {
-        let now = shown(ch, now_ms);
-        let sun_chosen = ch.settings().mode != self.mode && now == Decides::Sun;
-        let gone = self.shown.is_some_and(|was| less(now, was)) && !sun_chosen;
-        gone && self.unanswered && !self.outlives_start
-    }
-
-    /// Before the core hears of a resume: only a start in progress keeps who decides.
-    pub fn only_a_start_keeps(&self, given: Given) -> bool {
-        let boost = self.boost.filter(|until| given.now_ms < *until);
-        let expected = Oracle { boost, ..*self }.expected(given, self.goal_reached);
-        let starting = self
-            .start_ms
-            .is_some_and(|at| given.now_ms - at < START_MAX_MS);
-        starting && self.shown.is_some_and(|was| less(expected, was))
-    }
-
-    /// An accepted resume, by a command, the button, a Boost or the end of mode Off.
-    pub fn resumed(&mut self, outlives_start: bool) {
-        self.outlives_start = outlives_start;
     }
 
     /// The table of D1. `goal_reached` is given: the counters of the core round.

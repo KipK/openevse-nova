@@ -23,10 +23,6 @@ const VIOLET: u8 = 5;
 const TEAL: u8 = 6;
 const WHITE: u8 = 7;
 
-const EXTERNAL: ChargeStatus = ChargeStatus::Paused {
-    by: PausedBy::External,
-};
-
 const fn nova(cause: PauseCause) -> ChargeStatus {
     ChargeStatus::Paused {
         by: PausedBy::Nova(cause),
@@ -201,7 +197,6 @@ fn every_first_line_of_the_table() {
     }
     // The dwell after a gate reopened.
     assert_both(&paused(by_gate, &[]), "Starting soon", "Reprise bientot");
-    assert_both(&paused(EXTERNAL, &[]), "Paused (charger)", "Pause (borne)");
     assert_both(&inputs(Disabled), "Disabled", "Desactivee");
 }
 
@@ -221,12 +216,6 @@ fn the_order_of_the_causes() {
         for status in [nova(PauseCause::Gate), nova(PauseCause::Resuming)] {
             assert_eq!(first(&paused(status, &closed)), all[0].1, "{status:?}");
         }
-        // Only a resume ends an external stop: no cause below it is shown.
-        let external = match all[0].0 {
-            Gate::ModeOff | Gate::FirmwareUpdate | Gate::HeartbeatUnavailable => all[0].1,
-            _ => "Paused (charger)",
-        };
-        assert_eq!(first(&paused(EXTERNAL, &closed)), external, "{closed:?}");
         all.remove(0);
     }
     // The user's pause comes after mode Off, before every other gate.
@@ -427,11 +416,7 @@ fn no_start_nor_end_that_would_not_happen() {
     let mut boost = base;
     boost.boost = true;
     assert_eq!(second(&boost), "");
-    for status in [
-        EXTERNAL,
-        nova(PauseCause::UserPause),
-        ChargeStatus::Disabled,
-    ] {
+    for status in [nova(PauseCause::UserPause), ChargeStatus::Disabled] {
         let mut i = base;
         i.facts.status = status;
         assert_eq!(second(&i), "", "{status:?}");
@@ -535,7 +520,7 @@ fn scenario_missing_ground() {
     assert_eq!((screen, lines), (Screen::Controller, Default::default()));
     // The failed self-test closes the gate without the status, and an old state may still be one.
     for age in [0, 1_001] {
-        let mut i = paused(EXTERNAL, &[]);
+        let mut i = paused(nova(PauseCause::UserPause), &[]);
         i.facts.closed.insert(Gate::ControllerFault);
         i.state_age_ms = age;
         assert_eq!(rig.turn(500, &i).0, Screen::Controller);
@@ -599,7 +584,6 @@ fn any_status() -> impl Strategy<Value = ChargeStatus> {
         Charging,
         Disabled,
         Fault { state: 8 },
-        EXTERNAL,
         nova(PauseCause::ModeOff),
         nova(PauseCause::UserPause),
         nova(PauseCause::Gate),
@@ -767,14 +751,9 @@ fn the_place_of_the_badge_among_the_causes() {
             i.facts.closed.insert(gate);
             assert_eq!(first(&i), higher, "{gate:?}");
         }
-        for (status, higher) in [
-            (nova(PauseCause::UserPause), "Paused"),
-            (EXTERNAL, "Paused (charger)"),
-        ] {
-            let mut i = badge_wait(access);
-            i.facts.status = status;
-            assert_eq!(first(&i), higher);
-        }
+        let mut i = badge_wait(access);
+        i.facts.status = nova(PauseCause::UserPause);
+        assert_eq!(first(&i), "Paused");
         let mut hot = badge_wait(access);
         hot.facts.status = ChargeStatus::Connected;
         hot.facts.temperature_limited_a = Some(12);

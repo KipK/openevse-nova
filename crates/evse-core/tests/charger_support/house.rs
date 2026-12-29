@@ -1,6 +1,6 @@
 //! A house with solar panels around the charger (change `m2-solar-divert`, group 3): the grid
 //! reading follows the car, which draws what the controller tells, up to a maximum.
-use super::{config, normal, ChargerHarness, Grid, EXTERNAL};
+use super::{config, normal, ChargerHarness, Grid, BY_USER};
 use crate::link_support::{Cause, FakeController};
 use evse_core::charger::{ChargeStatus, ChargerConfig, Command, Mode};
 use evse_core::measurement::{PayloadError, Quantity, RangeUnit, RawReading};
@@ -305,7 +305,7 @@ impl House {
         let at = self.h.ctl.sleep_by_itself(self.h.now, Cause::Own);
         self.h.inject(&at);
         self.run(1_000);
-        assert_eq!(self.h.status(), EXTERNAL);
+        assert_eq!(self.h.status(), BY_USER);
     }
 
     /// The gate "installer configuration invalid".

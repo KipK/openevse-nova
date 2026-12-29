@@ -12,7 +12,7 @@ use api::guard::HostPolicy;
 use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
 use api::route::{dispatch, Call, Request};
-use charger_support::{by_nova, ChargerHarness, Grid, EXTERNAL, INSTALLER_MAX_MA};
+use charger_support::{by_nova, ChargerHarness, Grid, BY_USER, INSTALLER_MAX_MA};
 use config::{ConfigManager, Step};
 use evse_core::charger::{
     ChargeStatus, Command, EventKind, Mode, PauseCause, MIN_LIMIT_MA, MIN_OFF_MS,
@@ -253,7 +253,7 @@ fn scenario_resume_just_before() {
         let unplugged = h.ctl.at_line();
         h.inject(&unplugged);
         h.advance(MIN_OFF_MS + 5_000);
-        assert_eq!(h.status(), EXTERNAL);
+        assert_eq!(h.status(), BY_USER);
 
         submit(&mut h).unwrap();
         assert!(h.step(), "its `$GS`");
@@ -276,7 +276,7 @@ fn scenario_resume_just_before() {
         }
         settle(&mut h);
         assert_eq!(h.count(written, "FE"), 1, "{frames}");
-        assert_ne!(h.status(), EXTERNAL, "{frames}");
+        assert_ne!(h.status(), BY_USER, "{frames}");
         assert_eq!(h.ctl.state, 0x01);
     }
 }
@@ -389,7 +389,7 @@ fn a_restart_changes_nothing_for_the_user() {
         (|_| {}, "SC 6 V"),
     ];
     for (set_up, first) in setups {
-        // Not the sleep of a delay timer: a start into it is an external stop, as for any reboot.
+        // Not the sleep of a delay timer: a start into it is held as a user pause, as for any reboot.
         for boot_lock in [true, false] {
             let mut h = idle(boot_lock);
             h.ctl.ev_flag = true;
@@ -418,8 +418,8 @@ fn a_restart_changes_nothing_for_the_user() {
             h.advance(60_000);
             let context = format!("{before:?}, lock {boot_lock}");
             assert_eq!(h.status(), before, "{context}");
-            let external = |e: &EventKind| *e == EventKind::Status(EXTERNAL);
-            assert!(!h.events[events..].iter().any(|e| external(&e.kind)));
+            let held = |e: &EventKind| *e == EventKind::Status(BY_USER);
+            assert!(before == BY_USER || !h.events[events..].iter().any(|e| held(&e.kind)));
             assert_eq!(h.count(0, "FR"), 1);
             if first == "FS" {
                 assert_eq!(h.ctl.sleep_cause(), Some(Cause::Nova), "{context}");
@@ -430,10 +430,10 @@ fn a_restart_changes_nothing_for_the_user() {
     }
 }
 
-/// D13, "Stop at the charger's button": the controller forgets the stop, and with the boot lock off
-/// it charges again. With the lock, Nova keeps it stopped.
+/// D13, "Stop at the charger's button": the controller forgets the stop, Nova keeps it, with the boot
+/// lock or without.
 #[test]
-fn a_charge_stopped_at_the_button_can_resume_after_a_restart() {
+fn a_charge_stopped_at_the_button_stays_stopped_after_a_restart() {
     for boot_lock in [false, true] {
         let mut ctl = FakeController::charging_v9();
         ctl.at_events = true;
@@ -446,7 +446,7 @@ fn a_charge_stopped_at_the_button_can_resume_after_a_restart() {
         let stop = h.ctl.press_button(h.now, false);
         h.inject(&stop);
         h.advance(60_000);
-        assert_eq!((h.ctl.state, h.status()), (0xFE, EXTERNAL));
+        assert_eq!((h.ctl.state, h.status()), (0xFE, BY_USER));
         restart(&mut h);
         h.ctl.power_on(h.now);
         h.advance(5_000);
@@ -457,14 +457,45 @@ fn a_charge_stopped_at_the_button_can_resume_after_a_restart() {
             Some(InstallerOutcome::Applied)
         );
         h.advance(180_000);
-        let expected = if boot_lock {
-            (0x00, EXTERNAL)
-        } else {
-            (0x03, ChargeStatus::Charging)
-        };
-        assert_eq!((h.ctl.state, h.status()), expected, "lock {boot_lock}");
-        assert_eq!(h.ctl.capacity_a, 16);
+        assert_eq!(
+            (h.ctl.state, h.status()),
+            (0xFE, BY_USER),
+            "lock {boot_lock}"
+        );
+        assert_eq!(h.wakes_from(0).count(), 0);
     }
+}
+
+/// The boot lock goes in the pause, so the state tells that there is no vehicle.
+#[test]
+fn scenario_controller_restarted_a_minute_later() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.at_events = true;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(60_000);
+    h.command(Command::SetMode(Mode::Off)).unwrap();
+    h.advance(5_000);
+    let start = h.ctl.boot(h.now, false);
+    h.inject(&start);
+    let settings = h.ch.settings();
+    h.restart_nova(settings);
+    h.advance(5_000);
+    assert!(h.ctl.boot_locked);
+    let maximum = InstallerCommand::SetCurrentPersistent(20);
+    submit_command(&mut h, maximum).unwrap();
+    h.pump();
+    assert_eq!(
+        h.ch.take_installer_outcome(),
+        Some(InstallerOutcome::NotSent(InstallerNotSent::StateUnknown))
+    );
+    h.advance(60_000);
+    submit_command(&mut h, maximum).unwrap();
+    h.pump();
+    assert_eq!(
+        h.ch.take_installer_outcome(),
+        Some(InstallerOutcome::Applied)
+    );
+    assert_eq!(h.count(0, "SC 20"), 1);
 }
 
 /// "Start not heard": the boot lock is off and every report of the start is lost. A wake read within
@@ -628,6 +659,9 @@ struct Reached {
     pause: bool,
     shed: bool,
     start: bool,
+    /// A press woke the controller before the pause was confirmed again after a command: Nova undoes it,
+    /// as during a cut. How many resumes were decided before it.
+    undone_press: Option<usize>,
 }
 
 fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
@@ -664,6 +698,9 @@ fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
                 reached.press |= matches!(during, Around::Press);
                 reached.pause |= matches!(during, Around::Pause);
                 reached.shed |= h.grid.is_some() && matches!(during, Around::House(12_000));
+            }
+            if matches!(during, Around::Press) && h.ctl.state == 0xFE {
+                reached.undone_press = Some(h.resumes.len());
             }
             happen(h, during);
             h.pump();
@@ -744,8 +781,11 @@ fn run(boot_lock: bool, shed: bool, ops: Vec<Op>, seen: &mut Seen) -> Result<(),
         h.advance(6_000);
         h.advance_until(6_000, |h| h.status() != by_nova(PauseCause::Resuming));
         prop_assert!(
-            h.status() != EXTERNAL || pressed_asleep(&h),
-            "a stop at the charger that nobody made, after {}",
+            h.status() != BY_USER
+                || h.user_pause_truth().is_some()
+                || pressed_asleep(&h)
+                || reached.undone_press == Some(h.resumes.len()),
+            "a pause that nobody asked for, after {}",
             context
         );
     }
@@ -753,10 +793,7 @@ fn run(boot_lock: bool, shed: bool, ops: Vec<Op>, seen: &mut Seen) -> Result<(),
     prop_assert_eq!(h.health(), Health::Up);
     let shedding_ma = h.shedding_cap_ma().unwrap_or(u32::MAX);
     let bound_ma = h.current_bound_ma().min(shedding_ma);
-    let must_stop = h.mode_off
-        || bound_ma < MIN_LIMIT_MA
-        || h.user_pause_truth().is_some()
-        || h.external_stop_held();
+    let must_stop = h.mode_off || bound_ma < MIN_LIMIT_MA || h.user_pause_truth().is_some();
     let state = h.ctl.state;
     prop_assert!(
         !(must_stop && matches!(state, 0x02 | 0x03)),

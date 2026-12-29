@@ -21,8 +21,8 @@
 //! 5. relay `reboot lock` mid-charge → resync, `$SB` 30 s after the reboot (D11), no
 //!    `$FS`/`$FE`;
 //! 6. `cut 10` → down, resync, no `$FE`;
-//! 7. external stop (task 6.4): the simulator sleeps by itself (`POST /api/evse/disable`),
-//!    then `cut 10` and `reboot lock`: status "paused externally", no `$FE`/`$SB`;
+//! 7. a sleep that Nova cannot explain (task 6.4): the simulator sleeps by itself
+//!    (`POST /api/evse/disable`), then `cut 10` and `reboot lock`: "user pause", no `$FE`;
 //! 8. Normal → Normal leaves it alone; Off then Normal resumes it (owner decision
 //!    2026-12-13, Q1 reversed): exactly one `$FE`, charging again.
 //!
@@ -487,33 +487,33 @@ fn augmented(h: &mut Host) -> Res<()> {
     h.check(h.sent_since(from, "FE") == 0, "cut: recovery without FE");
     h.check(charging(h), "cut: still charging");
 
-    // 7. External stop (task 6.4): the simulator sleeps by itself.
+    // 7. A sleep that Nova cannot explain (task 6.4): the simulator sleeps by itself.
     let from = h.tx.len();
     h.sim("POST", "/api/evse/disable")?;
-    let ok = h.wait_until(10_000, |h| h.status() == external())?;
-    h.check(ok, "external stop: status paused externally");
+    let ok = h.wait_until(10_000, |h| h.status() == nova(PauseCause::UserPause))?;
+    h.check(ok, "own sleep: held as a user pause");
     h.run_for(5000)?;
-    h.cut("external stop")?;
+    h.cut("own sleep")?;
     h.run_for(5000)?;
-    h.reboot("external stop")?;
+    h.reboot("own sleep")?;
     h.run_for(MIN_OFF_MS + 5000)?;
     h.check(
-        h.sent_since(from, "FE") + h.sent_since(from, "SB") == 0,
-        "external stop: no FE/SB across cut 10 and reboot lock",
+        h.sent_since(from, "FE") == 0,
+        "own sleep: no FE across cut 10 and reboot lock",
     );
     h.check(
-        h.status() == external(),
-        "external stop: still paused externally",
+        h.status() == nova(PauseCause::UserPause),
+        "own sleep: still held",
     );
     let sim = h.sim_sleeping()?;
-    h.check(sim, "external stop: the simulator still sleeps");
+    h.check(sim, "own sleep: the simulator still sleeps");
 
     // 8. A Normal that does not leave Off is no resume; Off then Normal is.
     h.command(Command::SetMode(Mode::Normal));
     h.run_for(10_000)?;
     h.check(
-        h.sent_since(from, "FE") + h.sent_since(from, "SB") == 0 && h.status() == external(),
-        "Normal → Normal: external stop kept, no FE/SB",
+        h.sent_since(from, "FE") == 0 && h.status() == nova(PauseCause::UserPause),
+        "Normal → Normal: the pause is kept, no FE",
     );
     let from = h.tx.len();
     h.command(Command::SetMode(Mode::Off));
@@ -558,8 +558,8 @@ fn fail_closed(h: &mut Host) -> Res<()> {
     h.cut("bare")?;
     h.run_for(MIN_OFF_MS)?;
     // The injected `$AB` leaves the simulator asleep with no `$AT 00`: that first reading
-    // is an external stop (design D5), which the status ranks first (D9). The closed gate
-    // is still reported.
+    // is held as a user pause, which the status ranks first (D9). The closed gate is still
+    // reported.
     let st = h.ch.state(h.now());
     h.check(
         st.closed.contains(Gate::HeartbeatUnavailable)
@@ -580,11 +580,5 @@ fn fail_closed(h: &mut Host) -> Res<()> {
 fn nova(cause: PauseCause) -> ChargeStatus {
     ChargeStatus::Paused {
         by: PausedBy::Nova(cause),
-    }
-}
-
-fn external() -> ChargeStatus {
-    ChargeStatus::Paused {
-        by: PausedBy::External,
     }
 }

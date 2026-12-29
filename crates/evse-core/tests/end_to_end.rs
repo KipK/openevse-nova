@@ -4,7 +4,7 @@
 //! Every frame is checked by the `charger_support` oracles, built from the fake
 //! controller's ground truth and the settings handed in, never from the core's latches:
 //! `$SC n V` within the permitted current, no `$FE`/`$SB` while Off, inside the minimum off
-//! time, during a user pause or over an external stop without a resume decision. The
+//! time, during a user pause or over an unexplained stop without a resume decision. The
 //! random sequences of the former resolver-only proptest are covered by
 //! `charger_invariants` (its regression case is `reboot_notice_while_down_...` below).
 //!
@@ -13,7 +13,7 @@ mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
 
-use charger_support::{by_nova, normal, ChargerHarness, EXTERNAL};
+use charger_support::{by_nova, normal, ChargerHarness, BY_USER};
 use evse_core::charger::{
     ChargeStatus, Command, EventKind, Mode, PauseCause, UserSettings, MIN_OFF_MS,
 };
@@ -203,15 +203,14 @@ fn reboot_notice_while_down_resends_the_comms_loss_current() {
 
 /// F3: Nova restarts while the controller sleeps, the controller then reboots (`$AB`) with
 /// its boot lock, then the link is cut for 10 s. `stop` puts the controller to sleep and
-/// returns the mode Nova restarts with and the state the rebooted controller must be held
-/// in (0x00 locked, or 0xFE once Nova re-sent its pause). Nothing may end the stop: no
-/// `$FE`, no `$SB` (also checked frame by frame by the harness oracles), and no `$SC`
-/// above the limit.
-fn restart_reboot_cut(stop: impl FnOnce(&mut ChargerHarness) -> (Mode, u8)) -> ChargerHarness {
+/// returns the mode Nova restarts with. Nova pauses the rebooted controller again and releases its
+/// lock. Nothing may end the stop: no `$FE`, no other `$SB` (also checked frame by frame by the
+/// harness oracles), and no `$SC` above the limit.
+fn restart_reboot_cut(stop: impl FnOnce(&mut ChargerHarness) -> Mode) -> ChargerHarness {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     let mut h = charging(ctl, 16_000);
-    let (mode, held) = stop(&mut h);
+    let mode = stop(&mut h);
     assert_eq!(h.ctl.state, 0xFE);
     let from = h.sent.len();
     h.advance(MIN_OFF_MS + 5000);
@@ -228,28 +227,34 @@ fn restart_reboot_cut(stop: impl FnOnce(&mut ChargerHarness) -> (Mode, u8)) -> C
     h.advance(MIN_OFF_MS + 5000);
     assert_eq!(h.health(), Health::Up);
     assert!(rebooted(&h));
-    assert_eq!((h.ctl.state, h.ctl.boot_locked), (held, true));
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0xFE, false));
 
     h.ctl.mute = true;
     h.advance(10_000);
     h.ctl.mute = false;
     h.advance(MIN_OFF_MS + 10_000);
     assert_eq!(h.health(), Health::Up);
-    assert_eq!((h.ctl.state, h.ctl.boot_locked), (held, true));
-    assert_eq!(h.count(from, "FE") + h.count(from, "SB"), 0);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0xFE, false));
+    assert_eq!((h.count(from, "FE"), h.unlocks.len()), (0, 1));
+    assert_eq!(h.wakes_from(from).count(), 0);
+    // A pause target carries no current, so after the reboot's `$FS` re-send Nova also
+    // sends `$SC 6 V` (safety review 6.6 item 2): a wake by the controller itself before
+    // Nova re-pauses cannot run at the EEPROM maximum its reboot set.
+    let ab = h.index_of(from, "SC 6 V").expect("SC 6 V after the reboot");
+    assert_eq!(h.sent[ab - 1].body, "FS");
+    assert_eq!(h.sent[ab + 1].body, "GV");
+    assert_eq!(h.ctl.capacity_a, 6);
     h
 }
 
 #[test]
-fn scenario_restart_over_an_external_stop_then_reboot_and_cut() {
+fn scenario_restart_over_an_unexplained_stop_then_reboot_and_cut() {
     let h = restart_reboot_cut(|h| {
         let at = h.ctl.sleep_by_itself(h.now, Cause::DelayTimer);
         h.inject(&at);
-        (Mode::Normal, 0x00)
+        Mode::Normal
     });
-    assert_eq!(h.status(), EXTERNAL);
-    // The run target re-applies the limit after the reboot reset it to the EEPROM maximum.
-    assert_eq!(h.ctl.capacity_a, 16);
+    assert_eq!(h.status(), BY_USER);
 }
 
 #[test]
@@ -257,15 +262,7 @@ fn scenario_restart_while_off_then_reboot_and_cut() {
     let h = restart_reboot_cut(|h| {
         h.command(Command::SetMode(Mode::Off)).unwrap();
         h.advance(5000);
-        (Mode::Off, 0xFE)
+        Mode::Off
     });
-    // Found sleeping at Nova's start: an external stop (Q1), which wins over Off (D9).
-    assert_eq!(h.status(), EXTERNAL);
-    // A pause target carries no current, so after the reboot's `$FS` re-send Nova also
-    // sends `$SC 6 V` (safety review 6.6 item 2): a wake by the controller itself before
-    // Nova re-pauses cannot run at the EEPROM maximum its reboot set.
-    let ab = h.index_of(0, "SC 6 V").expect("SC 6 V after the reboot");
-    assert_eq!(h.sent[ab - 1].body, "FS");
-    assert_eq!(h.sent[ab + 1].body, "GV");
-    assert_eq!(h.ctl.capacity_a, 6);
+    assert_eq!(h.status(), by_nova(PauseCause::ModeOff));
 }

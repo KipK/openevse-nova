@@ -1,13 +1,13 @@
 //! The colour LEDs (change `m4-status-led`), L1: one test per scenario of `status-led` that
 //! speaks of a colour, an effect or rest, and the two properties.
-use evse_core::charger::{ChargeStatus, PausedBy};
+use evse_core::charger::{ChargeStatus, PauseCause, PausedBy};
 use evse_core::status_led::{
     colour, Colour, Effect, Inputs, Network, Output, Settings, StatusLed, TICK_MS,
 };
 use proptest::prelude::*;
 
 const PAUSED: ChargeStatus = ChargeStatus::Paused {
-    by: PausedBy::External,
+    by: PausedBy::Nova(PauseCause::Gate),
 };
 const FAULT: ChargeStatus = ChargeStatus::Fault { state: 6 };
 

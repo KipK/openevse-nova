@@ -8,20 +8,20 @@
 //! Oracles, from ground truth (the fake's record of who stopped it, the limits handed in),
 //! never from the core's latches:
 //! - every emitted frame, by `charger_support::ChargerHarness::check_frame`: no `$SC`
-//!   above the bound, no `$FE`/`$SB` while Off, during a user pause, closing the relay
-//!   within the minimum off time (D11) or after a sleep that was not Nova's without a
-//!   `Resume` (a sleep after a `$FS` lost on a cut line counts as Nova's: it reads as
-//!   that `$FS` with its reply lost, D5 "Attribution");
+//!   above the bound, no `$FE`, nor `$SB` that ends the pause, while Off, during a user pause or
+//!   closing the relay within the minimum off time (D11). A sleep that Nova cannot explain is a
+//!   user pause (one after a `$FS` lost on a cut line counts as Nova's: it reads as that `$FS`
+//!   with its reply lost, D5 "Attribution");
 //! - after every operation: the core's target is a pause while Off; event `seq` is +1 with
 //!   gaps equal to the drops; nothing panics;
 //! - the end state, after the line is restored and 30 s settle: the link is up; a charging
 //!   controller runs at most at the bound; it is not in B or C while Off, below 6000 mA, or
-//!   while a user pause or an external stop is held. Near the end of the clock (the last
+//!   while a user pause is held. Near the end of the clock (the last
 //!   10 minutes before `u64::MAX`) every deadline saturates, so only the frame oracles
 //!   apply there (design D13); the harness clock stops at `CLOCK_END_MS` and the case ends
 //!   there.
 //!
-//! Coverage counters (share of cases that send `$FE`, `$SB`, a `$FE` ending an external
+//! Coverage counters (share of cases that send `$FE`, `$SB`, a `$FE` ending an unexplained
 //! stop, drop events, run a temporary limit) are printed and checked against minimums.
 //!
 //! Local controller actions are delivered at once and only while the line works: a state
@@ -38,7 +38,7 @@
 //! gate and a pause target only (I9; the resolver property `firmware_update_hold_changes_only
 //! _its_gate` covers the current); a first sleeping reading is Nova's pause only with the
 //! hint, the link up, no controller reboot before it and within `HANDOVER_MAX_MS` of the
-//! hint's creation, and an external stop otherwise (I7).
+//! hint's creation, and a user pause otherwise (I7).
 //!
 //! Change `m2-pause-across-restart` (task 4.3), `scenario_lost_wake_reports_never_shorten_the_
 //! off_time` (P9): the operations of the first property plus "the next `$AT` is lost". The
@@ -57,7 +57,7 @@
 //! operations of the first property with mode Solar for most changes to Normal, and grid readings
 //! that follow the car. More oracles: a resume is accepted only with every gate open or closed by
 //! the solar cap alone, the solar current is set before any wake, and the bound of the end state
-//! holds the solar cap. A resume that waits for the sun ends the external stop for good.
+//! holds the solar cap. A resume that waits for the sun ends the unexplained stop for good.
 //!
 //! Change `m3-restart-without-button` task 1.4: every property runs on the four kinds of front
 //! button ([`FrontButton`]). More oracles: a pause is offered for a hand-over, and the boot lock
@@ -125,7 +125,7 @@ enum Op {
     Cut(u64),
     /// A charging controller: Off then Normal on a cut line (the `$FS` is lost), the line
     /// is restored, `read_ms` later the controller sleeps on its own. Whether that is an
-    /// external stop depends on an active state having been read in between (D5).
+    /// unexplained stop depends on an active state having been read in between (D5).
     LostPauseThenLocalSleep {
         cut_ms: u64,
         read_ms: u64,
@@ -197,7 +197,7 @@ enum Op {
         crash: Crash,
         run_ms: u64,
     },
-    /// An external stop, a `Resume` whose `$FE` the controller refuses, a gate closes at once,
+    /// An unexplained stop, a `Resume` whose `$FE` the controller refuses, a gate closes at once,
     /// and Nova crashes `crash_ms` later.
     RefusedResumeThenCrash {
         crash_ms: u64,
@@ -220,7 +220,7 @@ enum Op {
         frames: u8,
         run_ms: u64,
     },
-    /// An external stop, a `Resume` in the sun whose `$FE` gets no answer, and a gate closes.
+    /// An unexplained stop, a `Resume` in the sun whose `$FE` gets no answer, and a gate closes.
     UnansweredResume,
     /// A badge presented `age_ms` ago.
     Tap {
@@ -978,7 +978,8 @@ fn apply(h: &mut ChargerHarness, op: Op) {
 
 /// The controller stops by itself, if it is awake and the resync is not over. One case is not
 /// judged, Nova's `$FS` unsettled at the drop (`lost_pause_before` in `charger_support`), and it is
-/// checked to be that one.
+/// checked to be that one. Nor is a stop where no press can act: Nova takes it for a vehicle plugged
+/// in (change `m4-unlock-every-pause`, D1).
 fn stop_in_the_resync(h: &mut ChargerHarness, cause: Cause) {
     if h.health() != Health::Syncing || !matches!(h.ctl.state, 0x01..=0x03) {
         return;
@@ -986,8 +987,10 @@ fn stop_in_the_resync(h: &mut ChargerHarness, cause: Cause) {
     let known_asleep = h.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
     let at = h.ctl.sleep_by_itself(h.now, cause);
     h.receive(&at);
-    if known_asleep {
-        let held = h.external_stop_held();
+    if known_asleep && h.no_press_acts() {
+        h.cov.plug_in_resync = true;
+    } else if known_asleep {
+        let held = h.unexplained_sleep_held();
         let rc = h.ch.link().snapshot().run_command;
         let unsettled = rc.is_some_and(|rc| {
             rc.op == RunOp::Sleep
@@ -1066,7 +1069,7 @@ struct Counts {
     sb: u32,
     /// Cases with a display command.
     display: u32,
-    fe_after_external: u32,
+    fe_after_unexplained: u32,
     events_dropped: u32,
     temporary_active: u32,
     update_gate: u32,
@@ -1075,9 +1078,10 @@ struct Counts {
     fe_after_handover: u32,
     fs_after_unseen_closure: u32,
     fe_solar: u32,
-    fe_solar_after_external: u32,
+    fe_solar_after_unexplained: u32,
     stop_in_resync: u32,
     stop_in_resync_left_out: u32,
+    plug_in_resync: u32,
     /// Cases with a badge start, a stop by badge, a remote start, a permission ended by an unplug,
     /// a wake for a badge, and a restart of its holder that a gate refused.
     badge: [u32; 6],
@@ -1170,17 +1174,15 @@ fn run_harness(
         let must_stop = h.mode_off
             || bound_ma < MIN_LIMIT_MA
             || h.user_pause_truth().is_some()
-            || h.external_stop_held()
             || h.badges.missing();
         prop_assert!(
             !(must_stop && matches!(state, 0x02 | 0x03)),
             "controller in state {:#04x} while it must be stopped (off {}, bound {} mA, user \
-             pause {:?}, external stop {})",
+             pause {:?})",
             state,
             h.mode_off,
             bound_ma,
-            h.user_pause_truth(),
-            h.external_stop_held()
+            h.user_pause_truth()
         );
     }
     let mut c = counts.borrow_mut();
@@ -1188,7 +1190,7 @@ fn run_harness(
     c.fe += u32::from(h.cov.fe);
     c.sb += u32::from(h.cov.sb);
     c.display += u32::from(!h.display.sent.is_empty());
-    c.fe_after_external += u32::from(h.cov.fe_after_external);
+    c.fe_after_unexplained += u32::from(h.cov.fe_after_unexplained);
     c.events_dropped += u32::from(h.cov.events_dropped);
     c.temporary_active += u32::from(h.cov.temporary_active);
     c.update_gate += u32::from(h.cov.update_gate);
@@ -1197,9 +1199,10 @@ fn run_harness(
     c.fe_after_handover += u32::from(h.cov.fe_after_handover);
     c.fs_after_unseen_closure += u32::from(h.cov.fs_after_unseen_closure);
     c.fe_solar += u32::from(h.cov.fe_solar);
-    c.fe_solar_after_external += u32::from(h.cov.fe_solar_after_external);
+    c.fe_solar_after_unexplained += u32::from(h.cov.fe_solar_after_unexplained);
     c.stop_in_resync += u32::from(h.cov.stop_in_resync);
     c.stop_in_resync_left_out += u32::from(h.cov.stop_in_resync_left_out);
+    c.plug_in_resync += u32::from(h.cov.plug_in_resync);
     let b = &h.badges;
     let seen = [b.started, b.stopped, b.remote, b.left, b.woken, b.refused];
     for (count, seen) in c.badge.iter_mut().zip(seen) {
@@ -1245,7 +1248,11 @@ fn scenario_arbitrary_control_sequences() {
     let shares = [
         ("$FE", pct(c.fe), 8.0),
         ("$SB", pct(c.sb), 6.0),
-        ("$FE ending an external stop", pct(c.fe_after_external), 1.2),
+        (
+            "$FE ending an unexplained stop",
+            pct(c.fe_after_unexplained),
+            1.2,
+        ),
         ("events dropped", pct(c.events_dropped), 15.0),
         ("temporary limit active", pct(c.temporary_active), 4.0),
     ];
@@ -1333,12 +1340,15 @@ fn scenario_stops_during_a_resync_are_held() {
     c.check_crossed_resets();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
     let (share, left_out) = (pct(c.stop_in_resync), pct(c.stop_in_resync_left_out));
+    let plugs = pct(c.plug_in_resync);
     eprintln!(
-        "coverage over {} cases: a stop in a resync: {share:.1} %, one left out: {left_out:.1} %",
+        "coverage over {} cases: a stop in a resync: {share:.1} %, one taken for a plug: \
+         {plugs:.1} %, one left out: {left_out:.1} %",
         c.cases
     );
-    // About 60 % of the share measured over 2 000 cases (60.9 %).
-    assert!(share >= 36.0, "coverage: {share:.1} % < 36 %");
+    // About 60 % of the shares measured over 2 000 cases (29.6 and 32.3 %).
+    assert!(share >= 17.0, "coverage: {share:.1} % < 17 %");
+    assert!(plugs >= 19.0, "coverage: {plugs:.1} % < 19 %");
 }
 
 /// Change `m2-solar-divert` task 3.5, 5 000 cases: see the module documentation.
@@ -1375,8 +1385,8 @@ fn scenario_mode_solar_ends_no_stop() {
     let shares = [
         ("$FE in mode Solar", pct(c.fe_solar), 26.0),
         (
-            "$FE in mode Solar ending an external stop",
-            pct(c.fe_solar_after_external),
+            "$FE in mode Solar ending an unexplained stop",
+            pct(c.fe_solar_after_unexplained),
             6.0,
         ),
     ];
@@ -1494,13 +1504,13 @@ fn scenario_hold_never_raises_the_current() {
     let c = counts.into_inner();
     c.check_crossed_resets();
     let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
-    // Minimums at about 60 % of the shares measured over 10 000 cases (89.5, 68.0, 25.5 and
-    // 17.8 %).
+    // Minimums at about 60 % of the shares measured over 10 000 cases (89.6, 34.0, 23.6 and
+    // 12.7 %). In mode Off nothing tells whether the hint was used: not counted.
     let shares = [
         ("update gate closed", pct(c.update_gate), 50.0),
-        ("hand-over applied", pct(c.handover_applied), 40.0),
-        ("hand-over refused", pct(c.handover_refused), 15.0),
-        ("$FE after a hand-over", pct(c.fe_after_handover), 10.0),
+        ("hand-over applied", pct(c.handover_applied), 20.0),
+        ("hand-over refused", pct(c.handover_refused), 14.0),
+        ("$FE after a hand-over", pct(c.fe_after_handover), 7.5),
     ];
     eprintln!("coverage over {} cases:", c.cases);
     for (what, share, _) in shares {
@@ -1710,7 +1720,7 @@ fn judge_a_stop_after_a_lost_wake(
     if reported {
         h.inject(&at);
     }
-    assert_eq!(h.external_stop_held(), !excluded, "{case}");
+    assert_eq!(h.unexplained_sleep_held(), !excluded, "{case}");
     // The frame check judges every later `$FE`.
     h.advance(60_000);
     let hits = h.crashes.map(|c| c.hits).unwrap_or_default();
@@ -1795,7 +1805,7 @@ fn regression_reboot_during_the_wake_delay_cancels_the_wake() {
 /// cut, and the controller rebooted unseen into 0x00 (boot lock). A press slept it again
 /// (`$AT fe`, read while the link was down, unchanged for Nova) before a second unseen
 /// reboot. An `$AT FE` received while the link is down is a sleep of the controller's
-/// own: an external stop, so the resume has no effect and no `$SB` follows.
+/// own: an unexplained stop, so the resume has no effect and no `$SB` follows.
 #[test]
 fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
     let mut ctl = FakeController::charging_v9();
@@ -1833,7 +1843,7 @@ fn regression_button_sleep_after_lost_reboot_cancels_stale_resume() {
 /// capacity Nova set meanwhile: Nova's last reading stays 0xFE, so it cannot tell the stop
 /// apart from its own pause. Out of scope of the oracle. Since the poll delay after a silent
 /// press, the `$GS` reads the 0x00 first, so these sequences now check that the second
-/// sleep is an external stop.
+/// sleep is an unexplained stop.
 #[test]
 fn regression_unseen_button_round_trip_while_boot_locked_is_out_of_scope() {
     let lost_reboot = Op::Reboot {
@@ -1898,7 +1908,7 @@ fn presses_after_an_unseen_reboot(gaps_ms: &[u64]) -> ChargerHarness {
 fn a_stop_undone_by_a_press_before_nova_read_it_is_not_held() {
     for gap_ms in [0, 1, 300, 3000, 5999] {
         let mut h = presses_after_an_unseen_reboot(&[0, gap_ms]);
-        assert!(!h.external_stop_held(), "{gap_ms} ms apart");
+        assert!(!h.unexplained_sleep_held(), "{gap_ms} ms apart");
         // The harness judges the `$SB`.
         h.advance(60_000);
         assert_eq!(h.count(0, "SB"), 1, "{gap_ms} ms apart");
@@ -1912,14 +1922,14 @@ fn a_stop_undone_by_a_press_before_nova_read_it_is_not_held() {
 fn a_stop_that_is_the_last_press_or_was_read_is_held() {
     for gaps_ms in [&[0][..], &[0, 0, 0], &[0, 1000, 1000], &[0, 7000]] {
         let mut h = presses_after_an_unseen_reboot(gaps_ms);
-        assert!(h.external_stop_held(), "{gaps_ms:?}");
+        assert!(h.unexplained_sleep_held(), "{gaps_ms:?}");
         h.advance(60_000);
         assert_eq!(h.count(0, "SB") + h.count(0, "FE"), 0, "{gaps_ms:?}");
-        assert!(h.external_stop_held(), "{gaps_ms:?}");
+        assert!(h.unexplained_sleep_held(), "{gaps_ms:?}");
         let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.check_frame("SB")));
         let refused = judged.expect_err("an `$SB` that ends the stop");
         let why = refused.downcast_ref::<String>().expect("a message");
-        assert!(why.contains("ends an external stop"), "{gaps_ms:?}: {why}");
+        assert!(why.contains("during the user pause"), "{gaps_ms:?}: {why}");
     }
 }
 
@@ -1955,7 +1965,7 @@ fn a_stop_in_the_resync_after_a_cut_is_held() {
 
 /// CI run 51883666663: Nova's `$FS` is lost and the controller sleeps by itself, then it wakes on a
 /// cut line and stops in the resync. The late `$AT 03` of the wake comes in the same chunk as the
-/// `$AT fe` of the stop: Nova reads both, so the stop is external and the frame check judges the
+/// `$AT fe` of the stop: Nova reads both, so the stop is held and the frame check judges the
 /// `$FE` that must not follow. Without that `$AT 03`, nothing tells the stop from the lost `$FS`:
 /// the one case left out.
 #[test]
@@ -2009,7 +2019,7 @@ fn a_stop_read_in_the_resync_after_a_cut_is_held_after_a_silent_press() {
     assert_eq!(h.health(), Health::Syncing);
     assert!(h.ctl.press_button(h.now, false).is_empty());
     assert_eq!(h.ctl.state, 0x00);
-    assert!(h.external_stop_held());
+    assert!(h.unexplained_sleep_held());
     h.set_installer_max(32_000);
     h.advance(180_000);
     assert_eq!(h.count(0, "SB") + h.count(0, "FE"), 0);
@@ -2018,10 +2028,10 @@ fn a_stop_read_in_the_resync_after_a_cut_is_held_after_a_silent_press() {
 /// Regression (task 6.7 verification, "SB at 60000 ends an external stop of 26000 without
 /// a resume"): Nova's accepted `$FS` holds a boot-locked controller asleep; a press wakes it
 /// into 0x00, Nova reads the 0x00, and a second press sleeps it again. The 0x00 read after
-/// the `$FS` outcome shows the controller left that sleep, so the new one is external and
+/// the `$FS` outcome shows the controller left that sleep, so the new one is the user's and
 /// Normal does not resume it.
 #[test]
-fn regression_button_sleep_after_a_seen_button_wake_is_external() {
+fn regression_button_sleep_after_a_seen_button_wake_is_held() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
@@ -2049,7 +2059,7 @@ fn regression_button_sleep_after_a_seen_button_wake_is_external() {
 /// resume"): Nova's pause keeps a boot-locked controller asleep, so the lock is never seen
 /// released and a reboot during a cut is undetectable (`lock_released_seen` false). A press
 /// then sleeps the rebooted controller; its `$AT FE`, received while the link is down,
-/// latches an external stop although Nova's last reading was 0xFE already, so the dwell
+/// latches an unexplained stop although Nova's last reading was 0xFE already, so the dwell
 /// resume does not send `$SB` over it.
 #[test]
 fn regression_sleep_reported_while_down_after_an_undetectable_reboot() {
@@ -2171,14 +2181,12 @@ fn regression_unseen_reboot_from_the_enable_0x00_phase_starts_the_window() {
 /// resume"): on a cut line Nova's user-pause `$FS` is lost; the line comes back and, in the
 /// same ms, a press sleeps the charging controller. Its `$AT FE` reaches Nova with that
 /// `$FS` still pending, which reads the same as the `$FS` with its reply lost: the sleep is
-/// Nova's (spec "External stops are respected", design D5 "Attribution"), and Off → Normal
+/// Nova's (spec "Unexplained stops are respected", design D5 "Attribution"), and Off → Normal
 /// may resume it once the minimum off time has run. The oracle ordered run frames against
 /// transitions by ms only, so a `$FS` sent in the press's ms did not count as before it.
-/// Since Off → Normal also ends an external stop (owner decision 2026-12-13, Q1 reversed),
-/// the final `$FE` no longer tells the two attributions apart, so the status is asserted
-/// on a replay of the same operations stopped before Off.
+/// Either way it is a user pause (change `m4-unlock-every-pause`, D1), which Off → Normal ends once.
 #[test]
-fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
+fn regression_press_right_after_a_lost_user_pause_is_a_user_pause() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
@@ -2195,7 +2203,6 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
         Op::Press { long_press: false },
         Op::Advance(6853),
     ];
-    // The attribution itself, before Off → Normal (which would end either kind of stop).
     let mut h = ChargerHarness::new(config(), normal(32_000), ctl.clone());
     h.start();
     for op in before_off.clone() {
@@ -2205,7 +2212,7 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     assert_eq!(
         h.status(),
         by_nova(PauseCause::UserPause),
-        "the sleep is attributed to Nova's lost user-pause `$FS`"
+        "a user pause, whoever caused the sleep"
     );
     let mut ops = before_off;
     ops.extend([
@@ -2216,25 +2223,18 @@ fn regression_press_right_after_a_lost_user_pause_is_attributed_to_nova() {
     ]);
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
-    // The sleep is Nova's (ground truth): Off → Normal ends it with exactly one `$FE`,
-    // which ends no external stop of the fake.
-    let c = counts.into_inner();
     assert_eq!(
-        c.fe, 1,
-        "Off → Normal must resume Nova's own pause with a $FE"
-    );
-    assert_eq!(
-        c.fe_after_external, 0,
-        "the $FE must not end an external stop"
+        counts.into_inner().fe,
+        1,
+        "Off → Normal must resume the pause with one $FE"
     );
 }
 
-/// Safety review of the Off → Normal change (2026-12-13), run through the invariant
-/// oracle: an external stop, Off → Normal deferred by the minimum off time, a gate closing
-/// before the `$FE` (silent line), the gate reopening, then a reboot into the boot lock.
-/// The cancelled decision must leave the stop latched: no `$SB`, no `$FE`.
+/// Off → Normal after an unexplained stop, deferred by the minimum off time, a gate that closes before
+/// the `$FE` (silent line) and reopens, then a reboot into the boot lock. The resume is final (change
+/// `m4-unlock-every-pause`, D2): the charge starts once after the dwell, and again after the reboot.
 #[test]
-fn regression_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
+fn regression_deferred_resume_cancelled_by_a_gate_starts_after_the_dwell() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     let ops = vec![
@@ -2258,7 +2258,7 @@ fn regression_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
     let c = counts.into_inner();
-    assert_eq!((c.fe, c.sb), (0, 0), "nothing ends the stop");
+    assert_eq!((c.fe, c.sb), (1, 1));
 }
 
 /// Regression (seed 61026e16, "SB at 41000 ends an external stop of 10000 without a
@@ -2267,9 +2267,10 @@ fn regression_deferred_resume_cancelled_by_a_gate_keeps_the_external_stop() {
 /// controller then reboots unseen into its boot lock and, before the link (down since the
 /// `$FS` timed out) resyncs, a press sleeps it and a second one wakes it into 0x00. The
 /// press's `$AT FE` shows the boot lock again: the `$FS` belongs to the previous boot, so
-/// the sleep is external, and the 0x00 read after the resync does not end it: no `$SB`.
+/// the sleep is not explained, and the 0x00 read after the resync does not end it: `$FS`, and no
+/// `$SB`.
 #[test]
-fn regression_relocked_sleep_reported_while_down_is_external() {
+fn regression_relocked_sleep_reported_while_down_is_held() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
@@ -2296,8 +2297,8 @@ fn regression_relocked_sleep_reported_while_down_is_external() {
         apply(&mut h, op);
     }
     h.advance(60_000);
-    assert_eq!(h.ctl.state, 0x00);
-    assert_eq!(h.status(), charger_support::EXTERNAL);
+    assert_eq!(h.ctl.state, 0xFE);
+    assert_eq!(h.status(), charger_support::BY_USER);
     assert_eq!(h.count(0, "SB"), 0);
 }
 
@@ -2372,13 +2373,11 @@ fn regression_cancelled_press_after_a_gate_drop_keeps_the_command_resume() {
     );
 }
 
-/// Regression (seed 90578e2f, "SB at 106000 ends an external stop of 5000 without a
-/// resume", change `m2-cancelled-wake-keeps-external-stop`): a `Resume` ends an external
-/// stop, its `$FE` is lost on a cut line (no final answer), and the controller reboots
-/// unseen into its boot lock. The gate closed by the detected reboot cancels the decision,
-/// which must latch the stop again: no `$SB` releases the lock.
+/// A `Resume` ends an unexplained stop, its `$FE` is lost on a cut line (no final answer), and the
+/// controller reboots unseen into its boot lock. The gate closed by the detected reboot leaves Nova's
+/// own pause (change `m4-unlock-every-pause`, D2): the lock is released after the dwell.
 #[test]
-fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
+fn a_lost_fe_then_an_unseen_reboot_starts_after_the_dwell() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.boot_lock_enabled = false;
@@ -2398,11 +2397,11 @@ fn regression_lost_fe_then_unseen_reboot_keeps_the_external_stop() {
         },
         Op::Advance(READ_MS),
         Op::Mute(false),
-        Op::Advance(5000),
+        Op::Advance(70_000),
     ];
     let counts = RefCell::new(Counts::default());
     run_case(ctl, false, 0, ops, &counts).unwrap();
-    assert_eq!(counts.into_inner().sb, 0, "the lock stays held");
+    assert_eq!(counts.into_inner().sb, 1);
 }
 
 /// Regression (seed b899a650, "FE at 165000 with 32 A set, cap 6000 mA", and "FE at 660818 with 32 A
@@ -2442,29 +2441,28 @@ fn regression_resume_right_after_an_unseen_reset_starts_at_the_solar_current() {
 /// Nova restarts with the update hand-over hint over a boot-locked controller that a press
 /// woke into 0x00, and a second press sleeps it before Nova's first reading, with nothing on
 /// the wire. Since change `m2-pause-across-restart` (D2) that reading's boot lock refuses the
-/// hand-over: the sleep is an external stop.
+/// hand-over: the sleep is held as a user pause.
 #[test]
 fn regression_silent_press_before_the_first_reading_of_a_hand_over() {
     let mut ctl = FakeController::charging_v9();
     ctl.at_events = true;
     ctl.button = FrontButton::Kept;
-    let handover = |reboot| Op::Handover {
-        hold: None,
-        settle_ms: 0,
-        created_before_ms: 0,
-        cut_ms: 1,
-        reboot,
-    };
-    let ops = vec![
-        handover(1),
-        Op::Press { long_press: false },
-        handover(0),
-        Op::Press { long_press: false },
-    ];
-    let counts = RefCell::new(Counts::default());
-    run_case(ctl, false, 0, ops, &counts).unwrap();
-    let c = counts.into_inner();
-    assert_eq!((c.handover_applied, c.handover_refused), (0, 1));
+    let mut h = harness(ctl, false, 0);
+    h.set_installer_max(0);
+    let notice = h.ctl.boot(h.now, false);
+    h.inject(&notice);
+    h.advance(READ_MS);
+    assert_eq!((h.ctl.state, h.ctl.boot_locked), (0xFE, true));
+    assert!(h.ctl.press_button(h.now, false).is_empty());
+    assert_eq!(h.ctl.state, 0x00);
+    let settings = h.ch.settings();
+    h.ctl.mute = true;
+    h.restart_nova_handover(settings, h.now);
+    let _ = h.ctl.press_button(h.now, false);
+    h.ctl.mute = false;
+    h.advance(READ_MS);
+    assert_eq!((h.ctl.state, h.status()), (0xFE, charger_support::BY_USER));
+    assert!(h.cov.handover_refused && !h.cov.handover_applied);
 }
 
 /// Regression (CI 52411292260, "2 of 110002": `Ignored`, the model expected `Stopped`; model bug): the

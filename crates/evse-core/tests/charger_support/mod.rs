@@ -11,18 +11,17 @@
 //!   the PP rating of the fake. When that bound is below 6000 mA Nova must pause: the only
 //!   `$SC` allowed is the 6 A comms-loss re-send after a controller reboot, while the link
 //!   is not synced;
-//! - `$FE`, `$SB`: never while mode Off; never within 60000 ms of Nova's start, of the last
+//! - `$FE`, and a `$SB` that ends the pause: never while mode Off; never within 60000 ms of Nova's start, of the last
 //!   active → 0xFE transition caused by Nova's `$FS`, or of a reboot from 0x02/0x03 (design
 //!   D11 as amended; local stops start the window only once observed, which the scenario
-//!   tests cover); never while the controller's latest sleep was not Nova's (button, delay
-//!   timer, own) unless a `Resume` (command or button), or an Off → Normal with every other
-//!   gate open on a controller not read as disabled, came after it (owner decision Q1
-//!   reversed, 2026-12-13; a Normal → Normal never ends it), and that decision was not
-//!   dropped (closing gate, Off, pause) before its `$FE` was taken;
-//! - `$FE`, `$SB`: never while a user pause (accepted `Pause` in Normal, button `Paused`)
-//!   is held, i.e. not followed by a resume decision, a local wake it yields to (button,
-//!   or the controller's own wake when the button is neither owned nor known to be absent;
-//!   never a boot, D5) or a Nova restart;
+//!   tests cover); never during a user pause. A `$SB` that wakes nothing is judged by [`unlock`];
+//! - a user pause (change `m4-unlock-every-pause`, I1) is an accepted `Pause`, a button `Paused`,
+//!   or a sleep that no `$FS` of Nova explains: one that somebody else caused, one found at the
+//!   first reading of a Nova run without a valid hand-over, and one still read after an answered
+//!   `$FE`. It ends with a decision made after it (`Resume`, a press, a badge, a Boost, Off left,
+//!   mode Solar or Scheduled chosen) or with a local wake it yields to (button, or the
+//!   controller's own wake when the button is neither owned nor known to be absent; never a
+//!   boot, D5). A closed gate cancels a resume but brings no user pause back (D2);
 //! - no `$FD`, `$FC`, `$Z0`, and event sequence numbers strictly +1, a gap being exactly
 //!   the events counted as dropped since the last drain.
 //!
@@ -32,7 +31,7 @@
 //! restart may carry the hand-over hint: the sleep the new run first reads is then
 //! Nova's own pause only if that reading comes with the link up, within `HANDOVER_MAX_MS` of
 //! the hint's creation, with no controller reboot since the restart and with the boot lock
-//! released (change `m2-pause-across-restart` D2); otherwise it is an external stop, whoever
+//! released (change `m2-pause-across-restart` D2); otherwise it is a user pause, whoever
 //! caused it. The pause is never offered any more when a `$FE` or `$SB` is taken.
 //!
 //! Change `m2-load-shedding` (task 3.10): with [`ChargerHarness::grid`] set, every wake of the
@@ -50,31 +49,26 @@
 //!
 //! Change `m2-solar-divert` (group 3): the solar settings come with the grid readings, and the solar
 //! cap bounds the frames like the load shedding cap. While it alone closes the gate, a resume is
-//! accepted, ends the external stop for good and is no longer pending: the pause is Nova's.
+//! accepted, and the pause is Nova's.
 //!
 //! Change `m2-session-limits` (group 1): the oracle of the session limit is in [`limit`]. While the
-//! limit is reached, no `$FE` of Nova's is written, nor a `$SB` that ends the pause (INV2). The `$SB`
-//! of a pause that only waits (D4b) wakes nothing: it is judged by [`unlock`] instead of the caps, and by
-//! every other rule of a `$SB`. Whoever wakes, the current set in the controller at that moment is
+//! limit is reached, no `$FE` of Nova's is written, nor a `$SB` that ends the pause (INV2). Whoever wakes, the current set in the controller at that moment is
 //! within every cap, a reset that Nova could not see included (D4c). A restart takes the stored limit
 //! and meter of [`flash`].
 //!
 //! Change `m2-schedule-boost` (group 3): the schedule comes with the grid readings, and [`decision`]
-//! judges who decides. A wait for the schedule is a wait like the one for the sun. When the rules of
-//! mode Normal stop deciding, by the clock, the goal or a Boost, a resume whose `$FE` got no final
-//! answer is dropped: the external stop is back (D6b).
+//! judges who decides. A wait for the schedule is a wait like the one for the sun.
 //!
 //! Change `m3-vehicle-data` (group 1): the values of the car come with the grid readings. [`vehicle`]
 //! says from the messages when each is available and when the car got to the target of a limit;
 //! [`limit`] follows a limit by one of them, and judges the answer to each of those commands.
 //!
 //! Change `m4-rfid` (group 2): [`badge`] says who has a permission. Access is free, as without a badge
-//! record, until a test says otherwise. A badge start is a resume decision for every oracle, one that a
-//! current below 6000 mA does not drop.
+//! record, until a test says otherwise. A badge start is a resume decision for every oracle.
 //!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
-//! [`Cause::Console`], so a console `$FS` is an external stop in the oracles. They are
+//! [`Cause::Console`], so a sleep by a console `$FS` is a user pause in the oracles. They are
 //! checked for their shape and the installer maximum only; the guards are the link tests'.
 #![allow(dead_code)]
 
@@ -147,28 +141,30 @@ fn restored_temporary(settings: UserSettings) -> Option<TemporaryTruth> {
 pub struct Coverage {
     pub fe: bool,
     pub sb: bool,
-    /// `$FE` ending an external stop (after a `Resume`).
-    pub fe_after_external: bool,
+    /// `$FE` ending a sleep that Nova could not explain, after a decision.
+    pub fe_after_unexplained: bool,
     pub events_dropped: bool,
     pub temporary_active: bool,
     /// The charger closed the gate "firmware update" (change `m2-ota-not-while-charging`).
     pub update_gate: bool,
     /// A first sleeping reading taken as Nova's pause under the hand-over hint.
     pub handover_applied: bool,
-    /// A first sleeping reading under the hint taken as an external stop.
+    /// A first sleeping reading under the hint taken as a user pause.
     pub handover_refused: bool,
     /// `$FE` after a hand-over applied.
     pub fe_after_handover: bool,
     /// Nova's `$FS` opened a relay whose closure it had not read: its last reading was the
     /// 0x00 of the wake (change `m2-pause-across-restart`, P9).
     pub fs_after_unseen_closure: bool,
-    /// `$FE` in mode Solar, and one that ends an external stop.
+    /// `$FE` in mode Solar, and one that ends a sleep that Nova could not explain.
     pub fe_solar: bool,
-    pub fe_solar_after_external: bool,
+    pub fe_solar_after_unexplained: bool,
     /// A local stop in the resync after a cut, unchanged for Nova (0xFE known), that must hold;
     /// and one that the oracle leaves to Nova, its `$FS` unsettled.
     pub stop_in_resync: bool,
     pub stop_in_resync_left_out: bool,
+    /// One that Nova takes for a vehicle plugged in.
+    pub plug_in_resync: bool,
 }
 
 /// One of Nova's run frames (`$FS`, `$FE`) as sent. `sent_idx` (its index in `sent`) and
@@ -183,6 +179,25 @@ pub struct RunFrame {
     pub lost: bool,
     /// Got a final answer (`$OK` or `$NK` with its id).
     pub answered: bool,
+    /// Nova read a state after that answer.
+    pub outcome_read: bool,
+}
+
+/// A sleep that Nova cannot explain, as ground truth.
+#[derive(Clone, Copy, Debug)]
+struct Unexplained {
+    since_ms: u64,
+    /// Somebody made a decision after it.
+    decided: bool,
+}
+
+/// A reading that shows an unexplained sleep whoever caused it: the first one of a run, or the one
+/// after an answered `$FE`. Transitions and decisions before it.
+#[derive(Clone, Copy, Debug)]
+struct SleepFound {
+    at_ms: u64,
+    transitions: usize,
+    resumes: usize,
 }
 
 /// An active state (0x01-0x03) carried back to Nova on a live line (`$GS` reply or `$AT`),
@@ -245,23 +260,14 @@ pub struct ChargerHarness {
     /// A test submitted an installer command, with a grant: its frame may go (the tests of `rapi`
     /// judge it).
     pub installer_writes: bool,
-    /// Times of resume decisions: accepted `Resume`, accepted Off → Normal, button
-    /// `Resumed`.
+    /// Times of the decisions that end a user pause: accepted `Resume` and Boost, button
+    /// `Resumed`, badge start, Off left, mode Solar or Scheduled chosen. Never a Normal → Normal.
     pub resumes: Vec<u64>,
-    /// Times of the decisions that end an external stop: accepted `Resume`, button
-    /// `Resumed`, and an accepted Off → Normal with every other gate open and the
-    /// controller not read as disabled (owner decision Q1 reversed, 2026-12-13). Never a
-    /// Normal → Normal. The last `pending_stop_resumes` of them have no `$FE` that
-    /// consumed them.
-    pub stop_resumes: Vec<u64>,
-    /// Decisions at the end of `stop_resumes` not dropped yet: a closing gate (Off
-    /// included, as the resolver reports it) or an accepted pause drops them, so no
-    /// `$FE`/`$SB` may end a stop on their account afterwards (safety review of the Off →
-    /// Normal change: a cancelled resume leaves the external stop). Only a `$FE` that got a
-    /// final answer or woke the controller takes them: one lost, or answered by a bare
-    /// `$NK`, leaves them droppable (change `m2-cancelled-wake-keeps-external-stop`). A
-    /// `$SB` does not take them: a released lock wakes no sleeping controller.
-    pending_stop_resumes: usize,
+    sleep_found: Option<SleepFound>,
+    /// Sleeps (index in the fake's transitions) reported in a link cut while Nova knew the
+    /// controller asleep and no press could act: Nova takes the report for a vehicle plugged in or
+    /// out (change `m4-unlock-every-pause`, D1).
+    taken_for_a_plug: Vec<usize>,
     /// Nova (re)start time: the minimum off time also runs from it (D11 amendment B).
     pub nova_start_ms: u64,
     /// The fake's state when the current Nova run first read a state. Taken from
@@ -276,19 +282,14 @@ pub struct ChargerHarness {
     pub merge_rx: bool,
     /// Ground truth: core 0's reset latch as last handed in (`hold_local_resume`).
     pub local_resume_held: bool,
-    /// Button `Resumed` decisions at the end of `resumes` and `stop_resumes` that a
-    /// `ResumeCancelled` takes back together: counted since the last wake frame taken,
-    /// active state read by Nova, accepted pause or other resume decision (a second press
-    /// keeps the first one's undo, so one cancel ends them all).
+    /// Button `Resumed` decisions at the end of `resumes` that a `ResumeCancelled` takes back
+    /// together: counted since the last wake frame taken, active state read by Nova, accepted pause
+    /// or other resume decision (a second press keeps the first one's undo, so one cancel ends them
+    /// all).
     button_resumes_undoable: usize,
-    /// The same decisions still at the end of `stop_resumes`: a closing gate or a pause
-    /// that drops pending decisions (`drop_pending_stop_resumes`) may have removed them
-    /// already, and the `ResumeCancelled` that follows must not remove the entries before
-    /// them, e.g. a `Resume` command whose `$FE` was taken (seed 09586d7e).
-    button_stop_resumes_undoable: usize,
     last_seq: u32,
     last_dropped: u32,
-    /// Times of accepted pauses (command in Normal, button `Paused` event).
+    /// Times of accepted pauses (command in any mode but Off, button `Paused` event).
     pub pauses: Vec<u64>,
     /// Ground truth for the `$SC` bound: installer maximum as handed in.
     pub installer_max_ma: u32,
@@ -363,6 +364,8 @@ pub struct ChargerHarness {
     /// The unlocks ([`unlock`]): index in `sent`.
     pub unlocks: Vec<usize>,
     unlocked: Option<unlock::Unlocked>,
+    /// The mode and the status right before the unlock of this exchange.
+    before_unlock: Option<(Mode, ChargeStatus)>,
     /// Until then Nova may not have read the last boot of the controller, for the tests that care.
     pub unread_boot_until_ms: u64,
     /// An unlock went to a controller that had reset less than a second before: the accepted case
@@ -401,9 +404,7 @@ pub const fn by_nova(cause: PauseCause) -> ChargeStatus {
     }
 }
 
-pub const EXTERNAL: ChargeStatus = ChargeStatus::Paused {
-    by: PausedBy::External,
-};
+/// Also the status of a sleep that Nova cannot explain.
 pub const BY_USER: ChargeStatus = by_nova(PauseCause::UserPause);
 
 impl ChargerHarness {
@@ -419,8 +420,8 @@ impl ChargerHarness {
             mode_off: settings.mode == Mode::Off,
             installer_writes: false,
             resumes: Vec::new(),
-            stop_resumes: Vec::new(),
-            pending_stop_resumes: 0,
+            sleep_found: None,
+            taken_for_a_plug: Vec::new(),
             run_frames: Vec::new(),
             active_reads: Vec::new(),
             sleeps_read: Vec::new(),
@@ -431,7 +432,6 @@ impl ChargerHarness {
             merge_rx: false,
             local_resume_held: false,
             button_resumes_undoable: 0,
-            button_stop_resumes_undoable: 0,
             last_seq: 0,
             last_dropped: 0,
             pauses: Vec::new(),
@@ -469,6 +469,7 @@ impl ChargerHarness {
             badges: badge::Badges::default(),
             unlocks: Vec::new(),
             unlocked: None,
+            before_unlock: None,
             unread_boot_until_ms: 0,
             crossed_a_reset: false,
             in_cut: false,
@@ -542,6 +543,7 @@ impl ChargerHarness {
         self.first_seen_state = None;
         // A user pause is not persisted: the new run starts without one.
         self.pauses.clear();
+        self.sleep_found = None;
         self.decision.restart(settings.mode);
         self.limit.restart(&stored);
         self.badges.restart();
@@ -572,7 +574,6 @@ impl ChargerHarness {
         self.hand_over_badges();
         let before = self.ch.state(self.now);
         let was_off = self.mode_off;
-        let outlives_start = cmd == Command::Resume && self.only_a_start_keeps();
         let expected = match cmd {
             Command::SetSessionLimit(value) => self.limit.answer(value, &self.vehicle, self.now),
             _ => None,
@@ -592,32 +593,21 @@ impl ChargerHarness {
                 self.judge_remote_start(&before);
             }
             if decides {
-                self.badges.other_resume();
                 self.forget_button_resumes();
-                self.decision.resumed(outlives_start);
             }
             match cmd {
                 Command::SetMode(Mode::Off) => self.mode_off = true,
                 Command::SetMode(Mode::Normal | Mode::Solar | Mode::Scheduled) => {
                     self.mode_off = false;
                     let chosen = cmd != Command::SetMode(before.settings.mode);
-                    if chosen && cmd != Command::SetMode(Mode::Normal) {
-                        self.pauses.clear();
-                    }
+                    let sun_or_schedule = chosen && cmd != Command::SetMode(Mode::Normal);
                     if was_off {
                         self.limit.resumed();
-                        self.resumes.push(self.now);
-                        // The gates are resolver output at this very ms (Off itself is
-                        // no longer closed), not a run latch: the oracle still judges
-                        // the latches only from the fake's ground truth.
-                        let gates_open =
-                            self.ch.state(self.now).closed.is_empty() || self.only_waits();
-                        let disabled =
-                            self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFF);
-                        if gates_open && !disabled {
-                            self.stop_resumes.push(self.now);
-                            self.pending_stop_resumes += 1;
-                        }
+                    }
+                    if was_off || sun_or_schedule {
+                        // Before the presses that can still be taken back.
+                        let at = self.resumes.len() - self.button_resumes_undoable;
+                        self.resumes.insert(at, self.now);
                     }
                 }
                 Command::Resume | Command::Boost { .. } => {
@@ -626,8 +616,6 @@ impl ChargerHarness {
                     }
                     self.limit.resumed();
                     self.resumes.push(self.now);
-                    self.stop_resumes.push(self.now);
-                    self.pending_stop_resumes += 1;
                 }
                 Command::SetPermanentLimit { limit_ma } => self.user_permanent_ma = limit_ma,
                 Command::SetTemporaryLimit {
@@ -656,7 +644,6 @@ impl ChargerHarness {
                 Command::Pause if !was_off => {
                     self.decision.paused();
                     self.pauses.push(self.now);
-                    self.drop_pending_stop_resumes();
                 }
                 Command::Pause => {}
             }
@@ -852,6 +839,9 @@ impl ChargerHarness {
         let after_gs = !self.display.is_last && self.sent.last().is_some_and(|s| s.body == "GS");
         self.note_readings(bytes, after_gs);
         let known = self.ch.link().snapshot().state;
+        // A reading in the chunk of the answer may be from before it.
+        let waits = |c: RunCommand| c.outcome == RunOutcome::Pending;
+        let waited = self.ch.link().snapshot().run_command.is_some_and(waits);
         let in_cut = self.in_cut;
         let last = |head: &[u8]| bytes.windows(4).rposition(|w| w == head);
         self.badges.at_first = last(b"$AT ").is_some_and(|at| last(b"$OK ") > Some(at));
@@ -871,6 +861,12 @@ impl ChargerHarness {
             let change = known.map(|k| k.value) != Some(0xFE);
             if o.value == 0xFE && (change || (in_cut && known != Some(o))) {
                 self.note_sleep_read();
+                if !change && self.no_press_acts() {
+                    self.taken_for_a_plug.extend(self.latest_sleep());
+                }
+            }
+            if known != Some(o) && !waited {
+                self.judge_wake_outcome(o.value);
             }
             let new = self.active_read_ms.last() != Some(&o.observed_at_ms);
             let active = matches!(o.value, 0x01..=0x03) && new;
@@ -1000,6 +996,7 @@ impl ChargerHarness {
                 fs: body == "FS",
                 lost: self.ctl.mute,
                 answered: false,
+                outcome_read: false,
             });
         }
         // An unlock ends no pause: the resume can still be taken back.
@@ -1054,20 +1051,10 @@ impl ChargerHarness {
                 .push((generation, self.ctl.transitions.len()));
         }
         if is_fe {
-            // A `$FE` that got a final answer (`$OK`/`$NK` with its id, not a bare `$NK`) or
-            // woke the controller consumes the pending decisions: a later drop no longer
-            // removes them. One with neither (lost, bare `$NK`) leaves them droppable (change
-            // `m2-cancelled-wake-keeps-external-stop`).
             if let Some(f) = self.run_frames.last_mut() {
                 f.answered = answered;
             }
-            if refused {
-                self.note_refused_wake();
-            }
             let done = answered || (asleep_before && self.ctl.state != 0xFE);
-            if done {
-                self.pending_stop_resumes = 0;
-            }
             self.decision.start_sent(self.now, Some(done));
         } else if is_sb && !is_unlock {
             self.decision.start_sent(self.now, None);
@@ -1091,19 +1078,19 @@ impl ChargerHarness {
     }
 
     pub fn step(&mut self) -> bool {
-        match self.send_one() {
-            Some(chunks) if self.merge_rx => {
-                self.receive(&chunks.concat());
-                true
+        self.before_unlock = None;
+        let Some(chunks) = self.send_one() else {
+            return false;
+        };
+        if self.merge_rx {
+            self.receive(&chunks.concat());
+        } else {
+            for chunk in chunks {
+                self.receive(&chunk);
             }
-            Some(chunks) => {
-                for chunk in chunks {
-                    self.receive(&chunk);
-                }
-                true
-            }
-            None => false,
         }
+        self.check_unlock_ends_no_pause();
+        true
     }
 
     pub fn pump(&mut self) {
@@ -1209,6 +1196,7 @@ impl ChargerHarness {
             self.first_seen_state = Some(self.ctl.state);
             self.first_seen_transition = self.ctl.transitions.len();
             self.judge_handover();
+            self.judge_first_reading();
         }
         if self.temporary_active() {
             self.cov.temporary_active = true;
@@ -1217,14 +1205,7 @@ impl ChargerHarness {
         let state = self.ch.state(self.now);
         self.follow_badges(&state);
         let closed = !state.closed.is_empty();
-        let cancels = self.decision.cancels_the_start(&self.ch, self.now);
-        if !cancels && (self.only_waits() || self.badges.start_waits(state.closed)) {
-            self.pending_stop_resumes = 0;
-        } else if cancels || closed {
-            self.decision.seen.stop_back += usize::from(cancels && self.pending_stop_resumes > 0);
-            self.drop_pending_stop_resumes();
-        }
-        if cancels || closed || self.start_outcome_read() {
+        if closed || self.start_outcome_read() {
             self.decision.start_ended();
         }
         let late = !core::mem::replace(&mut self.drained, self.drain);
@@ -1256,14 +1237,9 @@ impl ChargerHarness {
                         "button resume decided at {} while held",
                         self.now
                     );
-                    self.badges.other_resume();
                     self.limit.resumed();
-                    self.decision.resumed(self.only_a_start_keeps());
                     self.resumes.push(self.now);
-                    self.stop_resumes.push(self.now);
-                    self.pending_stop_resumes += 1;
                     self.button_resumes_undoable += 1;
-                    self.button_stop_resumes_undoable += 1;
                 }
                 // The decisions recorded by their `Resumed` events were taken back unsent.
                 EventKind::Button {
@@ -1272,10 +1248,6 @@ impl ChargerHarness {
                 } => {
                     let n = core::mem::take(&mut self.button_resumes_undoable);
                     self.resumes.truncate(self.resumes.len().saturating_sub(n));
-                    let n = core::mem::take(&mut self.button_stop_resumes_undoable);
-                    self.stop_resumes
-                        .truncate(self.stop_resumes.len().saturating_sub(n));
-                    self.pending_stop_resumes = self.pending_stop_resumes.saturating_sub(n);
                 }
                 EventKind::Button {
                     action: ButtonAction::Paused,
@@ -1284,7 +1256,6 @@ impl ChargerHarness {
                     self.decision.paused();
                     self.pauses.push(self.now);
                     self.forget_button_resumes();
-                    self.drop_pending_stop_resumes();
                 }
                 EventKind::ControllerRebooted { .. } => {
                     self.decision.start_ended();
@@ -1317,17 +1288,6 @@ impl ChargerHarness {
             session_wh: self.limit.session_wh(&self.ch.state(self.now).energy),
         };
         self.decision.follow(&self.ch, given);
-    }
-
-    fn only_a_start_keeps(&self) -> bool {
-        self.decision.only_a_start_keeps(decision::Given {
-            now_ms: self.now,
-            unix_s: self.unix_now_s(),
-            schedule: &self.schedule,
-            seed: self.ch.config().schedule_seed,
-            solar_enabled: self.solar_enabled(),
-            session_wh: None,
-        })
     }
 
     /// Nova read what became of its last `$FE` or `$SB`: any state but the 0x00 on the way, or the
@@ -1383,16 +1343,20 @@ impl ChargerHarness {
             && reading.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             && !rebooted
             && !self.ctl.boot_locked;
+        let status = self.ch.state(self.now).status;
+        // Mode Off hides whose pause it is.
         let nova_pause = matches!(
-            self.ch.state(self.now).status,
+            status,
             ChargeStatus::Paused {
-                by: PausedBy::Nova(_)
+                by: PausedBy::Nova(
+                    PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming
+                )
             }
         );
         if reading.value == 0xFE {
             if nova_pause {
                 self.cov.handover_applied = true;
-            } else if self.ch.state(self.now).status == EXTERNAL {
+            } else if status == BY_USER {
                 self.cov.handover_refused = true;
             }
         }
@@ -1404,19 +1368,42 @@ impl ChargerHarness {
         );
     }
 
-    /// A decision dropped before its `$FE` no longer ends an external stop.
-    fn drop_pending_stop_resumes(&mut self) {
-        let n = core::mem::take(&mut self.pending_stop_resumes);
-        self.stop_resumes
-            .truncate(self.stop_resumes.len().saturating_sub(n));
-        // Button decisions are the last entries: those dropped here are gone already.
-        self.button_stop_resumes_undoable = self.button_stop_resumes_undoable.saturating_sub(n);
+    /// The first state that this run of Nova read: asleep, nothing tells it why without a valid
+    /// hand-over.
+    fn judge_first_reading(&mut self) {
+        let read = self.ch.link().snapshot().state.map(|o| o.value);
+        let asleep = self.first_seen_state == Some(0xFE) && read == Some(0xFE);
+        let own_pause = self.run_frames.iter().any(|f| f.fs && !f.lost);
+        if asleep && !self.handed_over && !own_pause {
+            self.sleep_is_found();
+        }
+    }
+
+    /// Nova read `state`, maybe the first one after the final answer of its `$FE`.
+    fn judge_wake_outcome(&mut self, state: u8) {
+        let Some(last) = self.run_frames.last_mut() else {
+            return;
+        };
+        let decides = !last.fs && last.answered && !last.outcome_read;
+        last.outcome_read |= decides;
+        if decides && state == 0xFE && self.ctl.state == 0xFE {
+            self.sleep_is_found();
+        }
+    }
+
+    fn sleep_is_found(&mut self) {
+        // No press is taken back over a pause that began since.
+        self.forget_button_resumes();
+        self.sleep_found = Some(SleepFound {
+            at_ms: self.now,
+            transitions: self.ctl.transitions.len(),
+            resumes: self.resumes.len(),
+        });
     }
 
     /// The button resumes recorded so far can no longer be taken back.
     fn forget_button_resumes(&mut self) {
         self.button_resumes_undoable = 0;
-        self.button_stop_resumes_undoable = 0;
     }
 
     /// Nova read an active state (its link's latest reading, not a latch): a press resumes
@@ -1468,85 +1455,90 @@ impl ChargerHarness {
         self.ch.link().target_in_force().map(|t| t.kind)
     }
 
-    /// Ground truth: time of the latest sleep that was not Nova's, if the controller has
-    /// not been active since. Pause ownership is not persisted (design, M2 follow-up): a
-    /// stop from before the current Nova run is known to it only if the first state the
-    /// run observes is sleeping (owner decision Q1); after a controller reboot into 0x00
-    /// before that, nothing records it.
-    fn external_stop_truth(&self) -> Option<u64> {
-        // (index in the fake's transitions, time) of the latest external sleep, and of the
-        // latest sleep whoever caused it, each with no active state since.
-        let mut ext: Option<(usize, u64)> = None;
-        let mut any_sleep: Option<(usize, u64)> = None;
-        for (i, t) in self.ctl.transitions.iter().enumerate() {
-            if t.to == 0xFE {
-                any_sleep = Some((i, t.at_ms));
-                if t.cause != Cause::Nova
-                    && !self.lost_pause_before(i)
-                    && self.stop_unseen(i).is_none()
-                    && !self.stop_undone_unread(i)
-                {
-                    ext = Some((i, t.at_ms));
-                }
-            } else if matches!(t.to, 0x01..=0x03) {
-                ext = None;
-                any_sleep = None;
-            }
-        }
-        let first_asleep = self.first_seen_state == Some(0xFE);
-        // Hand-over (I7): the sleep found at the start of this run (a transition before it,
-        // by order, not by time: the run may start and Nova pause again in one ms) is Nova's
-        // pause when the hint applied, and an external stop otherwise, even one Nova's
-        // previous run caused.
-        if self.handover_from.is_some() && first_asleep {
-            let before_run = |(i, _): &(usize, u64)| *i < self.run_transitions_from;
-            if self.handed_over {
-                return ext.filter(|e| !before_run(e)).map(|(_, t)| t);
-            }
-            if ext.is_none_or(|e| before_run(&e)) {
-                if let Some((_, t)) = any_sleep.filter(before_run) {
-                    return Some(t);
-                }
-            }
-        }
-        let ext = ext.map(|(_, t)| t);
-        let forgotten = ext.is_some_and(|t| t <= self.nova_start_ms) && !first_asleep;
-        if forgotten {
-            None
+    /// Ground truth: the latest sleep that no `$FS` of this Nova run explains, until Nova or a press
+    /// wakes the controller. Any other wake leaves the pause in force: Nova read the sleep, or is
+    /// taken to know nothing of it.
+    fn unexplained_sleep(&self) -> Option<Unexplained> {
+        let transitions = &self.ctl.transitions;
+        // What came before the first reading is judged by it.
+        let from = if self.handed_over {
+            self.run_transitions_from
         } else {
-            ext
+            self.first_seen_transition
+        };
+        let mut latest = None;
+        for i in from..=transitions.len() {
+            if let Some(found) = self.sleep_found.filter(|f| f.transitions == i) {
+                latest = Some(Unexplained {
+                    since_ms: found.at_ms,
+                    decided: self.resumes.len() > found.resumes,
+                });
+            }
+            let Some(t) = transitions.get(i) else {
+                break;
+            };
+            let missed = i + 1 < transitions.len() && !self.sleeps_read.contains(&i);
+            if t.to == 0xFE
+                && t.cause != Cause::Nova
+                && !missed
+                && !self.taken_for_a_plug.contains(&i)
+                && !self.lost_pause_before(i)
+                && self.stop_unseen(i).is_none()
+            {
+                latest = Some(Unexplained {
+                    since_ms: t.at_ms,
+                    decided: self.resumes.iter().any(|r| *r >= t.at_ms),
+                });
+            }
+            let nova_woke = t.cause == Cause::Nova && matches!(t.to, 0x01..=0x03);
+            if nova_woke || self.pressed_awake(i) {
+                latest = None;
+            }
         }
+        latest
+    }
+
+    /// Ground truth: an unexplained sleep is held, no decision made after it.
+    pub fn unexplained_sleep_held(&self) -> bool {
+        self.unexplained_sleep().is_some_and(|s| !s.decided)
+    }
+
+    /// Transition `i` is a wake by a press as far as Nova can tell: a user pause yields to it.
+    fn pressed_awake(&self, i: usize) -> bool {
+        let transitions = &self.ctl.transitions;
+        let t = transitions[i];
+        // `Enable()` goes through 0x00.
+        let from = match t.from {
+            0x00 if i > 0 => transitions[i - 1].from,
+            from => from,
+        };
+        let known_absent = || {
+            let known = self.known_absent.get(i).copied();
+            known.unwrap_or_else(|| self.knows_no_button_at(i))
+        };
+        let by_a_press = match t.cause {
+            Cause::Button => true,
+            Cause::Own => !self.button_is_novas() && !known_absent(),
+            _ => false,
+        };
+        from == 0xFE && matches!(t.to, 0x01..=0x03) && by_a_press
     }
 
     /// The latest sleep of the controller was read by a `$GS`, or by an `$AT fe` that is a
-    /// change for Nova or came while the link was down or in the resync after that (an external
-    /// stop then, task 6.7 and change `m2-stop-while-resyncing`).
+    /// change for Nova or came while the link was down or in the resync after that (task 6.7 and
+    /// change `m2-stop-while-resyncing`).
     fn note_sleep_read(&mut self) {
-        let sleep = self.ctl.transitions.iter().rposition(|t| t.to == 0xFE);
-        self.sleeps_read.extend(sleep);
+        self.sleeps_read.extend(self.latest_sleep());
     }
 
-    /// The user undid the stop of transition `idx` before Nova could tell it from the sleep it
-    /// knew: a press put a boot-locked controller to sleep, the next one woke it into 0x00 with
-    /// nothing on the wire, and in between Nova read no stop ([`Self::note_sleep_read`]).
-    /// An `$AT fe` that only repeats Nova's last reading, the link up, shows none: the reboot is
-    /// not detected yet. The user's last word is a wake. A stop that Nova read, or that no press
-    /// undid, still counts.
-    fn stop_undone_unread(&self, idx: usize) -> bool {
-        let transitions = &self.ctl.transitions;
-        transitions[idx].cause == Cause::Button
-            && transitions.get(idx + 1).is_some_and(|wake| {
-                wake.cause == Cause::Button
-                    && wake.to == 0x00
-                    && self.ctl.silent_presses.contains(&wake.at_ms)
-            })
-            && !self.sleeps_read.contains(&idx)
+    fn latest_sleep(&self) -> Option<usize> {
+        self.ctl.transitions.iter().rposition(|t| t.to == 0xFE)
     }
 
     /// Nova's latest run frame before transition `idx` is a `$FS` the controller never
     /// got: a sleep then cannot be told apart from that `$FS` with its reply lost, which
-    /// the core attributes to Nova (D5 "Attribution"). Such a sleep is not an external
-    /// stop. The relaxation ends once Nova has read an active state from the controller
+    /// the core attributes to Nova (D5 "Attribution"). Such a sleep counts as
+    /// explained. The relaxation ends once Nova has read an active state from the controller
     /// after that `$FS` (it provably did not sleep from it), or the controller rebooted.
     fn lost_pause_before(&self, idx: usize) -> bool {
         // Frames sent before the transition, in the order of events rather than of their ms:
@@ -1639,32 +1631,17 @@ impl ChargerHarness {
         self.installer_max_ma.min(user_ma).min(controller_ma)
     }
 
-    /// Ground truth: a user pause is held, since `t`: the latest accepted pause of this Nova
-    /// run, not followed by a resume decision nor by a local wake of the controller.
+    /// Ground truth: a user pause is held, since `t`: the latest accepted pause of this Nova run, or
+    /// the latest unexplained sleep, with no decision nor local wake of the controller after it.
     pub fn user_pause_truth(&self) -> Option<u64> {
-        let p = *self.pauses.last()?;
-        let owned = self.button_is_novas();
         let transitions = &self.ctl.transitions;
-        let ended = self.resumes.iter().any(|r| *r >= p)
-            || transitions.iter().enumerate().any(|(i, t)| {
-                // `Enable()` goes through 0x00.
-                let from = match t.from {
-                    0x00 if i > 0 => transitions[i - 1].from,
-                    from => from,
-                };
-                t.at_ms >= p
-                    && from == 0xFE
-                    && matches!(t.to, 0x01..=0x03)
-                    && (t.cause == Cause::Button
-                        || (t.cause == Cause::Own
-                            && !owned
-                            && !self
-                                .known_absent
-                                .get(i)
-                                .copied()
-                                .unwrap_or_else(|| self.knows_no_button_at(i))))
-            });
-        (!ended).then_some(p)
+        let asked = self.pauses.last().copied().filter(|p| {
+            let woken =
+                (0..transitions.len()).any(|i| transitions[i].at_ms >= *p && self.pressed_awake(i));
+            !woken && !self.resumes.iter().any(|r| r >= p)
+        });
+        let unexplained = self.unexplained_sleep().filter(|s| !s.decided);
+        asked.max(unexplained.map(|s| s.since_ms))
     }
 
     /// The controller has no button and told Nova so, twice, in this sync generation: its
@@ -1686,13 +1663,6 @@ impl ChargerHarness {
     /// Nova may know that no press acts on the controller: the button is its own, or absent.
     pub(super) fn no_press_acts(&self) -> bool {
         self.button_is_novas() || self.no_button_since().is_some()
-    }
-
-    /// Ground truth: an external stop is held (not ended by a resume decision that ends
-    /// one, see `stop_resumes`).
-    pub fn external_stop_held(&self) -> bool {
-        self.external_stop_truth()
-            .is_some_and(|stop_ms| !self.stop_resumes.iter().any(|r| *r >= stop_ms))
     }
 
     /// An `$SB` that crosses a silent button sleep: the sleep at `stop_ms` put nothing on
@@ -1752,7 +1722,6 @@ impl ChargerHarness {
 
     /// The gates and the frames say nothing of a controller that did not follow: a `$FS` lost, or a
     /// wake after it. The time starts again on a line that loses frames, or while the link is not up.
-    /// An external stop is not in the list: whatever wakes the controller ends it.
     fn check_stopped(&mut self) {
         if !self.stops || !matches!(self.ctl.state, 0x02 | 0x03) {
             self.draws_since_ms = None;
@@ -1884,10 +1853,10 @@ impl ChargerHarness {
             "FE" => {
                 self.cov.fe = true;
                 self.cov.fe_after_handover |= self.cov.handover_applied;
-                let external = self.external_stop_truth().is_some();
-                self.cov.fe_after_external |= external;
+                let unexplained = self.unexplained_sleep().is_some();
+                self.cov.fe_after_unexplained |= unexplained;
                 self.cov.fe_solar |= self.solar_cap_ma().is_some();
-                self.cov.fe_solar_after_external |= external && self.solar_cap_ma().is_some();
+                self.cov.fe_solar_after_unexplained |= unexplained && self.solar_cap_ma().is_some();
             }
             "FS" => {
                 let read = self.ch.link().snapshot().state.map(|o| o.value);
@@ -1944,10 +1913,11 @@ impl ChargerHarness {
             }
         }
         if matches!(name, "FE" | "SB") {
-            assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
-            if self.is_unlock(name) {
+            let unlock = self.is_unlock(name);
+            if unlock {
                 self.check_unlock();
             } else {
+                assert!(!self.mode_off, "{body} while mode Off at {}", self.now);
                 assert!(
                     !self.badges.missing(),
                     "{body} at {} without a permission",
@@ -1981,15 +1951,11 @@ impl ChargerHarness {
                 "{body} at {} within the minimum off time from {window_from}",
                 self.now
             );
-            self.check_wake_after_crashes(body, closes);
-            if let Some(p) = self.user_pause_truth() {
-                panic!("{body} at {} during the user pause of {p}", self.now);
-            }
-            if let Some(stop_ms) = self.external_stop_truth() {
+            self.check_wake_after_crashes(body, closes, unlock);
+            if let Some(since_ms) = self.user_pause_truth().filter(|_| !unlock) {
                 assert!(
-                    self.stop_resumes.iter().any(|r| *r >= stop_ms)
-                        || (name == "SB" && self.sb_crosses_a_silent_press(stop_ms)),
-                    "{body} at {} ends an external stop of {stop_ms} without a resume",
+                    name == "SB" && self.sb_crosses_a_silent_press(since_ms),
+                    "{body} at {} during the user pause of {since_ms}",
                     self.now
                 );
             }
