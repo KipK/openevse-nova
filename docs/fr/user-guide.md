@@ -98,6 +98,7 @@ Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en 
 - **Fixe** : la borne est sur le Wi-Fi de la maison.
 - **Clignotement lent** : le Wi-Fi propre à la borne est allumé, par exemple pendant la configuration.
 - **Clignotement rapide** : la borne se connecte au Wi-Fi de la maison.
+- **Un, deux ou trois éclats** toutes les 2 secondes : quelqu’un utilise [le bouton de la carte Wi-Fi](installation.md#le-bouton-de-la-carte-wi-fi).
 - Un défaut est toujours rouge fixe.
 
 À la mise sous tension, le voyant s’allume en rouge, vert puis bleu : c’est un test.

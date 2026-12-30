@@ -2,7 +2,7 @@
 
 # Set up and maintain your charger
 
-[Before you install](#before-you-install-nova) · [First setup](#first-setup) · [Updates](#update-the-firmware) · [Lost password](#you-lost-the-installer-password)
+[Before you install](#before-you-install-nova) · [First setup](#first-setup) · [Updates](#update-the-firmware) · [Lost password](#you-lost-the-installer-password) · [Button of the Wi-Fi board](#the-button-of-the-wi-fi-board)
 
 > A qualified electrician does the electrical installation. The **maximum current** set in Nova must match the circuit: too high can overheat the wiring.
 
@@ -51,7 +51,7 @@ For example, leave **Solar** open so that everyone at home can turn solar chargi
 - **Firmware**: anyone can [restart the controller](charger-settings.md#restart-the-controller), and any firmware can be installed. It can change everything, the electrical limits and safety checks included, read your Wi-Fi and MQTT passwords, and stay even if you protect the page again.
 - **The charger's own Wi-Fi counts too.** It starts by itself when the home Wi-Fi is lost, and everyone can find its factory password, `openevse`. Change it first, on **Network**.
 
-A factory reset always asks for the password.
+A factory reset from the page always asks for the password.
 
 A meter or a home automation that sends values over HTTP needs no password but a [token](home-meter.md#the-token), created in **Settings** > **Access**.
 
@@ -94,13 +94,46 @@ If you know the password, **Factory reset**, on the **Firmware** page, erases ev
 
 ## You lost the installer password
 
-There is no way to read it or reset it from the page. The charger's Wi-Fi module must be connected to a computer by USB, erased, and Nova installed again. All settings are lost. Open pages do not help: **Access** still asks for the password. This is also the case if Nova says the installer credentials are unreadable.
+There is no way to read it or change it from the page, and open pages do not help: **Access** still asks for the password. You have to erase the charger with [the button of its Wi-Fi board](#the-button-of-the-wi-fi-board), then do [the first setup](#first-setup) again. All settings are lost.
+
+If this button does not work, or if Nova says the installer credentials are unreadable, the Wi-Fi board must be connected to a computer by USB, erased, and Nova installed again.
+
+## The button of the Wi-Fi board
+
+The Wi-Fi board has its own small button, often marked `BOOT` or `GPIO0`. It is not the button on the front of the charger.
+
+> **Danger: mains voltage.** If the charger must be opened to reach this button, leave it to a qualified electrician. It only works with the charger powered on, so live parts are within reach.
+
+The colour light of the board flashes to guide you. If [Nova writes on the charger's screen](user-guide.md#the-chargers-screen), it also says what to do.
+
+### Turn on the charger's own Wi-Fi
+
+For example, you changed your router and the charger is no longer on your network.
+
+1. Hold the button for about 3 seconds: the light gives **one flash** every 2 seconds.
+2. Release it. The `nova-` network appears within a few seconds and stays for 5 minutes. The home Wi-Fi may drop for a moment.
+3. Join it, open `http://192.168.4.1`, then **Settings** > **Network**.
+
+Nothing is erased, and the passwords stay the same. During these 5 minutes, anyone nearby who knows the password of this Wi-Fi can use the [open pages](#choose-which-pages-ask-for-the-password).
+
+### Erase everything
+
+This erases every setting, password, badge, energy total and the history, for good. The charger does not need its password for this.
+
+1. Unplug the car.
+2. Hold the button for about 12 seconds, until the light gives **two flashes** every 2 seconds, and release it. Nothing is erased yet.
+3. The light gives **three flashes**. Within 10 seconds, hold the button again for 3 seconds, then release it. To cancel, do nothing.
+4. Do not touch the button again until the charger has restarted.
+5. Do [the first setup](#first-setup) **at once**: until then, the charger's Wi-Fi has its factory password, `openevse`, and anyone nearby can choose the installer password.
+
+If the charger has not restarted after 2 minutes, switch it off and on at the breaker. If it then asks for the first setup, it was erased. If not, it refused: a car was plugged in, a fault was shown, or an update was running. It may then be in **Off**: choose the mode again, and start over without a car.
 
 ## If something is wrong
 
 | What you see | Likely cause | What to do |
 |---|---|---|
 | The `nova-` Wi-Fi network is back | The charger cannot reach the home Wi-Fi for more than a minute | Check the router. To change network, join `nova-`, open `http://192.168.4.1`, then **Settings** > **Network** |
+| The charger is not on your network and `nova-` is not there | The charger is on another network, or cannot be found | Turn on its own Wi-Fi with [the button of the Wi-Fi board](#turn-on-the-chargers-own-wi-fi) |
 | Only an error with `origin_rejected` | You use a name Nova does not know | Open Nova with its IP address, then add the name under **Settings** > **Network** > **Extra host names** and restart |
 | **Installer settings unreadable** | Stored settings are damaged | Set the maximum current of the circuit again |
 

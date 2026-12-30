@@ -2,7 +2,7 @@
 
 # Configurer et entretenir la borne
 
-[Avant d’installer Nova](#avant-dinstaller-nova) · [Première configuration](#première-configuration) · [Mise à jour](#mettre-à-jour-le-firmware) · [Mot de passe perdu](#mot-de-passe-installateur-perdu)
+[Avant d’installer Nova](#avant-dinstaller-nova) · [Première configuration](#première-configuration) · [Mise à jour](#mettre-à-jour-le-firmware) · [Mot de passe perdu](#mot-de-passe-installateur-perdu) · [Bouton de la carte Wi-Fi](#le-bouton-de-la-carte-wi-fi)
 
 > L’installation électrique est faite par un électricien qualifié. Le **courant maximal** réglé dans Nova doit correspondre au circuit : trop haut, il peut faire chauffer les câbles.
 
@@ -51,7 +51,7 @@ Par exemple, laissez **Solaire** ouverte pour que toute la famille puisse active
 - **Firmware** : n’importe qui peut [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), et n’importe quel firmware peut être installé. Il peut tout modifier, limites électriques et contrôles de sécurité compris, lire vos mots de passe Wi-Fi et MQTT, et rester même si vous protégez à nouveau la page.
 - **Le Wi-Fi de la borne compte aussi.** Il démarre tout seul quand le Wi-Fi de la maison est coupé, et tout le monde peut trouver son mot de passe d’usine, `openevse`. Changez-le d’abord, dans **Réseau**.
 
-Une réinitialisation demande toujours le mot de passe.
+Une réinitialisation depuis la page demande toujours le mot de passe.
 
 Un compteur ou une domotique qui envoie des valeurs en HTTP n’utilise pas ce mot de passe mais un [jeton](home-meter.md#le-jeton), à créer dans **Réglages** > **Accès**.
 
@@ -94,13 +94,46 @@ Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **F
 
 ## Mot de passe installateur perdu
 
-La page ne permet ni de le relire ni de le réinitialiser. Il faut brancher la partie Wi-Fi de la borne à un ordinateur en USB, l’effacer, puis réinstaller Nova. Tous les réglages sont perdus. Les pages ouvertes n’y changent rien : **Accès** demande toujours le mot de passe. C’est aussi le cas si Nova indique que les identifiants installateur sont illisibles.
+La page ne permet ni de le relire ni de le changer, et les pages ouvertes n’y changent rien : **Accès** demande toujours le mot de passe. Il faut effacer la borne avec [le bouton de sa carte Wi-Fi](#le-bouton-de-la-carte-wi-fi), puis refaire [la première configuration](#première-configuration). Tous les réglages sont perdus.
+
+Si ce bouton ne marche pas, ou si Nova indique que les identifiants installateur sont illisibles, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis réinstaller Nova.
+
+## Le bouton de la carte Wi-Fi
+
+La carte Wi-Fi a son propre petit bouton, souvent marqué `BOOT` ou `GPIO0`. Ce n’est pas le bouton en façade de la borne.
+
+> **Danger : tension du secteur.** S’il faut ouvrir la borne pour atteindre ce bouton, laissez faire un électricien qualifié. Il ne marche que si la borne est sous tension : des pièces dangereuses sont alors à portée de main.
+
+Le voyant couleur de la carte clignote pour vous guider. Si [Nova écrit sur l’écran de la borne](user-guide.md#lécran-de-la-borne), il vous dit aussi quoi faire.
+
+### Allumer le Wi-Fi propre à la borne
+
+Par exemple, vous avez changé de box et la borne n’est plus sur votre réseau.
+
+1. Tenez le bouton environ 3 secondes : le voyant fait **un éclat** toutes les 2 secondes.
+2. Relâchez-le. Le réseau `nova-` apparaît en quelques secondes et reste 5 minutes. Le Wi-Fi de la maison peut se couper un instant.
+3. Rejoignez-le, ouvrez `http://192.168.4.1`, puis **Réglages** > **Réseau**.
+
+Rien n’est effacé et les mots de passe restent les mêmes. Pendant ces 5 minutes, toute personne proche qui connaît le mot de passe de ce Wi-Fi peut utiliser les [pages ouvertes](#choisir-les-pages-qui-demandent-le-mot-de-passe).
+
+### Tout effacer
+
+Cela efface définitivement tous les réglages, mots de passe, badges, totaux d’énergie et l’historique. La borne ne demande pas son mot de passe.
+
+1. Débranchez la voiture.
+2. Tenez le bouton environ 12 secondes, jusqu’à ce que le voyant fasse **deux éclats** toutes les 2 secondes, puis relâchez-le. Rien n’est encore effacé.
+3. Le voyant fait **trois éclats**. Dans les 10 secondes, tenez de nouveau le bouton 3 secondes, puis relâchez-le. Pour annuler, ne faites rien.
+4. Ne touchez plus au bouton jusqu’au redémarrage de la borne.
+5. Refaites **tout de suite** [la première configuration](#première-configuration) : d’ici là, le Wi-Fi de la borne a son mot de passe d’usine, `openevse`, et toute personne proche peut choisir le mot de passe installateur.
+
+Si la borne n’a pas redémarré au bout de 2 minutes, coupez puis remettez son alimentation au disjoncteur. Si elle demande alors la première configuration, elle a été effacée. Sinon, elle a refusé : une voiture était branchée, un défaut était affiché ou une mise à jour était en cours. Elle peut alors être en mode **Arrêt** : choisissez de nouveau le mode, puis recommencez sans voiture.
 
 ## En cas de problème
 
 | Ce que vous voyez | Cause probable | Que faire |
 |---|---|---|
 | Le réseau Wi-Fi `nova-` est revenu | La borne ne joint plus le Wi-Fi de la maison depuis plus d’une minute | Vérifiez la box. Pour changer de réseau, rejoignez `nova-`, ouvrez `http://192.168.4.1`, puis **Réglages** > **Réseau** |
+| La borne n’est pas sur votre réseau et `nova-` n’apparaît pas | La borne est sur un autre réseau, ou reste introuvable | Allumez son propre Wi-Fi avec [le bouton de la carte Wi-Fi](#allumer-le-wi-fi-propre-à-la-borne) |
 | Seulement une erreur `origin_rejected` | Vous utilisez un nom que Nova ne connaît pas | Ouvrez Nova avec son adresse IP, ajoutez le nom dans **Réglages** > **Réseau** > **Noms d’hôte supplémentaires**, puis redémarrez |
 | **Réglages installateur illisibles** | Les réglages enregistrés sont abîmés | Réglez de nouveau le courant maximal du circuit |
 

@@ -98,6 +98,7 @@ Some chargers have a colour light on their Wi-Fi board; others have none. The co
 - **Steady**: the charger is on your home Wi-Fi.
 - **Slow blinking**: the charger's own Wi-Fi is on, for example during setup.
 - **Fast blinking**: the charger is joining your home Wi-Fi.
+- **One, two or three flashes** every 2 seconds: someone is using [the button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board).
 - A fault is always steady red.
 
 At power-on, the light shows red, green and blue in turn: this is a test.
