@@ -3,6 +3,7 @@
 //! what no input may break.
 use core::net::Ipv4Addr;
 
+use evse_core::board_button::Stage;
 use evse_core::charger::{
     ChargeStatus, Charger, ChargerConfig, Mode, PauseCause, RfidAccess, ScheduleStatus,
     UserSettings,
@@ -56,6 +57,7 @@ fn inputs(status: ChargeStatus) -> Inputs {
         access: RfidAccess::Free,
         unknown_badge_at_ms: None,
         addition: None,
+        recovery: None,
     }
 }
 
@@ -646,6 +648,10 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             BadgeAddition::AlreadyStored,
             BadgeAddition::NotAdded,
         ])),
+        prop::option::weighted(
+            0.2,
+            prop::sample::select(vec![Stage::Access, Stage::Reset, Stage::Confirm]),
+        ),
     )
         .prop_map(|i| Inputs {
             text: i.0,
@@ -659,6 +665,7 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             access: i.8,
             unknown_badge_at_ms: i.9,
             addition: i.10,
+            recovery: i.11,
         })
 }
 
@@ -937,6 +944,64 @@ fn scenario_a_badge_added_at_night() {
     assert_eq!(rig.turn(175_250, &i).0, dark);
 }
 
+// ---- recovery prompts (change `m4-physical-recovery`, design D4) -----------------------
+
+fn holding(mut inputs: Inputs, stage: Stage) -> Inputs {
+    inputs.recovery = Some(stage);
+    inputs
+}
+
+/// Spec `controller-display` "Choosing recovery".
+#[test]
+fn scenario_choosing_recovery() {
+    let mut i = inputs(ChargeStatus::Disconnected);
+    i.session_wh = 12_400;
+    let ready = "Ready       16 A";
+    let mut rig = Rig::default();
+    assert_eq!(rig.lines(0, &i), [ready, "Session 12.4 kWh"]);
+    for (now, stage, en, fr) in [
+        (250, Stage::Access, "Release: Wi-Fi", "Lacher: Wi-Fi"),
+        (500, Stage::Reset, "Release: reset", "Lacher: reset"),
+        (750, Stage::Confirm, "Hold 3 s: erase", "3 s pour effacer"),
+    ] {
+        let held = holding(i, stage);
+        assert_eq!(rig.lines(now, &held), [ready, en]);
+        assert_eq!(second(&holding(in_french(i), stage)), fr);
+    }
+    assert_eq!(rig.lines(1_000, &i), [ready, "Session 12.4 kWh"]);
+}
+
+#[test]
+fn a_recovery_stage_lights_the_display() {
+    let mut rig = Rig::default();
+    let i = inputs(ChargeStatus::Disconnected);
+    let ready = "Ready       16 A";
+    rig.turn(0, &i);
+    let dark = Screen::Nova(ScreenText::new([ready, ""], OFF));
+    assert_eq!(rig.turn(100_000, &i).0, dark);
+    let held = holding(i, Stage::Access);
+    let lit = ScreenText::new([ready, "Release: Wi-Fi"], GREEN);
+    assert_eq!(rig.turn(100_250, &held).0, Screen::Nova(lit));
+    // The end of the gesture is a change the backlight stays up for, as the LEDs do.
+    let after = ScreenText::new([ready, ""], GREEN);
+    assert_eq!(rig.turn(100_500, &i).0, Screen::Nova(after));
+    assert_eq!(rig.turn(160_500, &i).0, dark);
+}
+
+/// A fault and the controller's own text keep the display; a badge keeps the first line.
+#[test]
+fn a_recovery_prompt_hides_neither_a_fault_nor_a_badge() {
+    let fault = holding(inputs(ChargeStatus::Fault { state: 6 }), Stage::Confirm);
+    assert_eq!(Rig::default().turn(0, &fault).0, Screen::Controller);
+    let mut own = holding(inputs(ChargeStatus::Disconnected), Stage::Confirm);
+    own.text = DisplayText::Controller;
+    assert_eq!(Rig::default().turn(0, &own).0, Screen::Controller);
+    let i = holding(badge_wait(RfidAccess::Waiting), Stage::Access);
+    let i = adding(i, BadgeAddition::Waiting);
+    let lines = Rig::default().lines(0, &i);
+    assert_eq!(lines, ["Tap new badge", "Release: Wi-Fi"]);
+}
+
 fn light(inputs: &Inputs) -> status_led::Inputs {
     status_led::Inputs {
         status: inputs.facts.status,
@@ -945,6 +1010,7 @@ fn light(inputs: &Inputs) -> status_led::Inputs {
         network: Network::Connected,
         settings: Settings::default(),
         wake: false,
+        recovery: inputs.recovery,
     }
 }
 

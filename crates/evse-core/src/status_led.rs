@@ -1,7 +1,11 @@
 //! What the colour LEDs of the Wi-Fi board show (change `m4-status-led`, design D2 to D5): a
 //! colour, an effect and a brightness from the published state, the network, the settings, "wake"
 //! and the time. The time is given, never read. The firmware only renders.
+//!
+//! A recovery stage of the board button replaces the effect of the network (change
+//! `m4-physical-recovery`, design D4).
 
+use crate::board_button::Stage;
 use crate::charger::ChargeStatus;
 
 /// How often the light is updated; [`Effect::lit`] counts these.
@@ -108,6 +112,8 @@ pub enum Effect {
     SlowBlink,
     /// 250 ms each.
     FastBlink,
+    /// One, two or three flashes of 250 ms in 2 s, by the stage.
+    Recovery(Stage),
 }
 
 impl Effect {
@@ -117,6 +123,7 @@ impl Effect {
             Effect::Steady => true,
             Effect::SlowBlink => tick & 4 == 0,
             Effect::FastBlink => tick & 1 == 0,
+            Effect::Recovery(stage) => tick & 1 == 0 && tick & 7 <= 2 * stage as u32,
         }
     }
 }
@@ -133,6 +140,8 @@ pub struct Inputs {
     /// Since the last update: a press of the front button, a new warning, or a badge presented
     /// while one is required (once for a badge held there).
     pub wake: bool,
+    /// The stage of the board button; a wake for as long as it lasts.
+    pub recovery: Option<Stage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,11 +151,18 @@ pub struct Output {
     pub brightness_pct: u8,
     /// The delay before rest has passed without a change; never in a fault.
     pub at_rest: bool,
+    /// Ticks since the recovery stage began, in its cycle of 8: the flashes count from here. 0
+    /// without one.
+    pub recovery_tick: u8,
 }
 
 impl Output {
     /// What every LED shows during tick `tick`.
     pub const fn rgb(self, tick: u32) -> [u8; 3] {
+        let tick = match self.effect {
+            Effect::Recovery(_) => self.recovery_tick as u32,
+            _ => tick,
+        };
         if self.effect.lit(tick) {
             dim(self.colour.rgb(), self.brightness_pct)
         } else {
@@ -162,6 +178,9 @@ pub struct StatusLed {
     last: Option<(Colour, Settings)>,
     /// When the delay before rest started.
     since_ms: u64,
+    /// The recovery stage of the last update, and the updates since it began, modulo 8.
+    recovery: Option<Stage>,
+    recovery_tick: u8,
 }
 
 impl StatusLed {
@@ -169,10 +188,12 @@ impl StatusLed {
         StatusLed {
             last: None,
             since_ms: 0,
+            recovery: None,
+            recovery_tick: 0,
         }
     }
 
-    /// `now_ms` is a monotonic time.
+    /// `now_ms` is a monotonic time. Called once every [`TICK_MS`].
     pub fn update(&mut self, now_ms: u64, inputs: &Inputs) -> Output {
         let colour = if inputs.state_age_ms > STATE_MAX_AGE_MS {
             Colour::White
@@ -182,16 +203,28 @@ impl StatusLed {
         let settings = inputs.settings;
         let fault = colour == Colour::Red;
         // Not the network, and not the blinking: a lost network must not light up all night.
-        if inputs.wake || fault || self.last != Some((colour, settings)) {
+        if inputs.wake
+            || inputs.recovery.is_some()
+            || fault
+            || self.last != Some((colour, settings))
+        {
             self.since_ms = now_ms;
         }
         self.last = Some((colour, settings));
+        // Counted in updates, not in time: a late tick must not swallow a flash.
+        self.recovery_tick = if inputs.recovery.is_some() && inputs.recovery == self.recovery {
+            self.recovery_tick.wrapping_add(1) % 8
+        } else {
+            0
+        };
+        self.recovery = inputs.recovery;
 
-        let effect = match inputs.network {
+        let effect = match (inputs.recovery, inputs.network) {
             _ if fault => Effect::Steady,
-            Network::Connected => Effect::Steady,
-            Network::AccessPoint => Effect::SlowBlink,
-            Network::Joining => Effect::FastBlink,
+            (Some(stage), _) => Effect::Recovery(stage),
+            (None, Network::Connected) => Effect::Steady,
+            (None, Network::AccessPoint) => Effect::SlowBlink,
+            (None, Network::Joining) => Effect::FastBlink,
         };
         let normal = settings.brightness_pct.min(MAX_BRIGHTNESS_PCT);
         let quiet_ms = now_ms.saturating_sub(self.since_ms);
@@ -208,6 +241,7 @@ impl StatusLed {
             effect,
             brightness_pct,
             at_rest,
+            recovery_tick: self.recovery_tick,
         }
     }
 }

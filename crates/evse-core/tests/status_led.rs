@@ -1,5 +1,6 @@
 //! The colour LEDs (change `m4-status-led`), L1: one test per scenario of `status-led` that
 //! speaks of a colour, an effect or rest, and the two properties.
+use evse_core::board_button::Stage;
 use evse_core::charger::{ChargeStatus, PauseCause};
 use evse_core::status_led::{
     colour, Colour, Effect, Inputs, Network, Output, Settings, StatusLed, TICK_MS,
@@ -24,6 +25,7 @@ fn inputs(status: ChargeStatus) -> Inputs {
             ..Settings::DEFAULT
         },
         wake: false,
+        recovery: None,
     }
 }
 
@@ -33,6 +35,7 @@ fn out(colour: Colour, effect: Effect, brightness_pct: u8) -> Output {
         effect,
         brightness_pct,
         at_rest: false,
+        recovery_tick: 0,
     }
 }
 
@@ -316,6 +319,79 @@ fn values_above_100_percent_are_100() {
     assert_eq!(shown.rgb(0), [255, 255, 255]);
 }
 
+// ---- recovery stages (change `m4-physical-recovery`, design D4) ------------------------
+
+/// The ticks of one cycle of 2 s on which the light is on, from the first update given.
+fn flashes(led: &mut StatusLed, from_tick: u32, inputs: &Inputs) -> Vec<u32> {
+    (0..8)
+        .filter(|i| {
+            let tick = from_tick + i;
+            let shown = led.update(u64::from(tick) * TICK_MS, inputs);
+            shown.rgb(tick) != [0, 0, 0]
+        })
+        .collect()
+}
+
+fn holding(status: ChargeStatus, stage: Stage) -> Inputs {
+    Inputs {
+        recovery: Some(stage),
+        ..inputs(status)
+    }
+}
+
+#[test]
+fn scenario_physical_recovery_feedback() {
+    let mut led = StatusLed::new();
+    // Over a blinking network, and starting on an odd tick: the cycle is the stage's own.
+    let joining = |stage| Inputs {
+        network: Network::Joining,
+        ..holding(ChargeStatus::Disconnected, stage)
+    };
+    led.update(0, &inputs(ChargeStatus::Disconnected));
+    assert_eq!(flashes(&mut led, 3, &joining(Stage::Access)), [0]);
+    assert_eq!(flashes(&mut led, 11, &joining(Stage::Access)), [0]);
+    // A new stage in the middle of a cycle starts its own.
+    led.update(19 * TICK_MS, &joining(Stage::Access));
+    assert_eq!(flashes(&mut led, 20, &joining(Stage::Reset)), [0, 2]);
+    assert_eq!(flashes(&mut led, 28, &joining(Stage::Confirm)), [0, 2, 4]);
+    let shown = led.update(36 * TICK_MS, &joining(Stage::Confirm));
+    assert_eq!(shown.colour, Colour::Green);
+    assert_eq!(shown.brightness_pct, 40);
+    // The end of the gesture gives the network its effect back.
+    let after = led.update(37 * TICK_MS, &inputs(ChargeStatus::Disconnected));
+    assert_eq!(after.effect, Effect::Steady);
+}
+
+#[test]
+fn a_fault_hides_the_recovery_stage() {
+    let mut led = StatusLed::new();
+    for stage in [Stage::Access, Stage::Reset, Stage::Confirm] {
+        let shown = led.update(0, &holding(FAULT, stage));
+        assert_eq!(shown, steady(Colour::Red, 40), "{stage:?}");
+    }
+}
+
+#[test]
+fn scenario_reset_confirmation_at_night() {
+    let mut led = StatusLed::new();
+    let idle = inputs(ChargeStatus::Disconnected);
+    led.update(0, &idle);
+    assert!(led.update(60_000, &idle).at_rest);
+    let held = holding(ChargeStatus::Disconnected, Stage::Confirm);
+    assert_eq!(led.update(60_250, &held).brightness_pct, 40);
+    // Longer than the delay: the stage keeps the light up.
+    assert_eq!(led.update(200_000, &held).brightness_pct, 40);
+    assert_eq!(led.update(259_999, &idle).brightness_pct, 40);
+    assert!(led.update(260_000, &idle).at_rest);
+}
+
+#[test]
+fn zero_brightness_shows_no_stage() {
+    let mut inputs = holding(ChargeStatus::Disconnected, Stage::Confirm);
+    inputs.settings.brightness_pct = 0;
+    assert_eq!(StatusLed::new().update(0, &inputs).rgb(0), [0, 0, 0]);
+}
+
 fn any_status() -> impl Strategy<Value = ChargeStatus> {
     prop_oneof![
         Just(ChargeStatus::Unknown),
@@ -348,15 +424,25 @@ fn any_settings() -> impl Strategy<Value = Settings> {
 
 fn any_inputs() -> impl Strategy<Value = Inputs> {
     let age = prop_oneof![9 => 0..=1_000u64, 1 => any::<u64>()];
-    let flags = (any::<bool>(), any::<bool>());
+    let stage = prop_oneof![
+        Just(Stage::Access),
+        Just(Stage::Reset),
+        Just(Stage::Confirm),
+    ];
+    let flags = (
+        any::<bool>(),
+        any::<bool>(),
+        prop::option::weighted(0.2, stage),
+    );
     (any_status(), flags, age, any_network(), any_settings()).prop_map(
-        |(status, (controller_fault, wake), state_age_ms, network, settings)| Inputs {
+        |(status, (controller_fault, wake, recovery), state_age_ms, network, settings)| Inputs {
             status,
             controller_fault,
             state_age_ms,
             network,
             settings,
             wake,
+            recovery,
         },
     )
 }
@@ -419,7 +505,7 @@ proptest! {
             inputs.network = network;
             let shown = led.update(now, &inputs);
             let fault = shown.colour == Colour::Red;
-            if inputs.wake || fault || last != (shown.colour, inputs.settings) {
+            if inputs.wake || inputs.recovery.is_some() || fault || last != (shown.colour, inputs.settings) {
                 since = now;
             }
             last = (shown.colour, inputs.settings);

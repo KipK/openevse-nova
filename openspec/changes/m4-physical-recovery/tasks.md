@@ -8,8 +8,8 @@
 
 ## 1. Gesture and feedback
 
-- [ ] 1.1 [L1] `BoardButton` (D1). Test every threshold on both sides, bounce, gaps, startup held, stuck input, late confirmation, backwards time. Property-test I1 on arbitrary traces.
-- [ ] 1.2 [L1] Stages in `StatusLed` and `ScreenMaker` (D4), both languages: transitions, 16 characters, rest, zero brightness, end of the gesture, I5 with faults and badge events.
+- [x] 1.1 [L1] `BoardButton` (D1). Test every threshold on both sides, bounce, gaps, startup held, stuck input, late confirmation, backwards time. Property-test I1 on arbitrary traces.
+- [x] 1.2 [L1] Stages in `StatusLed` and `ScreenMaker` (D4), both languages: transitions, 16 characters, rest, zero brightness, end of the gesture, I5 with faults and badge events.
 - [ ] 1.3 [L2] `button` task, `cfg(button_driver)` and the `/debug/button` hook, behind `hooks::installer_gate` like the others. Check the stages in the log, and that the release build has no hook.
 
 ## 2. Temporary access

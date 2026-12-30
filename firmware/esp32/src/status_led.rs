@@ -203,6 +203,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         network,
         settings,
         wake: WAKE.swap(false, Ordering::Relaxed),
+        recovery: None,
     };
     let screen = screen::Inputs {
         text,
@@ -216,6 +217,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         access,
         unknown_badge_at_ms: UNKNOWN_BADGE_AT.lock(core::cell::Cell::get),
         addition: rfid_path::shown(),
+        recovery: None,
     };
     (light, screen)
 }

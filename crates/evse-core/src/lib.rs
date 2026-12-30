@@ -1,5 +1,8 @@
 //! Nova charging domain.
 //!
+//! [`board_button`] is the gesture on the button of the Wi-Fi board (change
+//! `m4-physical-recovery`).
+//!
 //! [`constraints`] decides the permitted current and whether charging may run, from every
 //! current cap (min-combined) and permission gate (AND-ed). It stays transport-free: it
 //! does not depend on `rapi`, so other transports (OCPP profiles) enter as one more cap.
@@ -30,6 +33,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
+pub mod board_button;
 pub mod charger;
 pub mod constraints;
 pub mod energy;

@@ -3,6 +3,9 @@
 //! published state, the schedule, the session energy, the address and the light of the LEDs. The
 //! time is given, never read; the link sends what differs.
 //!
+//! A recovery stage of the board button takes the second line and lights the backlight (change
+//! `m4-physical-recovery`, design D4).
+//!
 //! Nothing here reaches what drives the charge. Owner: the `led` task alone; only the [`Screen`]
 //! and the time it was made cross to the control core, which asks [`in_force`].
 
@@ -12,6 +15,7 @@ use core::net::Ipv4Addr;
 use heapless::String;
 use rapi::link::{Screen, ScreenText};
 
+use crate::board_button::Stage;
 use crate::charger::{
     ChargeStatus, ChargerState, Mode, PauseCause, RfidAccess, ScheduleStatus, MAX_CURRENT_MA,
 };
@@ -152,6 +156,8 @@ pub struct Inputs {
     pub unknown_badge_at_ms: Option<u64>,
     /// The addition of a badge that waits, or just ended.
     pub addition: Option<BadgeAddition>,
+    /// The stage of the board button: its prompt takes the second line.
+    pub recovery: Option<Stage>,
 }
 
 /// The state of the first line; the table of the design.
@@ -208,6 +214,14 @@ static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
     ["Current too low", "Courant trop bas"],
     ["Starting soon", "Reprise bientot"],
     ["Disabled", "Desactivee"],
+];
+
+/// The prompts of the second line, English and French, in the order of [`Stage`]. A `static` for
+/// the same reason as [`WORDS`].
+static PROMPTS: [[&str; 2]; Stage::Confirm as usize + 1] = [
+    ["Release: Wi-Fi", "Lacher: Wi-Fi"],
+    ["Release: reset", "Lacher: reset"],
+    ["Hold 3 s: erase", "3 s pour effacer"],
 ];
 
 /// The first line before its words: a state and its figure, A, or tenths of A while charging.
@@ -441,7 +455,11 @@ impl ScreenMaker {
         let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
         let charging = !stale && facts.status == ChargeStatus::Charging;
         // A dark display cannot be read, and the button that wakes it also pauses the charge.
-        let dark = inputs.off_at_rest && led.at_rest && !charging && inputs.addition.is_none();
+        let dark = inputs.off_at_rest
+            && led.at_rest
+            && !charging
+            && inputs.addition.is_none()
+            && inputs.recovery.is_none();
 
         let mut new = First::of(inputs, stale);
         self.refusal(now_ms, inputs.unknown_badge_at_ms, &mut new);
@@ -459,7 +477,16 @@ impl ScreenMaker {
             _ => (new, now_ms),
         };
         self.first = Some((first, since_ms));
-        self.lines = [first.line(french), self.turn(now_ms, inputs, french, dark)];
+        let second = match inputs.recovery {
+            Some(stage) => {
+                let mut line = Line::new();
+                // The longest prompt is 16 characters.
+                let _ = line.push_str(PROMPTS[stage as usize][usize::from(french)]);
+                line
+            }
+            None => self.turn(now_ms, inputs, french, dark),
+        };
+        self.lines = [first.line(french), second];
 
         let colour = if dark { 0 } else { backlight(led.colour) };
         let [first, second] = self.lines();
