@@ -8,8 +8,8 @@ mod common;
 use common::*;
 use config::{
     current_version, decode_installer, decode_user, storage_not_converted, Completion,
-    ConfigManager, DecodeError, Op, PinStatus, RecordFormat, RecordKey, RecordStatus, Secret,
-    StageError, Step, SystemConfig, ROLLBACK_SAFE,
+    ConfigManager, DecodeError, Op, OpResult, PinStatus, RecordFormat, RecordKey, RecordStatus,
+    Secret, StageError, Step, SystemConfig, ROLLBACK_SAFE,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
 
@@ -77,7 +77,7 @@ fn drain(m: &mut ConfigManager, now: u64) -> (Vec<Op>, Vec<Completion>) {
             Some(Step::Run(op)) => {
                 let key = op.key();
                 ops.push(op);
-                completions.extend(m.done(now, key, true));
+                completions.extend(m.done(now, key, OpResult::unlatched(true)));
             }
         }
     }

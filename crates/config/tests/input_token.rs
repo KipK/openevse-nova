@@ -8,8 +8,9 @@ mod common;
 use common::rig::{damaged, load, unit, Flash, Rig};
 use common::*;
 use config::{
-    decode_input_token, encode, Completion, ConfigManager, DecodeError, InputVerifier, Op,
-    PinStatus, Record, RecordKey, RecordStatus, StageError, Step, SystemConfig, ROLLBACK_KINDS,
+    decode_credentials, decode_input_token, encode, Completion, ConfigManager, DecodeError,
+    InputVerifier, Op, OpResult, PinStatus, Record, RecordKey, RecordStatus, StageError, Step,
+    SystemConfig, ROLLBACK_KINDS,
 };
 use proptest::prelude::*;
 
@@ -60,11 +61,15 @@ fn perform(r: &mut Rig, op: &Op, end: End) {
             Op::Erase { key } => r.flash.remove(&(*key as u8)),
         };
     }
-    if matches!(end, End::TurnedReadOnly { .. }) {
-        r.m.storage_turned_read_only();
-    }
     r.ops.push(op.key());
-    let done = r.m.done(r.now, op.key(), end != End::Failed);
+    let done = r.m.done(
+        r.now,
+        op.key(),
+        OpResult {
+            ok: end != End::Failed,
+            turned_read_only: matches!(end, End::TurnedReadOnly { .. }),
+        },
+    );
     r.completions.extend(done);
 }
 
@@ -219,11 +224,13 @@ fn scenario_store_that_cannot_be_read_back() {
         assert_eq!(accepted(&r.m), None);
         assert!(r.m.input_token_configured());
 
-        // The first token of a unit.
+        // The first token of a unit: it may work after the restart, so the status says so.
         let mut r = Rig::marked(installed());
         r.m.stage_input_token(verifier(2)).expect("allowed");
         assert_eq!(run(&mut r, end), Completion::InputTokenRefused);
         assert_eq!(accepted(&r.m), None);
+        assert!(r.m.input_token_configured());
+        assert_eq!(accepted(&load(&r.flash)), written.then_some(2));
     }
     // The store of another record says nothing of the token.
     let mut r = Rig::marked(with_token(1));
@@ -233,6 +240,20 @@ fn scenario_store_that_cannot_be_read_back() {
     perform(&mut r, &op, End::TurnedReadOnly { written: true });
     assert_eq!(accepted(&r.m), Some(1));
     assert_eq!(r.completions, [Completion::SystemStored]);
+    // But it may have brought a revoked one back: a revocation is asked of the storage, which
+    // refuses it, and never answered as done at once.
+    let mut r = Rig::marked(with_token(1));
+    r.m.stage_input_token_revocation().expect("allowed");
+    assert_eq!(run(&mut r, End::Stored), Completion::InputTokenStored);
+    r.m.stage_system(SystemConfig::fail_safe([1, 2, 3]))
+        .expect("valid");
+    let op = r.start();
+    perform(&mut r, &op, End::TurnedReadOnly { written: true });
+    r.ops.clear();
+    r.m.stage_input_token_revocation().expect("allowed");
+    assert_eq!(run(&mut r, End::Failed), Completion::InputTokenRefused);
+    assert_eq!(r.ops, [RecordKey::InputToken], "asked of the storage");
+    assert_eq!(accepted(&r.m), None);
 }
 
 #[test]
@@ -340,18 +361,36 @@ fn scenario_unconfirmed_image_refuses_token_changes() {
 
 #[test]
 fn only_a_claimed_unit_has_an_input_token() {
-    // Never claimed, and credentials that cannot be read: a verifier left on flash accepts nothing.
-    let mut fresh = with_token(1);
-    fresh.remove(&4);
+    // Credentials lost, or that cannot be read: a verifier left on flash accepts nothing.
+    let mut lost = with_token(1);
+    lost.remove(&4);
+    // Without the installer record either, the unit may be claimed again.
+    let mut fresh = lost.clone();
+    fresh.remove(&2);
     let mut recovery = with_token(1);
     recovery.insert(4, damaged(credentials_bytes(1, 2)));
-    for flash in [fresh, recovery] {
+    for flash in [lost, fresh.clone(), recovery] {
         let mut r = Rig::marked(flash);
         assert_ne!(r.m.pin_status(), PinStatus::Claimed);
         assert_eq!(accepted(&r.m), None);
         assert_not_allowed(&mut r.m, StageError::NotClaimed);
         r.flush();
         assert_eq!(r.ops, []);
+    }
+    // Accepted residual (design D3): a new claim puts it in force, and the installer sees it and
+    // revokes it.
+    let mut r = Rig::marked(fresh);
+    let pin = decode_credentials(&credentials_bytes(3, 4)).expect("valid");
+    r.m.stage_credentials(pin).expect("unclaimed");
+    r.flush();
+    assert_eq!(r.completions, [Completion::CredentialsStored]);
+    for mut r in [Rig::marked(r.flash.clone()), r] {
+        assert_eq!(r.m.pin_status(), PinStatus::Claimed);
+        assert_eq!(accepted(&r.m), Some(1));
+        assert!(r.m.input_token_configured());
+        r.m.stage_input_token_revocation().expect("allowed");
+        assert_eq!(run(&mut r, End::Stored), Completion::InputTokenStored);
+        assert_eq!(accepted(&load(&r.flash)), None);
     }
 }
 

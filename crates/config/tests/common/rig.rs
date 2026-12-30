@@ -2,7 +2,7 @@
 //! (`shedding.rs`, `solar.rs`).
 use std::collections::BTreeMap;
 
-use config::{Completion, ConfigManager, Op, RecordKey, StageError, Step};
+use config::{Completion, ConfigManager, Op, OpResult, RecordKey, StageError, Step};
 
 use super::{credentials_bytes, user_bytes};
 
@@ -79,7 +79,8 @@ impl Rig {
             };
         }
         self.ops.push(key);
-        self.completions.extend(self.m.done(self.now, key, ok));
+        self.completions
+            .extend(self.m.done(self.now, key, OpResult::unlatched(ok)));
     }
 
     pub fn flush(&mut self) {

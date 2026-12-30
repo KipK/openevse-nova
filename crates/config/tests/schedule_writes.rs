@@ -9,7 +9,7 @@ mod link_support;
 
 use charger_support::house::House;
 use charger_support::week::{at, car, night, schedule, slot, HOUR_MS, NIGHT, START_MS};
-use config::{ConfigManager, Op, RecordKey, Step};
+use config::{ConfigManager, Op, OpResult, RecordKey, Step};
 use evse_core::charger::{Command, LimitValue, Mode};
 use evse_core::constraints::Gate;
 
@@ -40,7 +40,7 @@ fn follow(m: &mut ConfigManager, writes: &mut (usize, usize, usize), house: &Hou
             RecordKey::Energy => writes.1 += 1,
             _ => writes.2 += 1,
         }
-        m.done(now, key, true);
+        m.done(now, key, OpResult::unlatched(true));
     }
     panic!("more than 20 flash operations at {now} ms");
 }

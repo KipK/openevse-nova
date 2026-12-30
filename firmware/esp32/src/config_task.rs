@@ -374,16 +374,11 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
                 OP_IN_FLIGHT.store(true, Ordering::Release);
                 #[cfg(feature = "test-hooks")]
                 crate::hooks::note_store(op.key(), None);
-                let was_read_only = storage::read_only();
-                let ok = storage::perform(map.as_mut(), &op).await;
-                let turned_read_only = storage::read_only() && !was_read_only;
+                let result = storage::perform(map.as_mut(), &op).await;
                 #[cfg(feature = "test-hooks")]
-                crate::hooks::note_store(op.key(), Some(ok));
+                crate::hooks::note_store(op.key(), Some(result.ok));
                 let c = with_config(|c| {
-                    if turned_read_only {
-                        c.storage_turned_read_only();
-                    }
-                    let completion = c.done(now_ms(), op.key(), ok);
+                    let completion = c.done(now_ms(), op.key(), result);
                     if let Some(completion) = &completion {
                         record_energy(c, completion);
                     }

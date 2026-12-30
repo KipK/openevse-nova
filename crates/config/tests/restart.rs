@@ -45,9 +45,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{crc32, energy_value, mqtt_host, Core1, ScheduleFields, SheddingFields, SolarFields};
 use config::{
     validate_mqtt, validate_shedding, validate_solar, validate_system, Completion, ConfigManager,
-    Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, Pages, PinRecord,
-    PinStatus, RecordKey, ScheduleError, SheddingInput, SolarInput, StageError, Step, SystemInput,
-    RESET_ORDER,
+    Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, OpResult, Pages,
+    PinRecord, PinStatus, RecordKey, ScheduleError, SheddingInput, SolarInput, StageError, Step,
+    SystemInput, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -899,7 +899,7 @@ impl Sim {
                 }
             }
             check_flash(&self.flash);
-            if let Some(c) = self.m.done(self.now, op.key(), ok) {
+            if let Some(c) = self.m.done(self.now, op.key(), OpResult::unlatched(ok)) {
                 // A settings write that ends after a factory reset began is refused, yet its
                 // record is in flash, with the accepted maximum (which may never have been
                 // saved before).

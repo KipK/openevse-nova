@@ -9,8 +9,8 @@ use common::*;
 use config::{
     decode, decode_mqtt, encode, validate_mqtt, validate_mqtt_measurements, Bounds, Completion,
     ConfigManager, DecodeError, FieldError, MqttInput, MqttMeasurements, MqttMeasurementsInput,
-    MqttProtocol, MqttSettings, MqttTopic, Op, Record, RecordKey, RecordStatus, StageError, Step,
-    MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN, RESET_ORDER,
+    MqttProtocol, MqttSettings, MqttTopic, Op, OpResult, Record, RecordKey, RecordStatus,
+    StageError, Step, MAX_RECORD_LEN, MQTT_TOPIC_MAX_LEN, RESET_ORDER,
 };
 use evse_core::charger::{Mode, UserSettings};
 use evse_core::measurement::Quantity;
@@ -711,7 +711,8 @@ impl Rig {
             };
         }
         self.ops.push((key, matches!(op, Op::Erase { .. })));
-        self.completions.extend(self.m.done(self.now, key, ok));
+        self.completions
+            .extend(self.m.done(self.now, key, OpResult::unlatched(ok)));
     }
 }
 
@@ -819,7 +820,7 @@ fn scenario_broker_changed() {
     // In flight: still the old settings.
     assert_eq!(r.m.mqtt().host.as_str(), "broker.local.lan");
     assert_eq!(
-        r.m.done(0, RecordKey::Mqtt, true),
+        r.m.done(0, RecordKey::Mqtt, OpResult::unlatched(true)),
         Some(Completion::MqttStored)
     );
     assert_eq!(r.m.mqtt().host.as_str(), "192.168.1.9");

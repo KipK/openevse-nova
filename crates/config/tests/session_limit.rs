@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use charger_support::{flash::Stored, ChargerHarness};
 use common::*;
 use config::{
-    decode, decode_user, decode_user_record, encode, ConfigManager, DecodeError, Op, Record,
-    RecordKey, RecordStatus, Step, UserRecord, LIMIT_WRITE_DELAY_MS,
+    decode, decode_user, decode_user_record, encode, ConfigManager, DecodeError, Op, OpResult,
+    Record, RecordKey, RecordStatus, Step, UserRecord, LIMIT_WRITE_DELAY_MS,
 };
 use evse_core::charger::{Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -310,7 +310,7 @@ impl Nova {
                     self.flash.remove(&(key as u8));
                 }
             }
-            self.m.done(now, key, true);
+            self.m.done(now, key, OpResult::unlatched(true));
         }
         panic!("more than 20 flash operations at {} ms", self.h.now);
     }
@@ -456,7 +456,7 @@ fn a_reached_limit_holds_a_restart_while_it_is_not_stored() {
     m.observe_user(0, &settings, reached);
     assert!(m.user_write_due(0));
     assert!(matches!(m.poll_write(0), Some(Step::Run(_))));
-    m.done(0, RecordKey::User, false);
+    m.done(0, RecordKey::User, OpResult::unlatched(false));
     assert!(m.user_write_due(0));
     assert_eq!(m.next_deadline_ms(), Some(config::RETRY_MS));
 }
@@ -655,7 +655,7 @@ proptest! {
                 }
                 Event::Done(ok) => {
                     if let Some(bytes) = in_flight.take() {
-                        m.done(now, RecordKey::User, ok);
+                        m.done(now, RecordKey::User, OpResult::unlatched(ok));
                         failed = !ok;
                         if ok {
                             flash.insert(1, bytes);
@@ -668,7 +668,7 @@ proptest! {
         observed.mode = Mode::Off;
         m.observe_user(now, &observed, limit);
         if let Some(bytes) = in_flight.take() {
-            m.done(now, RecordKey::User, last_ok);
+            m.done(now, RecordKey::User, OpResult::unlatched(last_ok));
             failed = !last_ok;
             if last_ok {
                 flash.insert(1, bytes);

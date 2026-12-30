@@ -15,8 +15,8 @@ use common::*;
 use config::{
     decode, decode_user_record, decode_vehicle, encode, validate_mqtt, validate_vehicle,
     Completion, DecodeError, FieldError, MqttInput, MqttMeasurements, MqttMeasurementsInput,
-    MqttSettings, MqttTopic, Op, Record, RecordKey, RecordStatus, StageError, Step, UserRecord,
-    VehicleInput, VehicleSettings, LIMIT_WRITE_DELAY_MS, RESET_ORDER,
+    MqttSettings, MqttTopic, Op, OpResult, Record, RecordKey, RecordStatus, StageError, Step,
+    UserRecord, VehicleInput, VehicleSettings, LIMIT_WRITE_DELAY_MS, RESET_ORDER,
 };
 use evse_core::charger::{Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -369,7 +369,7 @@ fn a_failed_store_changes_nothing_and_is_not_retried() {
     r.m.stage_vehicle(soc_on("car/other")).expect("staged");
     let op = r.start();
     assert_eq!(
-        r.m.done(0, op.key(), false),
+        r.m.done(0, op.key(), OpResult::unlatched(false)),
         Some(Completion::VehicleRefused)
     );
     assert_eq!(r.m.vehicle(), &vehicle(TOPICS, "km"));

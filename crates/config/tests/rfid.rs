@@ -7,8 +7,9 @@ mod common;
 use common::rig::{damaged, load, unit, Flash, Rig};
 use common::*;
 use config::{
-    decode, encode, Completion, ConfigManager, DecodeError, Op, Record, RecordKey, RecordStatus,
-    RfidError, RfidSettings, RfidShare, Step, RESET_ORDER, ROLLBACK_KINDS, ROLLBACK_SAFE,
+    decode, encode, Completion, ConfigManager, DecodeError, Op, OpResult, Record, RecordKey,
+    RecordStatus, RfidError, RfidSettings, RfidShare, Step, RESET_ORDER, ROLLBACK_KINDS,
+    ROLLBACK_SAFE,
 };
 use evse_core::charger::{BadgeTap, RfidInput, RfidPolicy};
 use proptest::prelude::*;
@@ -296,7 +297,7 @@ fn scenario_failed_removal() {
     let op = r.start();
     assert_eq!(*r.m.rfid(), list, "not before the store");
     assert_eq!(
-        r.m.done(r.now, op.key(), false),
+        r.m.done(r.now, op.key(), OpResult::unlatched(false)),
         Some(Completion::RfidRefused)
     );
     assert_eq!((r.m.rfid(), r.m.rfid_policy()), (&list, policy));
@@ -350,7 +351,7 @@ fn scenario_corruption() {
     // A failed reset stays blocked.
     r.m.stage_rfid_flags(false, false).unwrap();
     let op = r.start();
-    r.m.done(r.now, op.key(), false);
+    r.m.done(r.now, op.key(), OpResult::unlatched(false));
     assert_eq!(r.m.rfid_policy(), blocked);
     flags(&mut r, false, false).unwrap();
     assert_eq!(
@@ -430,7 +431,7 @@ fn a_store_that_ends_after_a_reset_began_is_not_applied() {
     let list = r.m.rfid().clone();
     r.m.factory_reset(r.now);
     assert_eq!(
-        r.m.done(r.now, op.key(), true),
+        r.m.done(r.now, op.key(), OpResult::unlatched(true)),
         Some(Completion::RfidRefused)
     );
     assert_eq!(*r.m.rfid(), list);
@@ -500,7 +501,7 @@ proptest! {
             if ok {
                 r.complete(&op);
             } else {
-                r.m.done(r.now, op.key(), false);
+                r.m.done(r.now, op.key(), OpResult::unlatched(false));
                 prop_assert_eq!(r.m.rfid(), &before.0);
                 prop_assert_eq!(r.m.rfid_policy(), before.1);
             }

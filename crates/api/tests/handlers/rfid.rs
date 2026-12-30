@@ -4,7 +4,7 @@ use api::error::ApiError;
 use api::rfid::{self, AccessView, Enrollment, Presented, SCAN_MS};
 use api::route::{Call, InstallerCall};
 use api::state::{RfidView, StateContext, UNKNOWN_BADGE_MS};
-use config::{ConfigManager, Op, RecordKey, Step};
+use config::{ConfigManager, Op, OpResult, RecordKey, Step};
 use evse_core::charger::{Command, RfidAccess};
 use evse_core::screen::BadgeAddition;
 
@@ -62,7 +62,7 @@ impl Page {
                     if ok {
                         self.rig.flash.insert(key as u8, bytes.to_vec());
                     }
-                    self.rig.config.done(now, key, ok)
+                    self.rig.config.done(now, key, OpResult::unlatched(ok))
                 }
                 Step::Report(completion) => Some(completion),
                 other => panic!("no such write here: {other:?}"),

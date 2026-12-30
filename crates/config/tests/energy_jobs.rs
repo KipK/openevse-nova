@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use common::*;
 use config::{
-    Completion, ConfigManager, EnergyStageError, EnergyTicket, Op, RecordKey, Step,
+    Completion, ConfigManager, EnergyStageError, EnergyTicket, Op, OpResult, RecordKey, Step,
     ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS, RESET_ORDER,
 };
 use evse_core::charger::{Mode, UserSettings};
@@ -137,7 +137,7 @@ impl Unit {
             bytes,
             ok,
         });
-        if let Some(c) = self.m.done(self.now, key, ok) {
+        if let Some(c) = self.m.done(self.now, key, OpResult::unlatched(ok)) {
             self.completions.push(c);
         }
     }

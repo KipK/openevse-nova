@@ -58,8 +58,8 @@
 //! The input token (m3-http-inputs D2, D3) is known by its verifier, which works once its store
 //! succeeded. A revocation works at once and for good, stored or not; one that could not be stored
 //! says so, because the token would be back after a restart. A store during which the storage turned
-//! read-only ([`ConfigManager::storage_turned_read_only`]) counts as failed, whatever the map says of
-//! it: nothing tells which verifier the next start will read, so none is accepted until then.
+//! read-only ([`OpResult`]) counts as failed, whatever the map says of it: nothing tells which verifier
+//! the next start will read, so none is accepted until then.
 use evse_core::charger::{
     ChargerConfig, EnergyCounters, Mode, RfidPolicy, SessionLimit, UserSettings, MIN_LIMIT_MA,
 };
@@ -244,6 +244,26 @@ pub struct Warnings {
     /// "mqtt_config_unreadable": the MQTT record was unreadable at boot, so MQTT is disabled;
     /// cleared when an MQTT record is stored (m2-mqtt-client D7).
     pub mqtt_config_unreadable: bool,
+}
+
+/// How a [`Step::Run`] ended, as `RecordMap::perform` of `nvs-map` gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpResult {
+    /// Stored; the record of before is intact otherwise (m1-config D5).
+    pub ok: bool,
+    /// The storage turned read-only during this operation. With `ok`, what the next start reads is not
+    /// sure: the map also reports a write that it could not read back as stored.
+    pub turned_read_only: bool,
+}
+
+impl OpResult {
+    /// An operation that left the storage as writable, or as read-only, as before.
+    pub const fn unlatched(ok: bool) -> OpResult {
+        OpResult {
+            ok,
+            turned_read_only: false,
+        }
+    }
 }
 
 /// Result of a job, for the applier and the API. Installer verdicts carry the ticket of
@@ -480,8 +500,7 @@ enum InputTokenJob {
 struct InputToken {
     /// What a report is checked against; `None` accepts none.
     verifier: Option<InputVerifier>,
-    /// A verifier is stored, for what the last stores told. Without `verifier`: its revocation is not
-    /// stored.
+    /// A verifier is stored, or may be. Without `verifier`: the next start may accept a token.
     configured: bool,
     /// The flash may hold something of this record, readable or not. A revocation writes only then.
     on_flash: bool,
@@ -506,6 +525,7 @@ impl InputToken {
         self.on_flash |= matches!(job, InputTokenJob::Issue(_));
         if turned_read_only {
             self.verifier = None;
+            self.configured |= matches!(job, InputTokenJob::Issue(_));
             return false;
         }
         if ok {
@@ -546,11 +566,7 @@ enum InFlight {
     Mqtt(MqttJob),
     /// The job, not the list, which changes only when its store is done.
     Rfid(RfidJob),
-    InputToken {
-        job: InputTokenJob,
-        /// See [`ConfigManager::storage_turned_read_only`].
-        turned_read_only: bool,
-    },
+    InputToken(InputTokenJob),
     ResetOff,
     Erase(RecordKey),
     /// A meter store: the values (`ticket: None`) or a staged reset or import.
@@ -577,7 +593,7 @@ impl InFlight {
             InFlight::Provisioning(_) => RecordKey::Provisioning,
             InFlight::Mqtt(job) => job.key(),
             InFlight::Rfid(_) => RecordKey::Rfid,
-            InFlight::InputToken { .. } => RecordKey::InputToken,
+            InFlight::InputToken(_) => RecordKey::InputToken,
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
             InFlight::HistoryRow(_) | InFlight::HistoryErase => return None,
@@ -1464,8 +1480,7 @@ impl ConfigManager {
         if !self.confirmed {
             return Err(StageError::ImageNotConfirmed);
         }
-        if self.input_token.job.is_some()
-            || matches!(self.in_flight, Some(InFlight::InputToken { .. }))
+        if self.input_token.job.is_some() || matches!(self.in_flight, Some(InFlight::InputToken(_)))
         {
             return Err(StageError::Busy);
         }
@@ -2047,7 +2062,8 @@ impl ConfigManager {
         for c in dropped.into_iter().flatten() {
             // Cannot fail: one job per kind (a requested limits job and a settings job never
             // wait together), and staging is refused from now on.
-            let _ = self.reports.push_back(c);
+            let pushed = self.reports.push_back(c);
+            debug_assert!(pushed.is_ok(), "no room for a refusal");
         }
         let live = self.user.observed.unwrap_or(self.user.boot);
         self.user.observed = None;
@@ -2206,26 +2222,21 @@ impl ConfigManager {
         self.energy.save_due_ms()
     }
 
-    /// The storage turned read-only during the operation in flight: call it before
-    /// [`ConfigManager::done`]. The map reports a write that it could not read back as stored, which
-    /// is wrong for a token.
-    pub fn storage_turned_read_only(&mut self) {
-        if let Some(InFlight::InputToken {
-            turned_read_only, ..
-        }) = &mut self.in_flight
-        {
-            *turned_read_only = true;
-        }
-    }
-
     /// The result of the operation in flight. `key` is a consistency check: a key that
     /// is not the one in flight is ignored and returns `None`.
     // One caller: out of line for the image size only (change `shared-locks`).
     #[inline(never)]
-    pub fn done(&mut self, now_ms: u64, key: RecordKey, ok: bool) -> Option<Completion> {
+    pub fn done(&mut self, now_ms: u64, key: RecordKey, result: OpResult) -> Option<Completion> {
         if self.in_flight.as_ref().and_then(InFlight::key) != Some(key) {
             return None;
         }
+        let OpResult {
+            ok,
+            turned_read_only,
+        } = result;
+        // Whatever the record: the fault may have brought a revoked token back, so a revocation goes
+        // to the storage, which refuses it.
+        self.input_token.on_flash |= turned_read_only;
         match self.in_flight.take()? {
             InFlight::User {
                 commissioning,
@@ -2285,10 +2296,7 @@ impl ConfigManager {
                 Completion::RfidRefused
             }),
             // As for the MQTT settings, a store that ends after a reset began is not applied.
-            InFlight::InputToken {
-                job,
-                turned_read_only,
-            } => {
+            InFlight::InputToken(job) => {
                 let ok = ok && self.reset.is_none();
                 Some(if self.input_token.stored(job, ok, turned_read_only) {
                     Completion::InputTokenStored
@@ -2506,11 +2514,7 @@ impl ConfigManager {
                 key: RecordKey::InputToken,
             },
         };
-        let in_flight = InFlight::InputToken {
-            job,
-            turned_read_only: false,
-        };
-        Ok((in_flight, op))
+        Ok((InFlight::InputToken(job), op))
     }
 
     /// The energy store due now, if any: the staged reset or import, else the values.

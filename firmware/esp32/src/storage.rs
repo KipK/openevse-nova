@@ -19,7 +19,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use config::{
-    ConfigManager, HISTORY_SECTORS, NVS_SECTOR_SIZE, Op, RecordBytes, RecordKey,
+    ConfigManager, HISTORY_SECTORS, NVS_SECTOR_SIZE, Op, OpResult, RecordBytes, RecordKey,
     storage_not_converted,
 };
 use esp_hal::peripherals::FLASH;
@@ -158,14 +158,14 @@ fn read_history(flash: &mut FlashStorage, buf: &mut [u8]) -> Option<HistoryScan>
     Some(scan)
 }
 
-/// One `ConfigManager` operation: `true` is `done(ok = true)`. Logs the run-time latch once,
+/// One `ConfigManager` operation: its result for `done`. Logs the run-time latch once,
 /// when this operation is the one that found the corruption (design D7), and a refusal of the
 /// read-only map once (the manager retries every second).
-pub async fn perform(map: Option<&mut Records>, op: &Op) -> bool {
+pub async fn perform(map: Option<&mut Records>, op: &Op) -> OpResult {
     let Some(map) = map else {
-        return false;
+        return OpResult::unlatched(false);
     };
-    let res = map.perform(op).await;
+    let (result, error) = map.perform(op).await;
     if map.is_read_only() {
         READ_ONLY.store(true, Ordering::Relaxed);
     }
@@ -173,32 +173,28 @@ pub async fn perform(map: Option<&mut Records>, op: &Op) -> bool {
     if map.storage_fault() && !FAULT_LOGGED.swap(true, Ordering::Relaxed) {
         warn!(
             "nvs: storage fault during {op:?}: a garbage collection lost or changed another record, or reads kept failing; read-only until reboot ({})",
-            if res.is_ok() {
+            if result.ok {
                 "this setting stored"
             } else {
                 "this setting not saved"
             }
         );
     }
-    match res {
-        Ok(()) => true,
-        Err(MapError::ReadOnly) => {
+    match error {
+        None => {}
+        Some(MapError::ReadOnly) => {
             if !READ_ONLY_LOGGED.swap(true, Ordering::Relaxed) {
                 warn!("nvs: read-only, {op:?} refused: settings not saved until reboot");
             }
-            false
         }
-        Err(MapError::Corrupted) => {
+        Some(MapError::Corrupted) => {
             warn!(
                 "nvs: storage corrupted during {op:?}: read-only until reboot, settings not saved"
             );
-            false
         }
-        Err(e) => {
-            warn!("nvs: {op:?} failed: {e:?}");
-            false
-        }
+        Some(e) => warn!("nvs: {op:?} failed: {e:?}"),
     }
+    result
 }
 
 /// The `nvs` partition; also gives the erase counters the partition kind of every sector.

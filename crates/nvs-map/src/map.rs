@@ -187,7 +187,7 @@ use crate::cache::{CacheAdmit, Cached};
 
 use core::ops::Range;
 
-use config::{max_record_len, Op, RecordBytes, RecordKey, MAX_RECORD_LEN};
+use config::{max_record_len, Op, OpResult, RecordBytes, RecordKey, MAX_RECORD_LEN};
 use embedded_storage_async::nor_flash::{
     ErrorType, MultiwriteNorFlash, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
@@ -703,12 +703,19 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         self.write(key, &[]).await
     }
 
-    /// Run one `ConfigManager` operation (m1-config D1); `Ok` is `done(ok = true)`.
-    pub async fn perform(&mut self, op: &Op) -> Result<(), MapError<F::Error>> {
-        match op {
+    /// Run one `ConfigManager` operation (m1-config D1): the result for `done`, and the error for the
+    /// log.
+    pub async fn perform(&mut self, op: &Op) -> (OpResult, Option<MapError<F::Error>>) {
+        let was_read_only = self.read_only;
+        let res = match op {
             Op::Write { key, bytes } => self.store(*key, bytes).await,
             Op::Erase { key } => self.erase(*key).await,
-        }
+        };
+        let result = OpResult {
+            ok: res.is_ok(),
+            turned_read_only: self.read_only && !was_read_only,
+        };
+        (result, res.err())
     }
 
     async fn write(&mut self, key: RecordKey, value: &[u8]) -> Result<(), MapError<F::Error>> {

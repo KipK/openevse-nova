@@ -9,8 +9,8 @@ mod common;
 use common::rig::{load, unit, Flash, Rig};
 use common::*;
 use config::{
-    decode_user_record, encode, validate_schedule, ConfigManager, DecodeError, Op, Record,
-    RecordKey, RecordStatus, ScheduleError, Step, UserRecord, LIMIT_WRITE_DELAY_MS,
+    decode_user_record, encode, validate_schedule, ConfigManager, DecodeError, Op, OpResult,
+    Record, RecordKey, RecordStatus, ScheduleError, Step, UserRecord, LIMIT_WRITE_DELAY_MS,
     NORMAL_WRITE_PERIOD_MS, RETRY_MS,
 };
 use evse_core::charger::{LimitValue, Mode, SessionLimit, UserSettings};
@@ -976,7 +976,9 @@ fn a_factory_reset_during_a_write_with_a_schedule() {
         if written {
             u.r.complete(&op);
         } else {
-            let _ = u.r.m.done(u.r.now, RecordKey::User, false);
+            let _ =
+                u.r.m
+                    .done(u.r.now, RecordKey::User, OpResult::unlatched(false));
         }
         let off = u.r.start();
         let Op::Write { bytes, .. } = &off else {
@@ -1195,7 +1197,7 @@ proptest! {
                 }
                 Event::Done(ok) => {
                     if let Some(bytes) = in_flight.take() {
-                        m.done(now, RecordKey::User, ok);
+                        m.done(now, RecordKey::User, OpResult::unlatched(ok));
                         failed = !ok;
                         if ok {
                             flash.insert(1, bytes);
@@ -1209,7 +1211,7 @@ proptest! {
         live.mode = target;
         m.observe_user(now, &live, limit);
         if let Some(bytes) = in_flight.take() {
-            m.done(now, RecordKey::User, last_ok);
+            m.done(now, RecordKey::User, OpResult::unlatched(last_ok));
             failed = !last_ok;
             if last_ok {
                 flash.insert(1, bytes);

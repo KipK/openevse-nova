@@ -21,7 +21,7 @@
 //! Oracles: the times and the order of the calls in the trace, the manager's own
 //! `user_write_due`, and the decoded mode of the stored user record.
 
-use config::{decode_user, ConfigManager, RecordKey, Step};
+use config::{decode_user, ConfigManager, OpResult, RecordKey, Step};
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{
     switch_ops, Op, OpKind, OtaAction, OtaLayout, OtaPlan, OtaProgress, OtaScan, OtaStepError,
@@ -95,7 +95,7 @@ fn manager() -> ConfigManager {
     m.observe_user(0, &settings(Mode::Normal), None);
     while let Some(step) = m.poll_write(0) {
         if let Step::Run(op) = step {
-            m.done(0, op.key(), true);
+            m.done(0, op.key(), OpResult::unlatched(true));
         }
     }
     assert!(!m.user_write_due(0));
@@ -262,7 +262,7 @@ impl Sim {
                 (program, self.now)
             }
         };
-        self.m.done(self.now, key, true);
+        self.m.done(self.now, key, OpResult::unlatched(true));
         self.out.stores.push(Store {
             mode,
             start,

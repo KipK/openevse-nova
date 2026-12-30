@@ -11,7 +11,7 @@ use api::queue::{Latch, Slots, SLOTS};
 use api::reset::{self, Progress, ResetFlow, PAUSE_WAIT_MS};
 use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
-use config::{encode, validate_installer, ConfigManager, Record, RecordKey, Step};
+use config::{encode, validate_installer, ConfigManager, OpResult, Record, RecordKey, Step};
 use evse_core::charger::{
     Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, Rejected, UserSettings,
 };
@@ -88,7 +88,7 @@ impl Rig {
             match self.config.poll_write(0) {
                 Some(Step::History(op)) => panic!("no history here: {op:?}"),
                 Some(Step::Run(op)) => {
-                    if let Some(c) = self.config.done(0, op.key(), true) {
+                    if let Some(c) = self.config.done(0, op.key(), OpResult::unlatched(true)) {
                         self.auth.completed(c);
                     }
                 }
@@ -176,7 +176,9 @@ impl Rig {
         match self.config.poll_write(now_ms) {
             Some(Step::History(op)) => panic!("no history here: {op:?}"),
             Some(Step::Run(op)) => {
-                let _ = self.config.done(now_ms, op.key(), true);
+                let _ = self
+                    .config
+                    .done(now_ms, op.key(), OpResult::unlatched(true));
             }
             Some(Step::Report(_)) | None => {}
         }
@@ -990,7 +992,7 @@ fn a_restart_hold_expires_after_60_s() {
 fn store_due(config: &mut ConfigManager, now_ms: u64) {
     while let Some(step) = config.poll_write(now_ms) {
         if let Step::Run(op) = step {
-            config.done(now_ms, op.key(), true);
+            config.done(now_ms, op.key(), OpResult::unlatched(true));
         }
     }
 }
@@ -1029,7 +1031,7 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
         waits(&mut config, Some((&off, None)), 130),
         "store in flight"
     );
-    config.done(140, op.key(), true);
+    config.done(140, op.key(), OpResult::unlatched(true));
     assert!(
         !waits(&mut config, Some((&off, None)), 150),
         "stored: the restart may go"
@@ -1118,7 +1120,7 @@ fn restart_with_an_off_store(
     let mut stored = false;
     loop {
         if !stored && stored_at.is_some_and(|t| now >= t) {
-            config.done(now, op.key(), true);
+            config.done(now, op.key(), OpResult::unlatched(true));
             stored = true;
         }
         match wait.check(now, false, || !waits(&mut config, Some((&off, None)), now)) {
@@ -1280,7 +1282,7 @@ fn scenario_restart_flushes_the_meter_with_one_attempt() {
             flush.holds(&mut config, t_req, flush_inputs(1_000)),
             "in flight"
         );
-        config.done(t_req + 600, op.key(), ok);
+        config.done(t_req + 600, op.key(), OpResult::unlatched(ok));
         assert!(
             !flush.holds(&mut config, t_req, flush_inputs(400)),
             "ok = {ok}"
@@ -1307,13 +1309,13 @@ fn a_meter_store_started_before_the_request_does_not_serve_the_flush() {
     let t_req = 40;
     let mut flush = EnergyFlush::default();
     assert!(flush.holds(&mut config, t_req, flush_inputs(10_000)));
-    config.done(600, early.key(), true);
+    config.done(600, early.key(), OpResult::unlatched(true));
     assert!(
         flush.holds(&mut config, t_req, flush_inputs(9_400)),
         "the attempt started before the request"
     );
     let op = energy_store_starts(&mut config, 600);
-    config.done(1_200, op.key(), true);
+    config.done(1_200, op.key(), OpResult::unlatched(true));
     assert!(!flush.holds(&mut config, t_req, flush_inputs(800)));
 }
 
@@ -1357,7 +1359,7 @@ fn the_restart_flush_is_skipped_when_a_gate_fails() {
     store_due(&mut config, 10);
     assert!(config.flush_energy(20));
     let op = energy_store_starts(&mut config, 20);
-    config.done(30, op.key(), true);
+    config.done(30, op.key(), OpResult::unlatched(true));
     assert!(!config.energy_save_pending());
     let mut flush = EnergyFlush::default();
     assert!(!flush.holds(&mut config, 1_000, flush_inputs(10_000)));
@@ -1385,7 +1387,7 @@ fn a_pending_user_write_defers_the_restart_flush() {
         assert_eq!(op.key(), RecordKey::User);
         assert!(!flush.holds(&mut config, 1_000, flush_inputs(9_800)));
         assert_eq!(flush, EnergyFlush::Undecided, "in flight");
-        config.done(1_600, op.key(), true);
+        config.done(1_600, op.key(), OpResult::unlatched(true));
         assert_eq!(
             flush.holds(&mut config, 1_000, flush_inputs(left_after_off)),
             asked
@@ -1531,7 +1533,7 @@ fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
         panic!("the Off goes first")
     };
     assert_eq!(op.key(), RecordKey::User);
-    config.done(t_req + 300, op.key(), true);
+    config.done(t_req + 300, op.key(), OpResult::unlatched(true));
     assert!(flush.holds(&mut config, t_req, flush_inputs(9_700)));
     assert_eq!(flush, EnergyFlush::Asked);
     // Too little of the bound left while the others are not clear: skipped.
@@ -1578,7 +1580,7 @@ fn scenario_restart_right_after_the_limit_is_reached() {
         waits(&mut config, Some((&normal, Some(view(true)))), 130),
         "store in flight"
     );
-    config.done(140, op.key(), true);
+    config.done(140, op.key(), OpResult::unlatched(true));
     assert!(!waits(&mut config, Some((&normal, Some(view(true)))), 150));
 }
 
@@ -1653,7 +1655,8 @@ impl LastWrites {
                     Step::Run(op) => {
                         let refused =
                             op.key() == RecordKey::User && std::mem::take(&mut self.off_refused);
-                        self.config.done(now, op.key(), !refused);
+                        self.config
+                            .done(now, op.key(), OpResult::unlatched(!refused));
                     }
                     Step::History(_) => self.config.done_history(now, self.row),
                     Step::Report(_) => {}
@@ -1775,7 +1778,7 @@ fn the_permission_of_a_restart_ends_5_s_before_its_limit() {
     let due = || {
         let mut config = unit_with_a_closed_session();
         let op = energy_store_starts(&mut config, 400_000);
-        config.done(400_000, op.key(), true);
+        config.done(400_000, op.key(), OpResult::unlatched(true));
         config
     };
     let now = 400_010;
@@ -1818,7 +1821,7 @@ fn scenario_history_that_cannot_be_erased() {
         while let Some(step) = config.poll_write(now) {
             match step {
                 Step::Run(op) => {
-                    config.done(now, op.key(), true);
+                    config.done(now, op.key(), OpResult::unlatched(true));
                 }
                 Step::History(_) => config.done_history(now, config::HistoryResult::Failed),
                 Step::Report(_) => {}
@@ -1913,7 +1916,7 @@ impl RestartAfter {
         let mut flush = EnergyFlush::default();
         for now in (0..).step_by(10) {
             if let Some((_, ok, key, bytes)) = in_flight.take_if(|(end, ..)| *end <= now) {
-                config.done(now, key, ok);
+                config.done(now, key, OpResult::unlatched(ok));
                 if ok {
                     flash.push((key, bytes));
                 }

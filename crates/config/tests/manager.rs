@@ -16,9 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use charger_support::ChargerHarness;
 use common::*;
 use config::{
-    validate_system, Completion, ConfigManager, Credentials, InstallerTicket, Op, Pages, PinRecord,
-    PinStatus, RecordKey, RecordStatus, StageError, Step, SystemConfig, SystemInput, RESET_ORDER,
-    RETRY_MS,
+    validate_system, Completion, ConfigManager, Credentials, InputVerifier, InstallerTicket,
+    MqttMeasurements, Op, OpResult, Pages, PinRecord, PinStatus, RecordKey, RecordStatus, Secret,
+    StageError, Step, SystemConfig, SystemInput, VehicleSettings, RESET_ORDER, RETRY_MS,
 };
 use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, UserSettings};
 use evse_core::constraints::{ControllerTarget, Gate};
@@ -166,7 +166,7 @@ impl Nova {
                 bytes,
                 ok,
             });
-            if let Some(c) = self.m.done(now, key, ok) {
+            if let Some(c) = self.m.done(now, key, OpResult::unlatched(ok)) {
                 self.completions.push((now, c));
                 self.apply(c);
             }
@@ -640,7 +640,7 @@ fn settings_not_saved_stays_until_the_retry_write_succeeds() {
     assert!(n.m.warnings().settings_not_saved, "write in flight");
     n.observe();
     assert!(n.m.warnings().settings_not_saved, "still in flight");
-    n.m.done(n.now(), RecordKey::User, true);
+    n.m.done(n.now(), RecordKey::User, OpResult::unlatched(true));
     assert!(!n.m.warnings().settings_not_saved);
 }
 
@@ -744,7 +744,7 @@ fn scenario_power_cut_during_commissioning() {
     };
     assert_eq!(key, RecordKey::User);
     n.flash.insert(1, bytes.to_vec());
-    assert_eq!(n.m.done(now, key, true), None);
+    assert_eq!(n.m.done(now, key, OpResult::unlatched(true)), None);
     assert_eq!(run(&mut n.m, now).key(), RecordKey::Installer);
     let mut n = n.power_cut();
     assert!(!n.m.is_commissioned(), "fresh");
@@ -1003,7 +1003,7 @@ fn reset_steps(mut n: Nova, steps_done: usize) -> Nova {
             Op::Write { key, bytes } => n.flash.insert(*key as u8, bytes.to_vec()),
             Op::Erase { key } => n.flash.remove(&(*key as u8)),
         };
-        n.m.done(now, op.key(), true);
+        n.m.done(now, op.key(), OpResult::unlatched(true));
     }
     n
 }
@@ -1127,29 +1127,58 @@ fn scenario_reset_step_keeps_failing() {
     assert!(n.flash.is_empty());
 }
 
-/// Item 2: every staged job ends with a completion, also when a reset drops it.
+/// Item 2: every staged job ends with a completion, also when a reset drops it. All the kinds that can
+/// wait together: the MQTT and vehicle settings share one place.
 #[test]
 fn a_reset_refuses_every_queued_job() {
-    let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
-    let now = n.now();
-    let ticket = n.m.stage_installer(now, 16_000, 1).unwrap();
-    n.m.stage_system(validate_system(&system_input("")).unwrap())
-        .unwrap();
-    n.m.stage_credentials(pin(7)).unwrap();
-    n.m.factory_reset(now);
-    n.flush();
-    assert_eq!(
-        n.verdict(ticket),
-        Some(Completion::InstallerRefused {
-            ticket,
-            max_ma: 16_000
-        })
-    );
-    let refused = |c: Completion| n.completions.iter().filter(|x| x.1 == c).count();
-    assert_eq!(refused(Completion::SystemRefused), 1);
-    assert_eq!(refused(Completion::CredentialsRefused), 1);
-    assert_eq!(n.stored(RecordKey::Installer), None);
-    assert!(n.m.reset_complete());
+    for vehicle in [false, true] {
+        let mut n = Nova::boot(commissioned(32_000, 32_000), FakeController::idle_v9());
+        n.m.image_confirmed();
+        let now = n.now();
+        let ticket = n.m.stage_installer(now, 16_000, 1).unwrap();
+        n.m.stage_system(validate_system(&system_input("")).unwrap())
+            .unwrap();
+        n.m.stage_credentials(pin(7)).unwrap();
+        n.m.stage_provisioning(Secret::from_bytes(b"k7Tq-93xZ_mA").unwrap())
+            .unwrap();
+        let mqtt_refused = if vehicle {
+            n.m.stage_vehicle(VehicleSettings::default()).unwrap();
+            Completion::VehicleRefused
+        } else {
+            n.m.stage_mqtt_measurements(MqttMeasurements::default())
+                .unwrap();
+            Completion::MqttRefused
+        };
+        n.m.stage_rfid_flags(false, true).unwrap();
+        n.m.stage_input_token(InputVerifier { digest: [7; 32] })
+            .unwrap();
+        let energy = n.m.stage_energy_reset().unwrap();
+        n.m.factory_reset(now);
+        n.flush();
+        let mut refused: Vec<Completion> = (n.completions.iter().map(|c| c.1))
+            .filter(|c| !matches!(c, Completion::Erased(_)))
+            .collect();
+        let expected = [
+            Completion::InstallerRefused {
+                ticket,
+                max_ma: 16_000,
+            },
+            Completion::SystemRefused,
+            Completion::CredentialsRefused,
+            Completion::ProvisioningRefused,
+            mqtt_refused,
+            Completion::RfidRefused,
+            Completion::InputTokenRefused,
+            Completion::EnergyRefused { ticket: energy },
+        ];
+        for completion in expected {
+            let at = refused.iter().position(|c| *c == completion);
+            refused.remove(at.unwrap_or_else(|| panic!("no {completion:?}")));
+        }
+        assert_eq!(refused, [], "each once");
+        assert_eq!(n.stored(RecordKey::Installer), None);
+        assert!(n.m.reset_complete());
+    }
 }
 
 /// A reset while a commissioning's user write is in flight: its ticket is refused once.
@@ -1161,7 +1190,10 @@ fn a_reset_during_commissioning_refuses_it_once() {
     let op = run(&mut n.m, now);
     assert_eq!(op.key(), RecordKey::User);
     n.m.factory_reset(now);
-    assert_eq!(n.m.done(now, RecordKey::User, true), None);
+    assert_eq!(
+        n.m.done(now, RecordKey::User, OpResult::unlatched(true)),
+        None
+    );
     n.flush();
     assert_eq!(
         n.verdict(ticket),
@@ -1391,7 +1423,9 @@ fn a_retry_completion_is_never_a_later_request_verdict() {
         let retry = run(&mut n.m, now);
         assert_eq!(retry.key(), RecordKey::Installer, "the retry is in flight");
         let later = n.m.stage_installer(now, 10_000, 1).unwrap();
-        let c = n.m.done(now, RecordKey::Installer, retry_ok).unwrap();
+        let c =
+            n.m.done(now, RecordKey::Installer, OpResult::unlatched(retry_ok))
+                .unwrap();
         let expected = if retry_ok {
             Completion::InstallerStored {
                 ticket: None,
@@ -1444,7 +1478,9 @@ fn case_a_with_the_retry_in_flight() {
         if retry_ok {
             n.flash.insert(2, installer_bytes(16_000));
         }
-        let c = n.m.done(now, retry.key(), retry_ok).unwrap();
+        let c =
+            n.m.done(now, retry.key(), OpResult::unlatched(retry_ok))
+                .unwrap();
         n.completions.push((now, c));
         n.apply(c);
         n.failing.clear();
@@ -1485,7 +1521,7 @@ fn a_pending_job_refuses_another() {
     assert_eq!(n.m.stage_installer(now, 16_000, 1), Err(StageError::Busy));
     let _user_half = run(&mut n.m, now);
     assert_eq!(n.m.stage_installer(now, 16_000, 1), Err(StageError::Busy));
-    n.m.done(now, RecordKey::User, true);
+    n.m.done(now, RecordKey::User, OpResult::unlatched(true));
     n.flush();
     assert!(matches!(
         n.verdict(t),
@@ -1539,7 +1575,7 @@ fn an_off_jumps_queued_credentials_system_and_installer_retry_writes() {
     n.m.stage_credentials(pin(9)).unwrap();
     n.h.command(Command::SetMode(Mode::Off)).unwrap();
     n.observe();
-    n.m.done(t1, RecordKey::System, true);
+    n.m.done(t1, RecordKey::System, OpResult::unlatched(true));
     let Op::Write { key, bytes } = run(&mut n.m, t1) else {
         panic!("a write")
     };
@@ -1782,7 +1818,7 @@ fn scenario_restart_right_after_mode_off() {
     };
     assert!(n.m.user_write_due(n.now()), "in flight");
     assert_eq!(
-        n.m.done(n.now(), op.key(), true),
+        n.m.done(n.now(), op.key(), OpResult::unlatched(true)),
         Some(Completion::UserStored)
     );
     assert!(

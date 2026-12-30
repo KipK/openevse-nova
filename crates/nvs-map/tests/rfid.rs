@@ -380,8 +380,9 @@ fn a_factory_reset_cut_after_any_step_stays_off() {
     while !config.reset_complete() {
         match config.poll_write(0) {
             Some(Step::Run(op)) => {
-                block_on(map.perform(&op)).unwrap();
-                config.done(0, op.key(), true);
+                let (result, error) = block_on(map.perform(&op));
+                assert_eq!(error, None);
+                config.done(0, op.key(), result);
                 erased |= matches!(
                     op,
                     Op::Erase {

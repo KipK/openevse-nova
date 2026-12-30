@@ -11,8 +11,8 @@ use core::task::{Context, Poll, Waker};
 
 use config::{
     classify_nvs, encode, max_record_len, storage_not_converted, validate_installer, Completion,
-    ConfigManager, Credentials, NvsContent, Pages, PinRecord, PinStatus, Record, RecordKey,
-    RecordStatus, StageError, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
+    ConfigManager, Credentials, NvsContent, OpResult, Pages, PinRecord, PinStatus, Record,
+    RecordKey, RecordStatus, StageError, Step, MAX_RECORD_LEN, NVS_SECTOR_SIZE,
 };
 use evse_core::charger::{Mode, UserSettings};
 use nvs_map::{
@@ -2226,14 +2226,14 @@ fn factory_reset(map: &mut Map) -> u32 {
             Some(Step::History(op)) => panic!("no history here: {op:?}"),
             Some(Step::Run(op)) => {
                 let before = stats(map);
-                let ok = block_on(map.perform(&op)).is_ok();
-                assert!(ok, "{op:?}");
+                let (result, error) = block_on(map.perform(&op));
+                assert_eq!(error, None, "{op:?}");
                 if NEW_KINDS.contains(&op.key()) {
                     let after = stats(map);
                     calls += after.writes + after.erases - before.writes - before.erases;
                     steps.push(op.key());
                 }
-                config.done(now, op.key(), ok);
+                config.done(now, op.key(), result);
             }
             Some(Step::Report(_)) => {}
             None => now += 1000,
@@ -2262,7 +2262,7 @@ fn scenario_off_stored_on_a_trial_image_is_read_after_a_rollback() {
         panic!("the Off is written at once");
     };
     assert_eq!(op.key(), RecordKey::User);
-    block_on(map.perform(&op)).unwrap();
+    assert!(block_on(map.perform(&op)).0.ok);
 
     let image = bytes(&mut map);
     assert!(!holds_new_kind(&image));
@@ -2848,9 +2848,11 @@ fn scenario_storage_that_was_not_converted() {
     let mut failed = 0;
     for now in (0..5_000).step_by(100) {
         while let Some(Step::Run(op)) = config.poll_write(now) {
-            assert_eq!(block_on(map.perform(&op)), Err(MapError::ReadOnly));
+            let (result, error) = block_on(map.perform(&op));
+            assert_eq!(result, OpResult::unlatched(false));
+            assert_eq!(error, Some(MapError::ReadOnly));
             assert_eq!(
-                config.done(now, op.key(), false),
+                config.done(now, op.key(), result),
                 Some(Completion::UserFailed)
             );
             failed += 1;

@@ -13,7 +13,7 @@ use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
 use api::route::{dispatch, Call, Request};
 use charger_support::{by_nova, ChargerHarness, Grid, BY_USER, INSTALLER_MAX_MA};
-use config::{ConfigManager, Step};
+use config::{ConfigManager, OpResult, Step};
 use evse_core::charger::{
     ChargeStatus, Command, EventKind, Mode, PauseCause, MIN_LIMIT_MA, MIN_OFF_MS,
 };
@@ -72,7 +72,7 @@ fn logged_in(now_ms: u64) -> (InstallerAuth, Vec<u8>) {
         while let Some(step) = config.poll_write(now_ms) {
             let done = match step {
                 Step::History(op) => panic!("no history here: {op:?}"),
-                Step::Run(op) => config.done(now_ms, op.key(), true),
+                Step::Run(op) => config.done(now_ms, op.key(), OpResult::unlatched(true)),
                 Step::Report(completion) => Some(completion),
             };
             if let Some(completion) = done {

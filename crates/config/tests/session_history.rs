@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use common::*;
 use config::{
     decode_energy, Completion, ConfigManager, HistoryOp, HistoryResult, HistoryStorage, Op,
-    RecordKey, Step, ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS, HISTORY_ROWS,
-    RESET_ORDER,
+    OpResult, RecordKey, Step, ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS,
+    HISTORY_ROWS, RESET_ORDER,
 };
 use evse_core::charger::{Mode, UserSettings};
 use evse_core::energy::ClosedSession;
@@ -146,7 +146,9 @@ impl Unit {
                 if !self.fail_records {
                     self.land(&op);
                 }
-                let done = self.m.done(self.now, op.key(), !self.fail_records);
+                let done = self
+                    .m
+                    .done(self.now, op.key(), OpResult::unlatched(!self.fail_records));
                 self.completions.extend(done);
             }
             Step::History(op) => {

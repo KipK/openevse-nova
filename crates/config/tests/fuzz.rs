@@ -427,6 +427,18 @@ fn without_entries(key: RecordKey) -> Vec<u8> {
     }
 }
 
+/// Each kind, and the version 0x81 of the two that have one (m3-http-inputs D3).
+fn records_without_entries() -> Vec<Vec<u8>> {
+    let mut records: Vec<Vec<u8>> = KEYS.map(without_entries).to_vec();
+    // The limit, battery and solar power over HTTP: the basic settings have no topic of theirs.
+    records.push(with_http_inputs(
+        &without_entries(RecordKey::Mqtt),
+        0b1110_0000,
+    ));
+    records.push(golden("vehicle_81.bin"));
+    records
+}
+
 /// What follows the fixed part: mostly entries in order, sometimes shuffled or with one byte
 /// changed, sometimes anything.
 fn entries() -> impl Strategy<Value = Vec<u8>> {
@@ -475,10 +487,10 @@ fn numbers_oracle(mut bytes: &[u8]) -> Option<Vec<u8>> {
 #[test]
 fn scenario_arbitrary_entries_after_every_kind() {
     let malformed = Cell::new(0u32);
-    let kinds = prop::sample::select(KEYS.to_vec());
-    let skipped = count_cases((kinds, entries()), |(key, entries)| {
-        let base = without_entries(key);
-        let bytes = stored(key as u8, &[payload_of(&base), &entries].concat());
+    let bases = prop::sample::select(records_without_entries());
+    let skipped = count_cases((bases, entries()), |(base, entries)| {
+        let key = RecordKey::from_u8(base[0]).expect("a kind");
+        let bytes = envelope(base[0], base[1], &[payload_of(&base), &entries].concat());
         check(key, &bytes);
         let got = decode(key, &bytes);
         let numbers = numbers_oracle(&entries).filter(|_| bytes.len() <= MAX_RECORD_LEN);
@@ -535,19 +547,44 @@ fn topics_oracle(topics: &[String; 4]) -> bool {
 
 #[test]
 fn scenario_arbitrary_vehicle_records() {
-    let decoded = count_cases((vehicle_topics(), 0u8..3), |(topics, unit)| {
+    // `None`: of the first version, without HTTP inputs.
+    let mask = prop_oneof![
+        2 => Just(None),
+        2 => (0u8..16).prop_map(Some),
+        1 => any::<u8>().prop_map(Some),
+    ];
+    let over_http = Cell::new(0u32);
+    let fields = (vehicle_topics(), 0u8..3, mask, any::<bool>());
+    let decoded = count_cases(fields, |(mut topics, unit, mask, one_source)| {
+        if one_source {
+            for (n, topic) in topics.iter_mut().enumerate() {
+                if mask.unwrap_or(0) & (1 << n) != 0 {
+                    topic.clear();
+                }
+            }
+        }
         let refs = topics.each_ref().map(String::as_str);
-        let bytes = vehicle_bytes(refs, unit);
+        let mut bytes = vehicle_bytes(refs, unit);
+        if let Some(mask) = mask {
+            bytes = with_http_inputs(&bytes, mask);
+        }
         check(RecordKey::Vehicle, &bytes);
         let got = decode_vehicle(&bytes);
-        let valid = unit < 2 && topics_oracle(&topics);
-        assert_eq!(got.is_ok(), valid, "{topics:?} {unit}");
+        let mask = mask.unwrap_or(0);
+        let one_source =
+            (0..8).all(|n| mask & (1 << n) == 0 || topics.get(n).is_some_and(String::is_empty));
+        let valid = unit < 2 && topics_oracle(&topics) && one_source;
+        assert_eq!(got.is_ok(), valid, "{topics:?} {unit} {mask:#x}");
         if let Ok(v) = &got {
             assert_eq!(v.topics().map(|(_, t)| t), refs);
             assert_eq!(v.range_unit.as_str(), ["km", "mi"][usize::from(unit)]);
+            assert_eq!(v.http_inputs, mask);
+            over_http.set(over_http.get() + u32::from(mask != 0));
         }
         valid
     });
+    let n = over_http.get();
+    assert!(n >= 100, "only {n} records with an HTTP input decoded");
     assert!(decoded >= 1_000, "only {decoded} vehicle records decoded");
     assert!(decoded < CASES);
 }
@@ -615,6 +652,15 @@ fn payload() -> impl Strategy<Value = Vec<u8>> {
         (vehicle_topics(), 0u8..3).prop_map(|(topics, unit)| {
             vehicle_payload(topics.each_ref().map(String::as_str), unit)
         }),
+        // Of the MQTT and vehicle kinds with their HTTP inputs, then anything.
+        (
+            prop::sample::select(vec![
+                payload_of(&mqtt_bytes(&MqttFields::BASIC)).to_vec(),
+                vehicle_payload(["", "car/range", "", ""], 0),
+            ]),
+            prop::collection::vec(any::<u8>(), 0..8)
+        )
+            .prop_map(|(fixed, tail)| [fixed, tail].concat()),
     ]
 }
 
@@ -632,8 +678,8 @@ proptest! {
     /// Part 2: envelopes with a valid CRC, any key byte, any version, any payload.
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
-        key_byte in prop_oneof![1u8..=8, any::<u8>()],
-        version in prop_oneof![3 => Just(0x80u8), 1 => any::<u8>()],
+        key_byte in prop_oneof![1u8..=10, any::<u8>()],
+        version in prop_oneof![3 => Just(0x80u8), 2 => Just(0x81u8), 1 => any::<u8>()],
         payload in payload(),
     ) {
         let bytes = envelope(key_byte, version, &payload);

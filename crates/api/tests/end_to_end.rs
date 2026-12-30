@@ -57,7 +57,9 @@ use api::state::{
 };
 use api::ws::{Client, Hub, Interface, MAX_CLIENTS};
 use config::clock::ClockStatus;
-use config::{Completion, ConfigManager, InstallerTicket, Op as FlashOp, Pages, RecordKey, Step};
+use config::{
+    Completion, ConfigManager, InstallerTicket, Op as FlashOp, OpResult, Pages, RecordKey, Step,
+};
 use evse_core::charger::{Accepted, ChargeStatus, Command, MIN_LIMIT_MA, MIN_OFF_MS};
 use link_support::{Cause, FakeController};
 use proptest::prelude::*;
@@ -388,7 +390,10 @@ impl Unit {
                             }
                         }
                     }
-                    if let Some(c) = self.config.done(now, op.key(), self.flash_ok) {
+                    if let Some(c) =
+                        self.config
+                            .done(now, op.key(), OpResult::unlatched(self.flash_ok))
+                    {
                         self.deliver(c);
                     }
                 }

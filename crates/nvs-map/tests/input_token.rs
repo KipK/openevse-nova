@@ -159,12 +159,8 @@ fn perform(config: &mut ConfigManager, map: &mut Map) -> Completion {
         panic!("no operation");
     };
     assert_eq!(op.key(), TOKEN);
-    let was_read_only = map.is_read_only();
-    let ok = block_on(map.perform(&op)).is_ok();
-    if map.is_read_only() && !was_read_only {
-        config.storage_turned_read_only();
-    }
-    config.done(0, TOKEN, ok).expect("a completion")
+    let (result, _) = block_on(map.perform(&op));
+    config.done(0, TOKEN, result).expect("a completion")
 }
 
 /// A change of the token by the installer.

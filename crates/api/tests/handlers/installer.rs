@@ -22,8 +22,8 @@ use api::state::{
 use config::clock::ClockStatus;
 use config::{
     decode_credentials, decode_installer, decode_user, encode, validate_installer, Completion,
-    ConfigManager, Credentials, InstallerTicket, Op, Pages, Record, RecordKey, Step, SystemConfig,
-    RETRY_MS,
+    ConfigManager, Credentials, InstallerTicket, Op, OpResult, Pages, Record, RecordKey, Step,
+    SystemConfig, RETRY_MS,
 };
 use evse_core::charger::{Command, Mode};
 use proptest::prelude::*;
@@ -418,7 +418,10 @@ impl Rig {
                 }
             }
         }
-        if let Some(c) = self.config.done(self.now(), op.key(), ok) {
+        if let Some(c) = self
+            .config
+            .done(self.now(), op.key(), OpResult::unlatched(ok))
+        {
             self.deliver(c);
         }
         true
@@ -849,7 +852,7 @@ fn review_case_a_retry_in_flight_when_the_put_is_staged() {
         }
         let c = rig
             .config
-            .done(rig.now(), retry.key(), retry_ok)
+            .done(rig.now(), retry.key(), OpResult::unlatched(retry_ok))
             .expect("a completion");
         assert!(matches!(
             c,

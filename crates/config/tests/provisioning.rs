@@ -5,8 +5,8 @@ mod common;
 
 use common::*;
 use config::{
-    Completion, ConfigManager, Op, PinStatus, RecordKey, RecordStatus, Secret, StageError, Step,
-    DEFAULT_AP_PSK, RESET_ORDER,
+    Completion, ConfigManager, Op, OpResult, PinStatus, RecordKey, RecordStatus, Secret,
+    StageError, Step, DEFAULT_AP_PSK, RESET_ORDER,
 };
 
 const DEVICE_ID: [u8; 3] = [1, 2, 3];
@@ -41,7 +41,7 @@ fn drain(m: &mut ConfigManager, now: u64) -> Vec<Op> {
             Some(Step::Run(op)) => {
                 let key = op.key();
                 ops.push(op);
-                m.done(now, key, true);
+                m.done(now, key, OpResult::unlatched(true));
             }
         }
     }
@@ -94,7 +94,7 @@ fn a_failed_write_leaves_it_absent() {
         panic!("a write is due");
     };
     assert_eq!(
-        m.done(0, op.key(), false),
+        m.done(0, op.key(), OpResult::unlatched(false)),
         Some(Completion::ProvisioningRefused)
     );
     assert!(m.provisioning().is_none());
@@ -243,7 +243,7 @@ fn a_reset_cut_before_the_provisioning_erase_keeps_the_password() {
             panic!("a step is due");
         };
         let key = op.key();
-        m.done(0, key, true);
+        m.done(0, key, OpResult::unlatched(true));
         if matches!(op, Op::Erase { .. }) && key == RecordKey::System {
             break;
         }

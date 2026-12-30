@@ -374,18 +374,21 @@ fn a_reading_with_a_topic_or_an_unknown_bit_is_refused() {
 
     let vehicle = r.m.vehicle().clone();
     for bit in 0..8 {
-        let mut refused = VehicleSettings {
+        let refused = VehicleSettings {
             http_inputs: 1 << bit,
             ..vehicle.clone()
         };
-        assert_refused(r.m.stage_vehicle(refused.clone()));
-        // Without a topic, only the four readings of the vehicle are left.
-        refused.soc_topic = MqttTopic::new();
-        refused.range_topic = MqttTopic::new();
-        refused.charge_time_left_topic = MqttTopic::new();
-        refused.charge_limit_topic = MqttTopic::new();
-        if bit >= 4 {
-            assert_refused(r.m.stage_vehicle(refused));
+        assert_refused(r.m.stage_vehicle(refused));
+        // Without a topic, the four readings of the vehicle are free and no other bit is.
+        let no_topic = VehicleSettings {
+            http_inputs: 1 << bit,
+            ..VehicleSettings::default()
+        };
+        let mut other = Rig::marked(basic_unit());
+        if bit < 4 {
+            assert_eq!(other.m.stage_vehicle(no_topic), Ok(()));
+        } else {
+            assert_refused(other.m.stage_vehicle(no_topic));
         }
     }
     assert_eq!(r.ops, [RecordKey::Mqtt]);

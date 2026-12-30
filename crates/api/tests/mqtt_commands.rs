@@ -20,7 +20,8 @@ use charger_support::house::House;
 use charger_support::week::{at, car, night, waiting, BY_USER, NIGHT};
 use config::clock::ClockStatus;
 use config::{
-    encode, validate_installer, ConfigManager, Op, PinStatus, Record, RecordKey, Step, Warnings,
+    encode, validate_installer, ConfigManager, Op, OpResult, PinStatus, Record, RecordKey, Step,
+    Warnings,
 };
 use evse_core::charger::{
     Accepted, Charger, Command, LimitValue, Mode, Rejected, PLAUSIBLE_UNIX_S,
@@ -509,7 +510,7 @@ fn follow(m: &mut ConfigManager, writes: &mut usize, house: &House) {
     while let Some(step) = m.poll_write(now) {
         if let Step::Run(op @ (Op::Write { .. } | Op::Erase { .. })) = step {
             *writes += usize::from(op.key() == RecordKey::User);
-            m.done(now, op.key(), true);
+            m.done(now, op.key(), OpResult::unlatched(true));
         }
     }
 }

@@ -5,7 +5,9 @@
 use std::format;
 use std::vec::Vec;
 
-use config::{encode, validate_installer, ConfigManager, Record, RecordKey, Step as WriterStep};
+use config::{
+    encode, validate_installer, ConfigManager, OpResult, Record, RecordKey, Step as WriterStep,
+};
 use proptest::prelude::*;
 
 use super::*;
@@ -220,7 +222,10 @@ impl Rig {
         match self.config.poll_write(self.now_ms) {
             Some(config::Step::History(op)) => panic!("no history here: {op:?}"),
             Some(WriterStep::Run(op)) => {
-                if let Some(c) = self.config.done(self.now_ms, op.key(), ok) {
+                if let Some(c) = self
+                    .config
+                    .done(self.now_ms, op.key(), OpResult::unlatched(ok))
+                {
                     self.auth.completed(c);
                 }
             }
