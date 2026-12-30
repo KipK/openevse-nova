@@ -244,7 +244,7 @@ struct Waited {
     publish: bool,
     energy: bool,
     history: bool,
-    token: bool,
+    verifier: bool,
     /// Condition (5) of this restart, kept across the log flush.
     flush: EnergyFlush,
 }
@@ -272,7 +272,7 @@ impl Waited {
             others_clear: !publish && !store,
         };
         let flush = &mut self.flush;
-        let (user_write, energy, history, token) = with_config(|c| {
+        let (user_write, energy, history, verifier) = with_config(|c| {
             let latest = published_user();
             let latest = latest
                 .as_ref()
@@ -286,11 +286,11 @@ impl Waited {
             // After the flush, with the `now` of `remaining_ms`: a later one would push the last
             // start of a row past its last moment.
             let history = flush.history_holds(c, t_req_ms, now, remaining_ms);
-            let token = restart_waits_for_input_token(c);
-            (user_write, energy, history, token)
+            let verifier = restart_waits_for_input_token(c);
+            (user_write, energy, history, verifier)
         })
         .unwrap_or((false, false, false, false));
-        if energy || history || token {
+        if energy || history || verifier {
             // The meter store, a row or the token's store is due: a turn now runs it.
             CONFIG_WAKE.signal(());
         }
@@ -304,15 +304,15 @@ impl Waited {
         self.publish |= publish;
         self.energy |= energy;
         self.history |= history;
-        self.token |= token;
-        !(observation || store || user_write || publish || energy || history || token)
+        self.verifier |= verifier;
+        !(observation || store || user_write || publish || energy || history || verifier)
     }
 
     /// Conditions (5) to (7). The text up to "history" is an L2 oracle.
     fn log_flush(&self) {
         info!(
             "restart: energy flush {:?} (waited for it {}), history (waited for it {}), input token (waited for it {})",
-            self.flush, self.energy, self.history, self.token
+            self.flush, self.energy, self.history, self.verifier
         );
     }
 }
