@@ -7,6 +7,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 - [The page won’t open or the charger shows a fault](#if-something-is-wrong)
 - [Charging slows down or pauses](#why-is-charging-limited-or-paused)
 - [The charger is hot](#the-charger-is-hot) or [a safety check is off](#the-charger-health)
+- [Values sent over HTTP are refused or missing](#values-sent-over-http)
 - [My car is waiting for sunshine](solar-charging.md#messages-on-the-charging-screen) or [a scheduled slot](scheduled-charging.md#time-and-time-zone)
 - [The charger is waiting for meter readings](load-shedding.md#when-something-looks-wrong)
 - [The next car won’t charge](#session-limits-and-power-cuts)
@@ -30,6 +31,21 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 **Charger fault.** Open **Details** and note the name and code of the fault. Switch off the charger's breaker, then unplug the car. Do not touch a damaged cable. If nothing looks burnt, switch on once. If the fault returns, leave it off and call an electrician.
 
 For anything else (another Wi-Fi network, a lost password, an update), see the [setup guide](installation.md).
+
+## Values sent over HTTP
+
+The charger answers each message. `{"accepted":true}` means it has the values. Otherwise:
+
+| Answer | What to do |
+|---|---|
+| `401` | The token is wrong, replaced or revoked. Check the `Bearer` line, or [create a new token](home-meter.md#the-token) |
+| `403` | Use the charger's IP address in the sender's address |
+| `409` `inputs_changed` | Settings were saved while the message arrived. Send it again with a fresh value |
+| `400` | The message is not a plain list of fields and numbers: no unit, no quotes around a number, no time |
+| `422` with a field name | That value is not set to **HTTP** on the page, is out of range (mA instead of A, for example), or the range is in the other unit |
+| `503` | The charger is busy, for example during a reset. The next message will do |
+
+**The row says "The sender reported no value":** the sender sent `null`. Look at its sensor. **"Nothing received from the sender yet."**: nothing arrived since the last start or save. Test with the [`curl` example](home-meter.md#send-the-values-over-http).
 
 ## Why is charging limited or paused?
 

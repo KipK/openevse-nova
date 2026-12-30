@@ -29,7 +29,7 @@ One phase, a 6 kVA contract (limit 6000, 230 V, a 32 A charger).
 
 Do the steps in this order. If you save load shedding before the meter values arrive, charging pauses or drops to 6 A until they do. These pages ask for the installer password, unless you [left them open](installation.md#choose-which-pages-ask-for-the-password).
 
-1. [Connect the meter](home-meter.md). Switch on a 2,000 W kettle and check that **Grid power** rises by about 2,000 W. Without solar panels, you should never see `The house sends`. If either check fails, have the setup checked before continuing.
+1. [Connect the meter](home-meter.md), by MQTT or [over HTTP](home-meter.md#send-the-values-over-http). Switch on a 2,000 W kettle and check that **Grid power** rises by about 2,000 W. Without solar panels, you should never see `The house sends`. If either check fails, have the setup checked before continuing.
 2. **Check the charger's limits.** In **Settings** > **Electrical installation**, check **Maximum current of the circuit** and **Phase count**, then **Save**. They describe the charger, not the house: they must match what the electrician installed. Nova cannot save load shedding before this. If Nova says that it cannot read the saved limits, set the maximum current again, check the phase count, and tick **I confirm the phase count.** and **I confirm commissioning.**
 3. Open **Settings** > **Load shedding** and turn on **Enable load shedding**.
 4. Fill in **Power limit (W or VA)** with the power of your electricity contract:
@@ -73,7 +73,7 @@ It counts everything on the phase, car included. It needs the current of each ph
 
 **Wait before raising the current (seconds).** Keep `60`. Nova speeds up only after the power has been free that long. A shorter wait can let the house go over the limit. It never delays slowing down.
 
-**A limit that changes during the day.** Your home automation can lower the power limit, for example at peak hours: see [Power limit received](home-meter.md#power-limit-received).
+**A limit that changes during the day.** Your home automation can lower the power limit, for example at peak hours: see [Power limit received](home-meter.md#power-limit-received). Over MQTT send it retained; over HTTP, once per change. After a restart or a save of the settings, your configured limit applies until it arrives again.
 
 **W or VA.** Some meters give VA instead of W. Nova counts 1 VA as 1 W. Convert nothing.
 

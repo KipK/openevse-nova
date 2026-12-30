@@ -7,6 +7,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 - [La page ne s’ouvre pas ou la borne affiche un défaut](#en-cas-de-problème)
 - [La charge ralentit ou reste en pause](#pourquoi-la-charge-est-elle-limitée-ou-en-pause-)
 - [La borne est chaude](#la-borne-est-chaude) ou [une protection est désactivée](#la-santé-de-la-borne)
+- [Des valeurs envoyées en HTTP sont refusées ou absentes](#valeurs-envoyées-en-http)
 - [La voiture attend le soleil](solar-charging.md#les-messages-de-lécran-charge) ou [une plage horaire](scheduled-charging.md#lheure-et-le-fuseau-horaire)
 - [La borne attend le compteur](load-shedding.md#quand-quelque-chose-ne-va-pas)
 - [La voiture suivante ne charge pas](#limite-atteinte-ou-coupure-de-courant)
@@ -30,6 +31,21 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 **Défaut de la borne.** Ouvrez **Détails** et notez le nom et le code du défaut. Coupez le disjoncteur de la borne, puis débranchez la voiture. Ne touchez pas un câble abîmé. Si rien ne semble brûlé, remettez le courant une seule fois. Si le défaut revient, laissez coupé et appelez un électricien.
 
 Pour le reste (autre réseau Wi-Fi, mot de passe perdu, mise à jour), voyez le [guide de configuration](installation.md).
+
+## Valeurs envoyées en HTTP
+
+La borne répond à chaque message. `{"accepted":true}` veut dire qu’elle a les valeurs. Sinon :
+
+| Réponse | Que faire |
+|---|---|
+| `401` | Le jeton est faux, remplacé ou révoqué. Vérifiez la ligne `Bearer`, ou [créez un nouveau jeton](home-meter.md#le-jeton) |
+| `403` | Utilisez l’adresse IP de la borne dans l’adresse de l’émetteur |
+| `409` `inputs_changed` | Des réglages ont été enregistrés pendant l’envoi. Renvoyez avec une valeur fraîche |
+| `400` | Le message n’est pas une simple liste de champs et de nombres : pas d’unité, pas de guillemets autour d’un nombre, pas d’heure |
+| `422` avec un nom de champ | Cette valeur n’est pas réglée sur **HTTP** dans la page, elle est hors limites (mA au lieu de A, par exemple), ou l’autonomie est dans l’autre unité |
+| `503` | La borne est occupée, par exemple pendant une réinitialisation. Le message suivant suffira |
+
+**La ligne dit « L’émetteur n’a envoyé aucune valeur » :** l’émetteur a envoyé `null`. Regardez son capteur. **« Rien reçu de l’émetteur pour le moment. »** : rien n’est arrivé depuis le dernier démarrage ou enregistrement. Essayez avec l’[exemple `curl`](home-meter.md#envoyer-les-valeurs-en-http).
 
 ## Pourquoi la charge est-elle limitée ou en pause ?
 

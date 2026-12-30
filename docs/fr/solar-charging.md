@@ -40,7 +40,7 @@ Votre installation peut aussi [autoriser un complément du réseau](#puissance-r
 
 Les pages de réglages demandent le mot de passe installateur, sauf si vous [les avez laissées ouvertes](installation.md#choisir-les-pages-qui-demandent-le-mot-de-passe).
 
-1. [Connectez le compteur à Nova](home-meter.md). Pour suivre le surplus, la mesure doit indiquer à la fois ce que vous consommez et ce que vous envoyez au réseau.
+1. [Connectez le compteur à Nova](home-meter.md), par MQTT ou [en HTTP](home-meter.md#envoyer-les-valeurs-en-http). Pour suivre le surplus, la mesure doit indiquer à la fois ce que vous consommez et ce que vous envoyez au réseau.
 2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installation électrique**, vérifiez **Courant maximal du circuit** et **Nombre de phases**, puis **Enregistrer**.
 3. Ouvrez **Réglages** > **Solaire** et cochez **Activer la charge solaire**.
 4. Choisissez **Ce que Nova suit** : voyez [Quel choix pour votre maison](#quel-choix-pour-votre-maison).

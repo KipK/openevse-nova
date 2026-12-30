@@ -29,7 +29,7 @@ Monophasé, abonnement de 6 kVA (limite 6000, 230 V, borne de 32 A).
 
 Suivez les étapes dans l’ordre. Si vous enregistrez le délestage avant l’arrivée des valeurs du compteur, la charge se met en pause ou passe à 6 A en les attendant. Ces pages demandent le mot de passe installateur, sauf si vous [les avez laissées ouvertes](installation.md#choisir-les-pages-qui-demandent-le-mot-de-passe).
 
-1. [Connectez le compteur](home-meter.md). Allumez une bouilloire de 2 000 W et vérifiez que **Puissance réseau** augmente d’environ 2 000 W. Sans panneaux, la mention `La maison renvoie` ne doit jamais apparaître. En cas d’anomalie, faites vérifier la configuration avant de continuer.
+1. [Connectez le compteur](home-meter.md), par MQTT ou [en HTTP](home-meter.md#envoyer-les-valeurs-en-http). Allumez une bouilloire de 2 000 W et vérifiez que **Puissance réseau** augmente d’environ 2 000 W. Sans panneaux, la mention `La maison renvoie` ne doit jamais apparaître. En cas d’anomalie, faites vérifier la configuration avant de continuer.
 2. **Vérifiez les limites de la borne.** Dans **Réglages** > **Installation électrique**, vérifiez **Courant maximal du circuit** et **Nombre de phases**, puis **Enregistrer**. Ce sont ceux de la borne, pas de la maison : ils doivent correspondre à ce que l’électricien a installé. Sans cela, Nova ne peut pas enregistrer le délestage. Si Nova indique qu’il ne peut pas lire les limites enregistrées, réglez à nouveau le courant maximal, vérifiez le nombre de phases, puis cochez **Je confirme le nombre de phases.** et **Je confirme la mise en service.**
 3. Ouvrez **Réglages** > **Délestage** et cochez **Activer le délestage**.
 4. Saisissez dans **Limite de puissance (W ou VA)** la puissance de votre abonnement :
@@ -73,7 +73,7 @@ Elle compte tout ce qui passe sur la phase, voiture comprise. Elle a besoin, dan
 
 **Attente avant d’augmenter le courant (secondes).** Gardez `60`. Nova n’accélère qu’après que la puissance est restée libre ce temps-là. Une attente plus courte peut laisser la maison dépasser la limite. Elle ne retarde jamais le ralentissement.
 
-**Une limite qui change dans la journée.** Votre domotique peut baisser la limite de puissance, par exemple aux heures pleines : voyez [Limite de puissance reçue](home-meter.md#limite-de-puissance-reçue).
+**Une limite qui change dans la journée.** Votre domotique peut baisser la limite de puissance, par exemple aux heures pleines : voyez [Limite de puissance reçue](home-meter.md#limite-de-puissance-reçue). Par MQTT, envoyez-la en message retenu ; en HTTP, une fois à chaque changement. Après un redémarrage ou un enregistrement des réglages, votre limite configurée s’applique jusqu’à son retour.
 
 **W ou VA.** Certains compteurs donnent des VA au lieu de W. Nova compte 1 VA pour 1 W. Ne convertissez rien.
 

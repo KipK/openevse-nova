@@ -6,7 +6,7 @@ This guide is for the person setting up home automation. To understand charging 
 
 > Check readings before enabling load shedding or solar charging.
 
-In **Settings**, use the installer password to [connect MQTT](#connect-to-the-broker), then [choose measurements](#choose-the-measurements). Check that readings arrive regularly before moving on to **Load shedding** or **Solar**.
+Your home automation can send readings in two ways: over **MQTT**, or over **HTTP** (without a broker). In **Settings**, use the installer password to [connect MQTT](#connect-to-the-broker) or [create a token for HTTP](#send-the-values-over-http), then [choose measurements](#choose-the-measurements). Check that readings arrive regularly before moving on to **Load shedding** or **Solar**.
 
 ## Which example fits your setup?
 
@@ -14,6 +14,7 @@ In **Settings**, use the installer password to [connect MQTT](#connect-to-the-br
 - [Linky with Home Assistant](#home-assistant-automation) and [changes for solar panels](#linky-with-solar-panels)
 - [Home battery or solar panels with Home Assistant](#send-battery-and-panel-values-from-home-assistant)
 - [Solar with zero export](#zero-export)
+- [Send over HTTP, without MQTT](#send-the-values-over-http)
 
 **MQTT** lets devices exchange messages. The **broker** forwards them. Each reading has a name, its **topic**, such as `nova/meter/grid_power`. The broker stores **retained** messages and sends them again on connection.
 
@@ -53,7 +54,7 @@ A power limit needs **Grid power**. A current limit needs the current of each ph
 ## Choose the measurements
 
 1. Open **Settings** > **Measurements**.
-2. In each row you need, type the topic in **MQTT topic**, exactly as it is sent. Some rows are under **Other measurements**.
+2. In each row you need, choose **Source**: **MQTT**, then type the topic in **MQTT topic**, exactly as it is sent; or [**HTTP**](#send-the-values-over-http). Leave the others **Disabled**. Some rows are under **Other measurements**. You can mix both.
 3. Press **Save**. Nova forgets the values and waits for new ones. With load shedding on, charging pauses or drops to 6 A meanwhile.
 
 Each row then shows the last value and its age, for example `The house takes 1,240 W from the grid`. Check it: switch a kettle on, and the power should rise by about 2,000 W. If the direction is reversed, change the sign where the value is sent.
@@ -303,7 +304,8 @@ Nova keeps the last voltage received, even if the meter stops.
 Optional. Your home automation can lower the load shedding limit, for example at peak hours. Type in **Power limit received** the **topic** it uses, not a number.
 
 - Nova uses the lower of this value and your own limit. It can never raise it. `0` pauses charging.
-- **Send it retained.** Nova forgets it at each restart and each save of **MQTT** or **Measurements**, and gets a retained one back at once.
+- **Over MQTT, send it retained.** Nova forgets it at each restart and each save of **MQTT** or **Measurements**, and gets a retained one back at once.
+- **Over HTTP, send it once per change** (`grid_power_limit_w`). After a restart or a save, only your own limit applies until it is sent again. You may send it again from time to time to get it back sooner.
 - It never expires: to go back to normal, send your normal limit.
 
 ```sh
@@ -311,6 +313,105 @@ mosquitto_pub -h <broker> -r -t nova/meter/grid_power_limit -m 4000
 ```
 
 Under **What Nova sees** in **Load shedding**, **Power limit in use** then shows `4,000 W`.
+
+## Send the values over HTTP
+
+Use this if you have no MQTT broker, or if your sender prefers HTTP. The values, units and signs are the same as over MQTT.
+
+1. [Create a token](#the-token).
+2. In **Settings** > **Measurements**, choose **HTTP** as **Source** for each value you send, then **Save**. Each row then shows the address and the name of the value (the *field*).
+3. Send the values, as below.
+4. Check the row: it shows the value and its age. Switch a kettle on: the grid power should rise by about 2,000 W.
+
+```sh
+curl -X POST http://<charger address>/api/v1/inputs/measurements \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"grid_power_w": 2300}'
+```
+
+`<charger address>` is the address you type to open the Nova page, preferably its IP address. The charger answers `{"accepted":true}`.
+
+| Field | Value |
+|---|---|
+| `grid_power_w` | house power in W or VA: positive taken from the grid, negative sent to it |
+| `grid_current_l1_a`, `grid_current_l2_a`, `grid_current_l3_a` | amps on each phase |
+| `grid_voltage_v` | volts, see [Voltage](#voltage) |
+| `grid_power_limit_w` | see [Power limit received](#power-limit-received) |
+| `battery_power_w` | positive: the battery supplies the house; negative: it charges |
+| `solar_power_w` | [solar power for the car](#solar-power-for-the-car) |
+
+- **Decimals are fine**: `2300.5`. A plain number, with a dot, no quotes and no unit.
+- **W, never kW.** For 2.3 kW send `2300`. If you send `2.3`, Nova believes the house uses 2 W: load shedding no longer protects your main breaker.
+- **Several values** can go in one message: `{"grid_power_w": 2300, "grid_voltage_v": 231}`. If one is refused, none is taken.
+- **A lost value**: send `null`, for example `{"grid_power_w": null}`. Nova then reacts at once, as if the meter had stopped. The last voltage and received power limit stay in use.
+- **How often**: as over MQTT, at a fixed interval, for example every 30 seconds, and only fresh values. If the values stop, Nova applies what you chose for a stopped meter, after the delay set in **Load shedding**.
+- **During a firmware update** of the charger, a message can be refused. Send the next one with a fresh value. Never keep an old value to send it later.
+
+### The token
+
+The token is a long secret that lets a sender give values to the charger.
+
+1. Open **Settings** > **Access**. Under **HTTP token**, press **Create a token**.
+2. Type the installer password and confirm.
+3. Press **Copy** at once: the token is shown only once.
+
+- There is **one token** for all senders, and it does not expire. It stays after a restart or a password change. A factory reset removes it.
+- It can **only send values**. It cannot change a setting or control the charge.
+- **Replace the token** if you lost it or think someone saw it. The old one stops at once: give the new one to every sender.
+- **Revoke the token** when you no longer use HTTP. Values already received grow old as if the sender had stopped.
+
+HTTP is **not encrypted**: someone on your local network can read the token, send it again, or send false values. Use it only on a network you trust, and never open it to the Internet.
+
+### From Home Assistant
+
+This sends one sensor every 30 seconds, unchanged. Put the token in `secrets.yaml`, after the word `Bearer`:
+
+```yaml
+nova_authorization: "Bearer <token>"
+```
+
+In `configuration.yaml`, then restart Home Assistant:
+
+```yaml
+rest_command:
+  nova_grid_power:
+    url: "http://<charger address>/api/v1/inputs/measurements"
+    method: post
+    content_type: "application/json"
+    headers:
+      authorization: !secret nova_authorization
+    timeout: 5
+    payload: >-
+      {% set value = states('sensor.grid_power') %}
+      {"grid_power_w": {{ value if is_number(value) else 'null' }}}
+```
+
+Then this automation:
+
+```yaml
+alias: Nova grid power over HTTP
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+conditions:
+  - condition: template
+    value_template: >
+      {{ not has_value('sensor.grid_power')
+         or now() - states.sensor.grid_power.last_reported < timedelta(seconds=90) }}
+actions:
+  - action: rest_command.nova_grid_power
+mode: single
+```
+
+- `sensor.grid_power` must be **in W**. If it is in kW, replace the last line of `payload` with `{"grid_power_w": {{ (value | float * 1000) | round(1) if is_number(value) else 'null' }}}`.
+- The sensor's sign must be the one of the table. If it is the other way round, replace `value if` with `(value | float * -1) if`.
+- A sensor that is `unavailable` or `unknown` is sent as `null`.
+- A sensor that no longer reports is **not sent**: an old value never looks fresh. Do not remove this check.
+- `mode: single` never starts a second message while one is still on its way, and `timeout: 5` gives up after 5 seconds.
+- **For another value**, make a second command and a second automation the same way, so that each sensor has its own check.
+
+Home Assistant shows no error when the charger refuses a message: look at **Settings** > **System** > **Logs** for `Status code`, and see [Troubleshooting](troubleshooting.md#values-sent-over-http).
 
 ## Late values
 

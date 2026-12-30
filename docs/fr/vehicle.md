@@ -6,12 +6,12 @@
 
 Nova peut afficher le niveau de batterie ou l’autonomie de votre voiture, et arrêter une charge à 80 % ou à 300 km.
 
-Nova ne communique pas avec la voiture. Quelque chose chez vous doit déjà connaître ces valeurs, par exemple l’intégration Home Assistant de votre voiture, ou TeslaMate, et les envoyer par MQTT.
+Nova ne communique pas avec la voiture. Quelque chose chez vous doit déjà connaître ces valeurs, par exemple l’intégration Home Assistant de votre voiture, ou TeslaMate, et les envoyer par MQTT ou [en HTTP](#envoyer-les-valeurs-en-http).
 
 ## Ce qu’il faut
 
-- Nova [connecté à votre broker MQTT](home-meter.md#se-connecter-au-broker).
-- Un **topic** (un nom de message) pour chaque valeur dont vous disposez. Chaque message contient seulement un nombre.
+- Nova [connecté à votre broker MQTT](home-meter.md#se-connecter-au-broker), ou un [jeton pour HTTP](home-meter.md#le-jeton).
+- Par MQTT, un **topic** (un nom de message) pour chaque valeur dont vous disposez. Chaque message contient seulement un nombre.
 
 | Valeur | À envoyer | Exemple |
 |---|---|---|
@@ -25,8 +25,8 @@ Les quatre sont facultatives. N’envoyez ni texte, ni unité, ni JSON : `62 %` 
 ## Régler les topics
 
 1. Dans Nova, ouvrez **Réglages** > **Véhicule** avec le mot de passe installateur.
-2. Saisissez les topics dont vous disposez, par exemple `car/soc` et `car/range`.
-3. Avec un topic d’autonomie, choisissez **km** ou **mi**, l’unité de vos messages. Nova ne convertit pas.
+2. Pour chaque valeur disponible, choisissez **Source** > **MQTT** et saisissez son topic, par exemple `car/soc` et `car/range`. En HTTP, choisissez **HTTP** et voyez [plus bas](#envoyer-les-valeurs-en-http).
+3. Pour l’autonomie, choisissez **km** ou **mi**, l’unité de votre émetteur. Nova ne convertit pas.
 4. Appuyez sur **Enregistrer**.
 
 À l’enregistrement, Nova se reconnecte au broker. Avec le délestage, la charge peut se mettre en pause un instant.
@@ -104,6 +104,61 @@ actions:
       retain: true
 mode: queued
 ```
+
+## Envoyer les valeurs en HTTP
+
+[Créez d’abord un jeton](home-meter.md#le-jeton), puis choisissez **HTTP** pour chaque valeur dans **Réglages** > **Véhicule** et appuyez sur **Enregistrer**. Lisez l’avertissement sur HTTP avec le jeton.
+
+```sh
+curl -X POST http://<adresse de la borne>/api/v1/inputs/vehicle \
+  -H "Authorization: Bearer <jeton>" \
+  -H "Content-Type: application/json" \
+  -d '{"soc_pct": 62}'
+```
+
+Les champs sont `soc_pct` (batterie, %), `range_km` ou `range_mi` (l’unité choisie sur la page), `charge_time_left_s` (en **secondes**) et `charge_limit_pct` (%). Les décimales sont acceptées. Envoyez `null` quand la voiture ne donne plus une valeur : Nova cesse aussitôt de l’afficher.
+
+**N’envoyez une valeur que lorsqu’elle change.** Une ancienne valeur répétée paraît nouvelle et peut arrêter une charge trop tôt. Vérifiez la valeur et son âge sur la page.
+
+### Depuis Home Assistant
+
+Placez le jeton dans `secrets.yaml` comme [pour le compteur](home-meter.md#depuis-home-assistant), et ajoutez ceci dans `configuration.yaml` :
+
+```yaml
+rest_command:
+  nova_car:
+    url: "http://<adresse de la borne>/api/v1/inputs/vehicle"
+    method: post
+    content_type: "application/json"
+    headers:
+      authorization: !secret nova_authorization
+    timeout: 5
+    payload: >-
+      {% set value = states(entity) %}
+      {"{{ field }}": {{ value if is_number(value) else 'null' }}}
+```
+
+Si vous avez déjà une ligne `rest_command:`, n’ajoutez que ce qui est dessous. Redémarrez Home Assistant, puis créez cette automatisation avec vos deux capteurs :
+
+```yaml
+alias: Envoyer ma voiture à Nova en HTTP
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.ma_voiture_batterie
+      - sensor.ma_voiture_autonomie
+    to:
+actions:
+  - action: rest_command.nova_car
+    data:
+      entity: "{{ trigger.entity_id }}"
+      field: "{{ 'soc_pct' if trigger.entity_id == 'sensor.ma_voiture_batterie' else 'range_km' }}"
+mode: queued
+```
+
+Elle envoie une valeur quand elle change, `null` quand elle devient `unavailable` ou `unknown`, et un message après l’autre. En miles, écrivez `range_mi`.
+
+Après un redémarrage de la borne ou un enregistrement de ses réglages, une valeur revient à son prochain changement.
 
 ## Ce que vous voyez
 

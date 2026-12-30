@@ -6,12 +6,12 @@
 
 Nova can show your car’s battery level or range, and stop a charge at 80 % or at 300 km.
 
-Nova does not talk to the car. Something in your home must already know these values, for example the Home Assistant integration of your car, or TeslaMate, and send them over MQTT.
+Nova does not talk to the car. Something in your home must already know these values, for example the Home Assistant integration of your car, or TeslaMate, and send them over MQTT or [over HTTP](#send-the-values-over-http).
 
 ## What you need
 
-- Nova [connected to your MQTT broker](home-meter.md#connect-to-the-broker).
-- One **topic** (a message name) for each value you have. Each message holds only a number.
+- Nova [connected to your MQTT broker](home-meter.md#connect-to-the-broker), or a [token for HTTP](home-meter.md#the-token).
+- Over MQTT, one **topic** (a message name) for each value you have. Each message holds only a number.
 
 | Value | Send | Example |
 |---|---|---|
@@ -25,8 +25,8 @@ All four are optional. Do not send text, a unit or JSON: `62 %` and `{"level": 6
 ## Set the topics
 
 1. In Nova, open **Settings** > **Vehicle** with the installer password.
-2. Enter the topics you have, for example `car/soc` and `car/range`.
-3. With a range topic, choose **km** or **mi**, the unit your messages use. Nova does not convert.
+2. For each value you have, choose **Source** > **MQTT** and enter its topic, for example `car/soc` and `car/range`. For HTTP, choose **HTTP** and see [below](#send-the-values-over-http).
+3. For the range, choose **km** or **mi**, the unit your sender uses. Nova does not convert.
 4. Press **Save**.
 
 Saving makes Nova reconnect to the broker. With load shedding on, charging can pause for a moment.
@@ -104,6 +104,61 @@ actions:
       retain: true
 mode: queued
 ```
+
+## Send the values over HTTP
+
+First [create a token](home-meter.md#the-token), then choose **HTTP** for each value in **Settings** > **Vehicle** and press **Save**. Read the warning about HTTP with the token.
+
+```sh
+curl -X POST http://<charger address>/api/v1/inputs/vehicle \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"soc_pct": 62}'
+```
+
+The fields are `soc_pct` (battery, %), `range_km` or `range_mi` (the unit chosen on the page), `charge_time_left_s` (**seconds**) and `charge_limit_pct` (%). Decimals are accepted. Send `null` when the car no longer gives a value: Nova stops showing it at once.
+
+**Send a value only when it changes.** A repeated old value looks new and can stop a charge too early. Check the value and its age on the page.
+
+### From Home Assistant
+
+Put the token in `secrets.yaml` as [for the meter](home-meter.md#from-home-assistant), and add this to `configuration.yaml`:
+
+```yaml
+rest_command:
+  nova_car:
+    url: "http://<charger address>/api/v1/inputs/vehicle"
+    method: post
+    content_type: "application/json"
+    headers:
+      authorization: !secret nova_authorization
+    timeout: 5
+    payload: >-
+      {% set value = states(entity) %}
+      {"{{ field }}": {{ value if is_number(value) else 'null' }}}
+```
+
+If you already have a `rest_command:` line, add only what is under it. Restart Home Assistant, then create this automation with your two sensors:
+
+```yaml
+alias: Send my car to Nova over HTTP
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.my_car_battery
+      - sensor.my_car_range
+    to:
+actions:
+  - action: rest_command.nova_car
+    data:
+      entity: "{{ trigger.entity_id }}"
+      field: "{{ 'soc_pct' if trigger.entity_id == 'sensor.my_car_battery' else 'range_km' }}"
+mode: queued
+```
+
+It sends a value when it changes, `null` when it becomes `unavailable` or `unknown`, and one message after the other. In miles, write `range_mi`.
+
+After a restart of the charger or a save of its settings, a value comes back at its next change.
 
 ## What you see
 

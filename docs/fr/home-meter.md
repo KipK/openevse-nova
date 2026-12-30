@@ -6,7 +6,7 @@ Ce guide s’adresse à la personne qui configure la domotique. Pour comprendre 
 
 > Contrôlez les mesures avant d’activer le délestage ou la charge solaire.
 
-Dans **Réglages**, utilisez le mot de passe installateur pour [connecter MQTT](#se-connecter-au-broker), puis [choisir les mesures](#choisir-les-mesures). Vérifiez que chaque valeur arrive régulièrement avant de passer à **Délestage** ou **Solaire**.
+Votre domotique peut envoyer les mesures de deux façons : par **MQTT**, ou en **HTTP** (sans broker). Dans **Réglages**, utilisez le mot de passe installateur pour [connecter MQTT](#se-connecter-au-broker) ou [créer un jeton pour HTTP](#envoyer-les-valeurs-en-http), puis [choisir les mesures](#choisir-les-mesures). Vérifiez que chaque valeur arrive régulièrement avant de passer à **Délestage** ou **Solaire**.
 
 ## Quel exemple suivre ?
 
@@ -14,6 +14,7 @@ Dans **Réglages**, utilisez le mot de passe installateur pour [connecter MQTT](
 - [Linky avec Home Assistant](#automatisation-home-assistant) et [adaptation pour les panneaux solaires](#linky-avec-panneaux-solaires)
 - [Batterie ou panneaux avec Home Assistant](#envoyer-les-valeurs-de-batterie-et-de-panneaux-depuis-home-assistant)
 - [Installation sans injection sur le réseau](#zéro-injection)
+- [Envoyer en HTTP, sans MQTT](#envoyer-les-valeurs-en-http)
 
 **MQTT** permet aux appareils d’échanger des messages. Le **broker** les transmet. Chaque mesure a un nom, son **topic**, par exemple `nova/meter/grid_power`. Un message **retenu** est conservé par le broker et renvoyé à la connexion.
 
@@ -53,7 +54,7 @@ Une limite de puissance a besoin de **Puissance réseau**. Une limite de courant
 ## Choisir les mesures
 
 1. Ouvrez **Réglages** > **Mesures**.
-2. Dans chaque ligne utile, saisissez le topic dans **Topic MQTT**, exactement comme il est envoyé. Certaines lignes sont sous **Autres mesures**.
+2. Dans chaque ligne utile, choisissez la **Source** : **MQTT**, puis saisissez le topic dans **Topic MQTT**, exactement comme il est envoyé ; ou [**HTTP**](#envoyer-les-valeurs-en-http). Laissez les autres sur **Désactivée**. Certaines lignes sont sous **Autres mesures**. Vous pouvez mélanger les deux.
 3. Appuyez sur **Enregistrer**. Nova oublie les valeurs et en attend de nouvelles. Si le délestage est activé, la charge se met en pause ou passe à 6 A en attendant.
 
 Chaque ligne affiche ensuite la dernière valeur et son âge, par exemple `La maison consomme 1 240 W du réseau`. Vérifiez : allumez une bouilloire, la puissance doit monter d’environ 2 000 W. Si le sens est inversé, changez le signe là où la valeur est envoyée.
@@ -303,7 +304,8 @@ Nova garde la dernière tension reçue, même si le compteur s’arrête.
 Facultative. Votre domotique peut baisser la limite du délestage, par exemple aux heures pleines. Saisissez dans **Limite de puissance reçue** le **topic** qu’elle utilise, pas un nombre.
 
 - Nova utilise la plus basse entre cette valeur et votre limite. Elle ne peut jamais la relever. `0` met la charge en pause.
-- **Envoyez-la en message retenu.** Nova l’oublie à chaque redémarrage et à chaque enregistrement de **MQTT** ou de **Mesures**, et récupère aussitôt un message retenu.
+- **Par MQTT, envoyez-la en message retenu.** Nova l’oublie à chaque redémarrage et à chaque enregistrement de **MQTT** ou de **Mesures**, et récupère aussitôt un message retenu.
+- **En HTTP, envoyez-la une fois à chaque changement** (`grid_power_limit_w`). Après un redémarrage ou un enregistrement, seule votre limite s’applique jusqu’au prochain envoi. Vous pouvez la renvoyer de temps en temps pour la retrouver plus vite.
 - Elle n’expire jamais : pour revenir à la normale, envoyez votre limite habituelle.
 
 ```sh
@@ -311,6 +313,105 @@ mosquitto_pub -h <broker> -r -t nova/meter/grid_power_limit -m 4000
 ```
 
 Sous **Ce que Nova voit**, dans **Délestage**, la **Limite de puissance appliquée** affiche alors `4 000 W`.
+
+## Envoyer les valeurs en HTTP
+
+Utilisez ceci si vous n’avez pas de broker MQTT, ou si votre émetteur préfère HTTP. Les valeurs, les unités et les signes sont les mêmes qu’en MQTT.
+
+1. [Créez un jeton](#le-jeton).
+2. Dans **Réglages** > **Mesures**, choisissez la **Source** **HTTP** pour chaque valeur envoyée, puis **Enregistrer**. Chaque ligne affiche alors l’adresse et le nom de la valeur (le *champ*).
+3. Envoyez les valeurs, comme ci-dessous.
+4. Vérifiez la ligne : elle affiche la valeur et son âge. Allumez une bouilloire : la puissance réseau doit monter d’environ 2 000 W.
+
+```sh
+curl -X POST http://<adresse de la borne>/api/v1/inputs/measurements \
+  -H "Authorization: Bearer <jeton>" \
+  -H "Content-Type: application/json" \
+  -d '{"grid_power_w": 2300}'
+```
+
+`<adresse de la borne>` est l’adresse que vous tapez pour ouvrir la page Nova, de préférence son adresse IP. La borne répond `{"accepted":true}`.
+
+| Champ | Valeur |
+|---|---|
+| `grid_power_w` | puissance de la maison en W ou VA : positive quand elle vient du réseau, négative quand elle y va |
+| `grid_current_l1_a`, `grid_current_l2_a`, `grid_current_l3_a` | ampères de chaque phase |
+| `grid_voltage_v` | volts, voir [Tension](#tension) |
+| `grid_power_limit_w` | voir [Limite de puissance reçue](#limite-de-puissance-reçue) |
+| `battery_power_w` | positif : la batterie alimente la maison ; négatif : elle se charge |
+| `solar_power_w` | [puissance solaire pour la voiture](#puissance-solaire-pour-la-voiture) |
+
+- **Les décimales sont acceptées** : `2300.5`. Un nombre seul, avec un point, sans guillemets ni unité.
+- **Des W, jamais des kW.** Pour 2,3 kW envoyez `2300`. Si vous envoyez `2.3`, Nova croit que la maison consomme 2 W : le délestage ne protège plus votre disjoncteur général.
+- **Plusieurs valeurs** peuvent partir dans un même message : `{"grid_power_w": 2300, "grid_voltage_v": 231}`. Si l’une est refusée, aucune n’est prise.
+- **Une valeur perdue** : envoyez `null`, par exemple `{"grid_power_w": null}`. Nova réagit alors tout de suite, comme si le compteur s’était arrêté. La dernière tension et la limite de puissance reçue restent utilisées.
+- **À quel rythme** : comme en MQTT, à intervalle fixe, par exemple toutes les 30 secondes, et seulement des valeurs récentes. Si les valeurs s’arrêtent, Nova applique le choix prévu pour un compteur arrêté, après le délai réglé dans **Délestage**.
+- **Pendant une mise à jour du firmware** de la borne, un message peut être refusé. Envoyez le suivant avec une valeur fraîche. Ne gardez jamais une ancienne valeur pour l’envoyer plus tard.
+
+### Le jeton
+
+Le jeton est un long code secret qui permet à un émetteur de donner des valeurs à la borne.
+
+1. Ouvrez **Réglages** > **Accès**. Sous **Jeton HTTP**, appuyez sur **Créer un jeton**.
+2. Saisissez le mot de passe installateur et confirmez.
+3. Appuyez tout de suite sur **Copier** : le jeton n’est affiché qu’une fois.
+
+- Il y a **un seul jeton** pour tous les émetteurs, sans date de fin. Il reste après un redémarrage ou un changement de mot de passe. Une réinitialisation d’usine le supprime.
+- Il ne sert **qu’à envoyer des valeurs**. Il ne peut ni changer un réglage ni commander la charge.
+- **Remplacez le jeton** s’il est perdu ou si quelqu’un a pu le voir. L’ancien cesse aussitôt de marcher : donnez le nouveau à chaque émetteur.
+- **Révoquez le jeton** quand vous n’utilisez plus HTTP. Les valeurs déjà reçues vieillissent comme si l’émetteur s’était arrêté.
+
+HTTP n’est **pas chiffré** : une personne sur votre réseau local peut lire le jeton, le réutiliser ou envoyer de fausses valeurs. Ne l’utilisez que sur un réseau de confiance, et ne l’ouvrez jamais à Internet.
+
+### Depuis Home Assistant
+
+Ceci envoie un capteur toutes les 30 secondes, tel quel. Placez le jeton dans `secrets.yaml`, après le mot `Bearer` :
+
+```yaml
+nova_authorization: "Bearer <jeton>"
+```
+
+Dans `configuration.yaml`, puis redémarrez Home Assistant :
+
+```yaml
+rest_command:
+  nova_grid_power:
+    url: "http://<adresse de la borne>/api/v1/inputs/measurements"
+    method: post
+    content_type: "application/json"
+    headers:
+      authorization: !secret nova_authorization
+    timeout: 5
+    payload: >-
+      {% set value = states('sensor.grid_power') %}
+      {"grid_power_w": {{ value if is_number(value) else 'null' }}}
+```
+
+Puis cette automatisation :
+
+```yaml
+alias: Puissance réseau vers Nova en HTTP
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+conditions:
+  - condition: template
+    value_template: >
+      {{ not has_value('sensor.grid_power')
+         or now() - states.sensor.grid_power.last_reported < timedelta(seconds=90) }}
+actions:
+  - action: rest_command.nova_grid_power
+mode: single
+```
+
+- `sensor.grid_power` doit être **en W**. S’il est en kW, remplacez la dernière ligne de `payload` par `{"grid_power_w": {{ (value | float * 1000) | round(1) if is_number(value) else 'null' }}}`.
+- Le signe du capteur doit être celui du tableau. S’il est inversé, remplacez `value if` par `(value | float * -1) if`.
+- Un capteur `unavailable` ou `unknown` est envoyé comme `null`.
+- Un capteur qui ne donne plus de nouvelles **n’est pas envoyé** : une ancienne valeur ne paraît jamais fraîche. Ne retirez pas cette vérification.
+- `mode: single` ne lance jamais un second envoi tant que le premier est en route, et `timeout: 5` abandonne après 5 secondes.
+- **Pour une autre valeur**, créez une seconde commande et une seconde automatisation sur le même modèle, pour que chaque capteur ait sa propre vérification.
+
+Home Assistant ne signale pas d’erreur quand la borne refuse un message : cherchez `Status code` dans **Paramètres** > **Système** > **Journaux**, et voyez le [Dépannage](troubleshooting.md#valeurs-envoyées-en-http).
 
 ## Valeurs en retard
 

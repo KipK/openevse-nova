@@ -53,6 +53,8 @@ Par exemple, laissez **Solaire** ouverte pour que toute la famille puisse active
 
 Une réinitialisation demande toujours le mot de passe.
 
+Un compteur ou une domotique qui envoie des valeurs en HTTP n’utilise pas ce mot de passe mais un [jeton](home-meter.md#le-jeton), à créer dans **Réglages** > **Accès**.
+
 ## Mettre à jour le firmware
 
 Le firmware, c’est Nova lui-même. Il vous faut le nouveau fichier, terminé par `.bin`, prévu pour votre borne. **N’installez que des fichiers Nova provenant d’une source de confiance.** Nova contrôle le fichier mais ne vérifie pas la signature de l’éditeur. Un autre firmware peut ignorer le courant maximal réglé.

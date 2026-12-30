@@ -4,6 +4,8 @@
 
 Home Assistant can show your charger, and control it if you allow it. Nothing is added until you turn it on.
 
+This page is about showing the charger in Home Assistant. To only send it meter or car values without MQTT, see [Send the values over HTTP](home-meter.md#send-the-values-over-http).
+
 ## Turn it on
 
 You need Home Assistant with its **MQTT** integration, and Nova [connected to the same broker](home-meter.md#connect-to-the-broker).

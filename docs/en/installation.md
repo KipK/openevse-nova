@@ -53,6 +53,8 @@ For example, leave **Solar** open so that everyone at home can turn solar chargi
 
 A factory reset always asks for the password.
 
+A meter or a home automation that sends values over HTTP needs no password but a [token](home-meter.md#the-token), created in **Settings** > **Access**.
+
 ## Update the firmware
 
 The firmware is Nova itself. You need the new firmware file, ending in `.bin`, made for your charger. **Install Nova files only, from a source you trust.** Nova checks the file but does not verify the publisher’s signature. Other firmware may ignore your maximum current.

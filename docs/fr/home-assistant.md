@@ -4,6 +4,8 @@
 
 Home Assistant peut afficher votre borne, et la piloter si vous l’autorisez. Rien n’est ajouté tant que vous ne l’activez pas.
 
+Cette page sert à afficher la borne dans Home Assistant. Pour seulement lui envoyer les valeurs du compteur ou de la voiture sans MQTT, voyez [Envoyer les valeurs en HTTP](home-meter.md#envoyer-les-valeurs-en-http).
+
 ## Activer
 
 Il faut Home Assistant avec son intégration **MQTT**, et Nova [connecté au même broker](home-meter.md#se-connecter-au-broker).
