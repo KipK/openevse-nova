@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: An effect shows a missing network
-Outside physical recovery feedback, with the home network connected the LEDs SHALL be steady; else, with the access point of Nova up, they SHALL blink slowly; else they SHALL blink fast. During physical recovery selection from the 2 s threshold, the LEDs SHALL flash in groups of one for access, two for reset and three while awaiting confirmation, until the selection ends. A fault SHALL always be steady red.
+With the home network connected the LEDs SHALL be steady; else, with the access point of Nova up, they SHALL blink slowly; else they SHALL blink fast. A fault SHALL be steady red whatever the network does. From 2 s of a recovery hold to the end of the gesture, groups of one (access point), two (reset) or three (confirmation) flashes per 2 s SHALL replace this, except in a fault.
 
 #### Scenario: First setup
 - **WHEN** Nova waits on its access point, with or without a phone joined to it
@@ -16,11 +16,11 @@ Outside physical recovery feedback, with the home network connected the LEDs SHA
 - **THEN** the LEDs are steady red
 
 #### Scenario: Physical recovery feedback
-- **WHEN** a hold reaches 2 s, then 10 s, then the reset is armed and awaiting confirmation
-- **THEN** within 1000 ms of each stage the state colour gives one, two, then three short flashes per 2 s respectively at normal brightness, unless a fault requires steady red
+- **WHEN** a hold on the board button reaches 2 s, then 10 s, then the reset is armed and awaits confirmation
+- **THEN** within 1000 ms of each stage the state colour gives one, two, then three flashes per 2 s at normal brightness, unless a fault requires steady red
 
 ### Requirement: The LEDs rest when nothing changes
-A colour change, received front press, required RFID tap, new charger warning, LED setting change or physical recovery selection from 2 s SHALL restore normal brightness. After the rest delay without such events brightness SHALL fall to the rest setting (0 % allowed), capped at normal. Suspend the delay during recovery selection and restart it at the end. Network changes, blinking and time of day SHALL have no effect.
+After the rest delay without a new colour, a press of the front button that Nova receives, a badge tap while RFID is required, a new warning event of the charger or a change of an LED setting, the LEDs SHALL go to the rest brightness, which may be 0 % and SHALL never exceed the normal one. Any of these SHALL bring back the normal brightness for the delay; the network, the blinking and the time of the day SHALL NOT. A recovery gesture SHALL count as one from 2 s of hold to its end.
 
 #### Scenario: Long charge
 - **WHEN** the rest delay is 60 s, the rest brightness 0 % and a charge goes on for 60 s without a change
@@ -48,4 +48,4 @@ A colour change, received front press, required RFID tap, new charger warning, L
 
 #### Scenario: Reset confirmation at night
 - **WHEN** a recovery gesture reaches 2 s while the LEDs rest
-- **THEN** the LEDs wake, stay at normal brightness through the selection and start the rest delay again at its end
+- **THEN** the LEDs stay at normal brightness until the gesture ends, then for the rest delay

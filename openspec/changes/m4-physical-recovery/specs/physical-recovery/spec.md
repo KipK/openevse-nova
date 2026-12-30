@@ -34,34 +34,27 @@ A release after at least 2 s and less than 10 s SHALL request a temporary access
 - **WHEN** the first hold reaches 20 s, the second hold reaches 5 s or the second release is exactly 15 s after arming
 - **THEN** neither action runs and a full new gesture is needed
 
-### Requirement: A physical reset requires a safe pause without a vehicle
-On confirmation Nova SHALL admit reset without a PIN only with a valid image, healthy writable storage, no recovery_required status and an unplugged charger. Require a synced reading at most 1000 ms old in state A or asleep, both vehicle and relay flags clear and no fault. Refuse conflicts with reset, OTA, restart, Wi-Fi join, installer operation or restore without queuing.
+### Requirement: A physical reset requires an unplugged charger
+On confirmation Nova SHALL start a reset without a PIN only with writable storage, readable installer credentials, the controller link up, and a current reading in state A or asleep, without vehicle, closed relay, boot lock or fault. It SHALL refuse, without queuing, during another reset, a firmware update, a pending restart or an installer command to the controller.
 
 #### Scenario: A vehicle or an unknown state
-- **WHEN** confirmation arrives while charging, sleeping with a vehicle, with a closed relay, in fault or with a stale reading
+- **WHEN** confirmation arrives while charging, sleeping with a vehicle, with a closed relay, in fault, with the link down or with a stale reading
 - **THEN** there is no Off request, erase or restart from the gesture
 
 #### Scenario: Operation already running
-- **WHEN** a restore, upload, pending restart or another exclusive operation owns the unit on confirmation
+- **WHEN** an upload, a pending restart, an installer command to the controller or another reset runs on confirmation
 - **THEN** that operation continues and no reset runs even when it finishes
 
 #### Scenario: Credentials require recovery
-- **WHEN** the stored credentials are unreadable or the image is still pending validation
-- **THEN** the gesture cannot erase records or reopen the first claim
+- **WHEN** the stored installer credentials are unreadable
+- **THEN** the gesture erases nothing and does not reopen the first claim
 
-### Requirement: Recovery after an interrupted restore
-A restore interrupted on a previous boot SHALL allow a new physical reset under the same checks, keeping its charge lock until a safe reset takes over.
-
-#### Scenario: Incomplete restore
-- **WHEN** a restore was interrupted, the unit has restarted with charging locked and a new confirmed gesture passes all checks
-- **THEN** the factory reset proceeds without an intervening charge opportunity
-
-### Requirement: A physical erase requires fresh confirmation
-After exclusive admission Nova SHALL apply Off through the normal reset path. Within 10000 ms of the Off reply and before committing to erase it SHALL obtain pause confirmation and a new unplugged reading requested after that reply. A link loss, fault, plug-in, stale state, failed command or timeout during this check SHALL abort without erase, retaining any applied Off. A network reset SHALL still require its usual authorization, PIN and confirmation.
+### Requirement: A physical erase requires a new reading
+Nova SHALL then apply Off and, within 10000 ms of its reply, obtain the confirmed pause and a reading requested after that reply that shows state A or asleep, without vehicle, closed relay, boot lock or fault. A vehicle, a fault, a lost link, a failed command or the timeout SHALL end the reset without erasing, and an Off already applied SHALL stay.
 
 #### Scenario: Link lost after Off
 - **WHEN** Off succeeds but the link goes down, a vehicle is detected or only a reading requested before Off arrives
-- **THEN** no erase is ordered, the latch is released by the deadline and Off stays applied
+- **THEN** nothing is erased, other commands are accepted again by the deadline and Off stays applied
 
 ### Requirement: One ordered factory reset
 Once approved, the physical reset SHALL use the same command latch, erase order, retries, warnings and restart holds as the HTTP factory reset. It SHALL grant no session and SHALL never reveal or replace the password in isolation.

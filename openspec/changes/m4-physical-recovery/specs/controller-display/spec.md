@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The second line gives details in turn
-During physical selection from the 2 s threshold until the selection ends the second line SHALL show the recovery prompt. Otherwise it SHALL rotate known details every 4000 ms in order, showing one continuously or staying blank with none. Details are positive session energy, the next start or end less than 24 h away when the schedule decides it, and the web address. Rotation SHALL stop while the backlight is off.
+The second line SHALL show in turn, 4000 ms each, the details that are known: the energy of the session once above 0, the next start or end of the schedule if it is less than 24 h away and the schedule decides it, and the address of the web page. With one detail it SHALL stay, with none the line SHALL be empty. While the backlight is off, the turn SHALL stop. From 2 s of a recovery hold to the end of the gesture it SHALL show the prompt of the stage instead.
 
 #### Scenario: Schedule off or time unknown
 - **WHEN** the schedule is off or Nova does not know the time
@@ -12,7 +12,7 @@ During physical selection from the 2 s threshold until the selection ends the se
 - **THEN** no start and no end are shown
 
 #### Scenario: Home network lost
-- **WHEN** the home network is lost outside physical selection
+- **WHEN** the home network is lost
 - **THEN** its address is no longer shown; while the access point of Nova is up, `192.168.4.1` is
 
 #### Scenario: Nobody there
@@ -20,15 +20,15 @@ During physical selection from the 2 s threshold until the selection ends the se
 - **THEN** the second line does not change
 
 #### Scenario: Choosing recovery
-- **WHEN** Nova owns the display and a recovery hold reaches 2 s, then 10 s, then awaits confirmation
-- **THEN** unless a display command just failed, within 3000 ms of each sustained stage the second line prompts to release for Wi-Fi, release to arm reset, then confirm reset in the chosen language, and details resume within 3000 ms of the end
+- **WHEN** Nova writes the display and a recovery hold reaches 2 s, then 10 s, then awaits confirmation
+- **THEN** unless a display command just failed, within 3000 ms of each stage that lasts the line says to release for Wi-Fi, to release to arm the reset, then to confirm it, in the chosen language with the backlight on, and the details are back within 3000 ms of the end
 
 #### Scenario: Fault during the prompt
-- **WHEN** the controller reports a fault while a recovery prompt is visible
+- **WHEN** the controller reports a fault while a recovery prompt is shown
 - **THEN** the controller takes the display as usual
 
 ### Requirement: The RFID pause is named
-When Nova writes the display, the first line SHALL distinguish a badge wait from an access failure ahead of an automatic wait for sun or schedule. Existing fault, temperature, Off and user pause indications SHALL keep precedence. The second line SHALL keep its normal rotation except while it shows a physical recovery prompt. A tap SHALL wake the backlight with the LEDs.
+When Nova writes the display, the first line SHALL distinguish a badge wait from an access failure ahead of an automatic wait for sun or schedule. Existing fault, temperature, Off and user pause indications SHALL keep precedence. The second line SHALL keep its normal rotation, except for a recovery prompt. A tap SHALL wake the backlight with the LEDs.
 
 #### Scenario: Waiting for two things
 - **WHEN** RFID and schedule alone hold the pause
@@ -53,7 +53,3 @@ When Nova writes the display, the first line SHALL distinguish a badge wait from
 #### Scenario: Unknown badge at the charger
 - **WHEN** Nova is showing the badge prompt and an unknown badge is presented
 - **THEN** the first line says the badge is unknown for 5 s unless superseded by a new tap or a higher priority state, then returns to the prompt
-
-#### Scenario: Recovery during a badge wait
-- **WHEN** Nova is waiting for a badge and a recovery prompt is active
-- **THEN** the first line still reports the badge wait, the second shows recovery instructions and rotation resumes when selection ends
