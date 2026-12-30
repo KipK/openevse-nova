@@ -249,17 +249,18 @@ def test_scenario_scan_under_way(image, chip, workdir):
             print(f"attempt {attempt}: asked {asked}, scan {done}, up {up}, answer {answer.get('status', answer)}")
             if inside:
                 end, took = inside[0]
-                # The 500 ms left for the answer, then the radio change, which takes about 460 ms by itself: a
-                # bound of 500 ms would pass without the grace. 962 ms measured.
-                assert up - end >= 900, "the radio changed before the scan's answer could leave"
+                # The 500 ms left for the answer, then the radio change: about 460 ms by itself the first time (962 ms
+                # measured, and a bound of 500 ms would pass without the grace), 1 ms the next ones (501 ms measured).
+                assert up - end >= (900 if attempt == 1 else 490), "the radio changed before the scan's answer could leave"
                 assert answer.get("status") == 200 and answer["doc"]["networks"], answer
                 FIGURES["scan"] = {"attempt": attempt, "scan_ms": took, "asked_before_scan_end_ms": end - asked,
                                    "ap_up_after_scan_end_ms": up - end}
                 break
-            # Aim again: earlier when the release came before the scan, later when after it.
+            # Aim again: send the request earlier when the release came before the scan, later when after it. By 0.5 s
+            # at most: the radio change can hold a request back for seconds, which tells nothing of the next one.
             if done:
                 end, took = done[0]
-                lead_s += (asked - (end - took // 2)) / 1000
+                lead_s += min(max((end - took // 2 - asked) / 1000, -0.5), 0.5)
                 lead_s = min(max(lead_s, -1.0), hold_s - 0.5)
             # Let the window end and the station come back before the next try.
             unit.seen(STATION_ONLY, attempt + 1)

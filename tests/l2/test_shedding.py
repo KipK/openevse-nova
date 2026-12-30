@@ -790,10 +790,12 @@ def test_scenario_reset_without_a_note(unit, case):
 def test_scenario_boot_lock_released_during_a_shedding_stop(unit):
     """`charge-control` "Nova releases the boot lock during every pause": the controller reboots during the stop and comes
     back awake and locked. Nova pauses it again, then releases the lock with the gate still closed, wakes nothing, and
-    notes its pause again. The `$AB` is lost: Nova only sees the lock flag."""
+    notes its pause again. The `$AB` is lost: Nova only sees the lock flag. So are the `$AT` of the wake: a real controller
+    sends none before its lock is released, and Nova's pause would then sometimes leave before it handles the reboot."""
     relay, emu = unit["relay"], ChainEmu(unit)
     _noted_stop(unit)
     start, mark = len(emu_log(unit)), relay.ms(time.monotonic())
+    assert _control(unit["relay_ctl"], "cut 1") == "ok"
     assert _control(unit["relay_ctl"], "reboot lock no-ab") == "ok"
     sim_post(unit, "/api/evse/enable")
     relay.wait("FS", mark, 20)
