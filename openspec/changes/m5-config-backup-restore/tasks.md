@@ -65,8 +65,10 @@
 
   2026-12-30, on 3a164c62, rebased on main 4509412e: every area passes (soak, host, ui, firmware, help, L2 smokes). `release esp32` 1,398,112 B, gate 1,422,864 B. Two Chromium tests ran out of time beside the host tests, and passed alone. This image is on the dev board and the test charger, settings unchanged by the update.
 
+  2026-12-30, section on the Firmware page, image 12eb2a84 (1,398,272 B): firmware, soak and help pass on 12eb2a84; host, ui and L2 on 3d995a7e, which only adds a lint fix with the same `app.js` and a correction of a random test. The first run had failed on these two.
+
 ## 3. Owner checks
 
 - [ ] 3.1 [L3] On the test charger, in Off: download, change a schedule and a light setting, restore, and read them back. The login, the broker and the badges are unchanged.
 
-  2026-12-30, dev board with a simulated controller, image 3a164c62: the owner downloaded, changed a setting and restored it in Off, fine. They asked for the Firmware page instead of Access, and for a clearer sentence when nothing differs. Left: the same on the test charger with the new page, and the login, the broker and the badges read back.
+  2026-12-30, dev board with a simulated controller, image 3a164c62: the owner downloaded, changed a setting and restored it in Off, fine. They asked for the Firmware page instead of Access, and for a clearer sentence when nothing differs. With 12eb2a84 they accepted the new place, the sentence and the unlock button. The owner also installed it on their own charger, from the upstream firmware. Left: the same on the test charger with the new page, and the login, the broker and the badges read back.
