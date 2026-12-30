@@ -25,7 +25,7 @@ None.
 
 ## Safety impact
 
-A restore can change the meter that load shedding reads, its limits, or turn it off. It gives no authority that the installer does not have on the pages: every value passes the checks and the access rules of its own resource. The page asks for mode Off before it writes and stops if the mode changes, warns when load shedding goes off or its inputs change, and never leaves Off by itself. The circuit is compared, never written. Load shedding is written first when the file turns it on, last when the file turns it off. Design and safety reviews come before the implementation is merged.
+A restore can change the meter that load shedding reads, its limits, or turn it off. It gives no authority that the installer does not have on the pages: every value passes the checks and the access rules of its own resource. The page asks for mode Off before it writes and stops if the mode changes, warns when load shedding goes off, lists each input that changes, and never leaves Off by itself. The circuit is compared, never written. Load shedding is written first when the file turns it on, last when the file turns it off. Design and safety reviews come before the implementation is merged.
 
 ## Out of scope
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseAst } from 'vite';
 import { shortenKeys } from '../scripts/message-keys.mjs';
 
-const keys = ['backup.title', 'warning.clock', 'warning.none', 'scan.found.one', 'scan.found.other', 'limit.max_hint', 'charge.on'];
+const keys = ['limit.max', 'backup.title', 'warning.clock', 'warning.none', 'scan.found.one', 'scan.found.other', 'limit.max_hint', 'charge.on'];
 const run = (code: string) => shortenKeys(code, parseAst(code), keys);
 
 describe('short message keys', () => {
@@ -20,6 +20,7 @@ describe('short message keys', () => {
     ['an ending in a template', 'const en={"limit.max_hint":1};t(`${name}_hint`)'],
     ['the middle of a name', 'const en={"charge.on":1};t(`charge.${state}`)'],
     ['a name with an optional ending', 'const en={"charge.on":1,"charge.on_hint":2};t(`charge.on${more?"_hint":""}`)'],
+    ['a whole name', 'const en={"limit.max":1,"limit.max_hint":2};const key="limit.max";t(key);t(`${key}_hint`)'],
     ['a plural', 'const en={"scan.found.one":1,"scan.found.other":2};t("scan.found",{count})'],
   ])('keeps a key built from %s', (_, code) => {
     expect(run(code)).toBe(code);

@@ -356,16 +356,17 @@ describe('on Access', () => {
   });
 
   it('stops when the charger is lost', async () => {
-    fake.http.on('PUT', pathOf('measurements'), json(200, {}, 20_000));
+    fake.http.on('PUT', pathOf('measurements'), json(200, {}, 500));
     await start();
     await unlock();
     await choose(twoSections());
     await fireEvent.click(restore());
     await settle();
     fake.ws.last.drop();
-    await advance(60_000);
+    await advance(500);
     await settle();
     expect(writes()).toEqual(['measurements']);
+    expect(text()).toContain(t('backup.stopped', { page: t('nav.display'), why: t('auth.not_sent') }));
   });
 
   it('sends once for two presses', async () => {
@@ -406,7 +407,10 @@ describe('on Access', () => {
     await fireEvent.click(restore());
     await settle();
     await press('auth.lock');
+    await advance(5000);
+    await settle();
     await unlock();
+    expect(input()).not.toBeNull();
     await advance(5000);
     await settle();
     expect(writes()).toEqual(['measurements']);
@@ -438,7 +442,7 @@ describe('on Access', () => {
     await fireEvent.click(restore());
     await settle();
     expect(text()).toContain(t('nav.measurements'));
-    expect(text()).toContain(t('system.save_unknown'));
+    expect(text()).toContain(t('installer.action_unknown'));
     await advance(30_000);
     expect(writes()).toEqual(['measurements']);
   });
@@ -466,6 +470,42 @@ describe('on Access', () => {
     await settle();
     expect(writes()).toEqual(['measurements']);
     expect(input()).toBeNull();
+  });
+
+  it('says that a read failed, and sends nothing', async () => {
+    await start();
+    await unlock();
+    fake.http.on('GET', pathOf('vehicle'), networkError(), json(200, docs.vehicle), networkError());
+    await choose(twoSections());
+    expect(text()).toContain(t('system.read_failed'));
+    await choose(twoSections());
+    await press('backup.restore');
+    expect(text()).toContain(t('system.read_failed'));
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses the file when the circuit changed after the list', async () => {
+    await start();
+    await unlock();
+    await choose(twoSections());
+    docs.limits.max_current_ma = 16000;
+    await press('backup.restore');
+    expect(text()).toContain(t('backup.circuit'));
+    expect(writes()).toEqual([]);
+  });
+
+  it('forgets the file when the page is left before confirming', async () => {
+    await start();
+    await unlock();
+    await choose(twoSections());
+    for (const hash of ['#settings', '#access']) {
+      history.replaceState(null, '', hash);
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      await settle();
+    }
+    expect(input()).not.toBeNull();
+    expect(screen.queryByRole('button', { name: t('backup.restore') })).toBeNull();
+    expect(writes()).toEqual([]);
   });
 
   it('forgets the first file when another is chosen', async () => {

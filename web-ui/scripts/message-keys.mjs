@@ -22,9 +22,14 @@ export function shortenKeys(code, program, keys) {
     for (const name in node) if (typeof node[name] === 'object') walk(node[name], node);
   })(program);
   const built = [...parts].filter(part => part.length > 1);
+  /** Whether the code may build this key, or another one from it. */
+  function mayBeBuilt(key) {
+    return /\.(one|other)$/.test(key)
+      || built.some(part => key.startsWith(part) || key.endsWith(part) || known.has(key + part));
+  }
   const names = new Map();
   for (const { key } of uses) {
-    if (names.has(key) || /\.(one|other)$/.test(key) || built.some(part => key.startsWith(part) || key.endsWith(part))) continue;
+    if (names.has(key) || mayBeBuilt(key)) continue;
     // Never a whole number, that an object would sort first: the French texts follow the order of the table.
     names.set(key, '~' + names.size.toString(36));
   }

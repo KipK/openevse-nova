@@ -3,7 +3,7 @@
   import InstallerForm from './InstallerForm.svelte';
   import { compare, readUnit, sections, toFile, write, type Change } from './lib/backup';
   import { t } from './lib/i18n.svelte';
-  import { installerError, installerWriteError } from './lib/system.svelte';
+  import { installerError, installerWriteError, uncertain } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   // The settings as a file, and back. The file lives in this component only, which goes with the page and with the session.
@@ -34,6 +34,7 @@
     link.href = URL.createObjectURL(new Blob([toFile(unit)]));
     link.download = `${connection.info?.hostname ?? 'nova'}-${new Date().toISOString().slice(0, 10)}.json`;
     if (!gone) link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
     return '';
   });
 
@@ -50,11 +51,12 @@
 
   const choose = (event: Event & { currentTarget: HTMLInputElement }) => {
     const input = event.currentTarget;
-    changes = [];
+    const [file] = input.files!;
+    // The same file can be chosen again.
+    input.value = '';
     void run(async () => {
-      text = await input.files![0].text();
-      // The same file can be chosen again.
-      input.value = '';
+      changes = [];
+      text = await file.text();
       return list();
     });
   };
@@ -84,7 +86,7 @@
         await write(connection.api, change);
       } catch (reason) {
         const error = installerError(reason);
-        const why = t(installerWriteError(error), { count: Number(error.details.over_bytes) || 0 });
+        const why = t(uncertain(error) ? 'installer.action_unknown' : installerWriteError(error), { count: Number(error.details.over_bytes) || 0 });
         return stop(change, `${why} ${error.details.field ?? ''}`);
       }
     }

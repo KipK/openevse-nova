@@ -58,7 +58,7 @@ The page never changes the mode. It ends with: check the measurements, then choo
 
 Existing labels are used (names of the pages, refusals). Fields are shown under their name in the file (`power_limit_w: 9000 → 6000`): a table of translated names would cost about as much as the rest, for a list that the installer reads once. The limit is not raised without the owner.
 
-Measured: the first page cost 2,341 B where 1,244 B were left. Without its introduction, Cancel, Try again and second warning it costs 1,907 B. The rest comes from the build, which shortens the message keys (`web-ui/scripts/message-keys.mjs`): a key was shipped in full in the table and at each use. A key that the code may build from parts keeps its name, so no text can go missing. Gain: about 950 B. The change ends at +1,011 B, with 233 B left.
+Measured: the first page cost 2,341 B where 1,244 B were left. Without its introduction, Cancel, Try again and second warning it costs 1,907 B. The rest comes from the build, which shortens the message keys (`web-ui/scripts/message-keys.mjs`): a key was shipped in full in the table and at each use. A key that the code may build with `+` or a template keeps its name; the browser tests run on the result. Gain: about 950 B. The change ends at +1,021 B, with 223 B left.
 
 ## Risks / Trade-offs
 
@@ -68,6 +68,7 @@ Measured: the first page cost 2,341 B where 1,244 B were left. Without its intro
 | Cut within 30 s after the end | The schedule and the permanent limit may be the old ones. The comparison shows it |
 | Answer lost | Said as unknown, nothing sent again |
 | Someone leaves Off on another device during the restore | The page stops at the next state. Each section in force passed its own checks |
+| Off ends, or Access is left, while a write waits behind another request of the page | That one write may still go. It passes the checks of its own resource; no other follows |
 | Another installer edits meanwhile | Seen at step 3. In the second that follows, the last write wins, as between two open pages today |
 | A topic moves from the vehicle to the measurements, or a topic is under the base topic of this charger | 422 that names the field. Clear it on its page, then restore again |
 | Firmware just updated | 409 `image_not_confirmed` with its usual sentence for shedding, solar, measurements and vehicle. The restore stops there; a section sent before is stored |
@@ -77,6 +78,6 @@ Measured: the first page cost 2,341 B where 1,244 B were left. Without its intro
 | Phone: connection suspended while the file is chosen | The comparison fails and says so. Choose the file again |
 | The measurements change while a power limit is received | Saving the measurements forgets the received limit, as on their page. Only the configured limit applies until it is sent again (MQTT gives a retained one back at once). The guide says so |
 | New voltage saved but Nova not restarted | The circuit check compares the stored voltage; the old one is in use until the restart. The guide says to restart |
-| A valid file with the wrong meter | The list and the warning show it. No software can tell |
+| A valid file with the wrong meter | The list shows it, and the last message asks to check the measurements. No software can tell |
 
-**Invariants.** I1. No request is sent to write before the confirmation of the list shown. I2. The file and the restore never carry a password, a token, a badge, an access rule, the network, the broker or the circuit limits. I3. The restore never changes the mode, and writes nothing while the last state received is not Off. I4. No write is sent twice for one confirmation.
+**Invariants.** I1. No request is sent to write before the confirmation of the list shown. I2. The file and the restore never carry a password, a token, a badge, an access rule, the network, the broker or the circuit limits. I3. The restore never changes the mode, and starts no write while the last state received is not Off. I4. No write is sent twice for one confirmation.

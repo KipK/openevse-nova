@@ -36,11 +36,11 @@
 
 - [x] 1.5 [L1] The build shortens the message keys (D5). Tests: same name in the table and its uses, keys built from parts kept, order of the table kept. The browser tests run on the built page.
 
-  2026-12-30: check without error, 1,335 tests, all pass. UI 130,839 B, +1,011 B, 233 B left. The browser tests found two faults that the unit tests cannot see: a key that is whole and also the start of a built one lost its text, and the page had no style without the shared form. Both are fixed, the first with a test. The Chromium tests all passed at their last run, in several runs since the fixes; the whole series runs again in 2.3.
+  2026-12-30: check without error, 1,339 tests, all pass, after the review fixes. UI 130,849 B, +1,021 B, 223 B left. The browser tests found two faults that the unit tests cannot see: a key that is whole and also the start of a built one lost its text, and the page had no style without the shared form. Both are fixed, the first with a test. The whole Chromium series passes: 183 tests.
 
 ## Safety self-check (1.1, 1.2)
 
-1. Check then use: the settings are read again after the confirmation, and the mode is checked before each write. The page knows the last state received only (I3); each write is checked and stored whole by the charger.
+1. Check then use: the settings are read again after the confirmation, and the mode is checked when each write is queued (a write that waits behind another request may still go, see the risks). The page knows the last state received only (I3); each write is checked and stored whole by the charger.
 2. Await points: after each one, `gone` and the mode are checked again before the next write.
 3. Cancellation and drop: leaving or locking Access destroys the component and sets `gone`; the write under way ends, no other starts.
 4. Partial failure: the sections sent stay, the others are as before; the order of D4 keeps load shedding on.
@@ -50,7 +50,17 @@
 ## 2. Guides and reviews
 
 - [x] 2.1 The guides in both languages: what the file holds and does not, replacing a board, what to do after a stop, check the measurements before leaving Off. Check: `npm run check` (links and help).
-- [ ] 2.2 One code review by an agent that did not write the page, and one safety review of the diff. Close the high findings. Map I1 to I4 to their tests here.
+- [x] 2.2 One code review by an agent that did not write the page, and one safety review of the diff. Close the high findings. Map I1 to I4 to their tests here.
+
+  Code and safety review, 2026-12-30: no high finding. Fixed: a lost answer is said as unknown (it pointed to settings that the page does not show), the rule of the short keys also keeps a whole name that gets an ending, the file input is emptied at once, two tests that could not fail, four missing tests, two outdated sentences. A write already queued when Off ends: accepted, in the risks.
+
+  | Invariant | Tests (`web-ui/test/backup.test.ts`) |
+  |---|---|
+  | I1 | "shows the changes and says that load shedding goes off", "shows the list again when the charger changed meanwhile", "forgets the file when locked", "… when the page is left before confirming", "refuses the file when the circuit changed after the list"; `e2e/backup.spec.ts` |
+  | I2 | "downloads the settings, and nothing private or live" (exact reads), "refuses the section …", "restores in Off" (exact writes) |
+  | I3 | "waits for Off", "stops when the mode changes", "stops when the charger is lost", "stops when the page is left", "stops when the session ends" |
+  | I4 | "sends once for two presses", "says that a lost answer is unknown", "stops at a refusal" |
+
 - [ ] 2.3 [L1] `tools/check.sh` on the merged tree, with the size of `release esp32` recorded here.
 
 ## 3. Owner checks
