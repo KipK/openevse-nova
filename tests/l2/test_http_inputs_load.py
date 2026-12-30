@@ -1,0 +1,376 @@
+"""L2: senders that report every second or faster (change `m3-http-inputs`, task 4.5; spec `http-inputs` "Sustained feed",
+"Fast senders" and "Volatile ingestion", design I6 and the connections of D1), on `test_reset.chain_unit` (esp-emu with the
+`test` image, nova-rapi-relay `--augment`, the OpenEVSE_Emulator simulator) with a Mosquitto broker on the host.
+
+1. `test_scenario_report_each_second_on_an_idle_unit`: no vehicle, one client that keeps its connections, one report per
+   second for 60 s: every 200 read although Nova closes after each, no flash operation, the `nvs` bytes unchanged. That a
+   restart empties the readings is in `test_http_inputs.py`.
+2. `test_scenario_fast_senders_and_a_pause`: four event streams, two such clients every 500 ms, a pause.
+3. `test_scenario_load_and_an_off`: a charge with the same streams, two idle clients that take a connection each, a sender
+   per second, accepted and refused reports back to back, a value per second on four MQTT topics and user commands, for
+   60 s; then mode Off under that load. Only one of the seven connections is free: a refused one is tried again, as a
+   real client does, and the time to an answer counts the tries.
+
+Oracles: the pilot (`$SC`, `$FS` at the relay), the stores of the console, the worst RAPI gap, the pulses at the relay,
+the lowest free heap. Figures in `artifacts/http-inputs-load/figures.txt`.
+
+`NOVA_L2_SOAK=1` (manual, never in CI) makes the reports of 1 and the load of 3 last 600 s instead of 60. L2 evidence
+only: the sockets the host sees are esp-emu's forwarder, not a network. Switched on by NOVA_L2_MQTT=1 (with HTTP,
+CONTROL and AUGMENT), esp32s3 only.
+"""
+import http.client
+import itertools
+import json
+import os
+import select
+import shutil
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import test_solar
+from console_support import JSON, api, emu_log, pytest_missing, sim, stats, stats_reset, wait_kind
+from http_input_support import METER, OK, code, issue, report, sources
+from mqtt_support import (STACK_BOUND, TOPICS, Broker, Feeder, main_stack_high_water, nvs_args, readings_of, wait_state)
+from ota_chain import ChainEmu, relay_state, sim_state, wait_lock_released
+from shedding_support import Relay, wait_uptime
+from test_flash_churn import DROPPED, OFF_STORED_BOUND_MS, stored_after, stores
+from test_http import STATION, http_request, wait_until
+from test_mqtt_off_store import _Stream
+from test_reset import BANNER, CHARGE_WAIT_S, chain_unit
+from test_shedding import ASLEEP
+from ws_client import HandshakeRefused
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
+    pytest.mark.skipif(os.environ.get("NOVA_L2_CONTROL") != "1", reason="NOVA_L2_CONTROL not set"),
+    pytest.mark.skipif(os.environ.get("NOVA_L2_MQTT") != "1", reason="NOVA_L2_MQTT not set"),
+]
+
+FEED_S = 600 if os.environ.get("NOVA_L2_SOAK") == "1" else 60
+STREAMS = 4
+HEAP_FLOOR = 32 * 1024  # `HEAP_FLOOR_BYTES` of http.rs
+MODE, PAUSE, RESUME = "/api/v1/commands/mode", "/api/v1/commands/pause", "/api/v1/commands/resume"
+PERMANENT = "/api/v1/commands/permanent-limit"
+OVER_HTTP = ("grid_power", "battery_power")
+OVER_MQTT = {k: v for k, v in TOPICS.items() if k != "grid_power_topic"}
+
+
+def _artifacts() -> Path:
+    return Path(os.environ.get("NOVA_L2_ARTIFACTS", Path(__file__).parent / "artifacts")) / "http-inputs-load"
+
+
+def _figures(name: str, figures: dict) -> None:
+    line = f"4.5 {name}: {json.dumps(figures, sort_keys=True)}"
+    print(line)
+    with (_artifacts() / "figures.txt").open("a") as f:
+        f.write(line + "\n")
+
+
+@pytest.fixture(scope="module")
+def unit():
+    if shutil.which("docker") is None:
+        pytest_missing("docker not on PATH")
+    shutil.rmtree(_artifacts(), ignore_errors=True)
+    _artifacts().mkdir(parents=True)
+    with Broker() as broker:
+        args, secrets = nvs_args(broker)
+        with chain_unit(Path(os.environ.get("NOVA_L2_IMAGE", "")), _artifacts() / "chain", emu_timeout="7200s",
+                        nvs_args=tuple(args), secrets=secrets or None) as unit:
+            issue(unit)
+            sources(unit, OVER_HTTP, **OVER_MQTT)
+            wait_state(unit, "connected", 90)
+            unit.update(broker=broker, relay=Relay(unit))
+            yield unit
+
+
+class _Clock(threading.Thread):
+    """Calls `step()` every `period_s` until `stop()`, which gives back what an exception of it was."""
+
+    def __init__(self, period_s: float, step):
+        super().__init__(daemon=True)
+        self.period_s, self.step = period_s, step
+        self.halt, self.error = threading.Event(), None
+        self.start()
+
+    def run(self) -> None:
+        due = time.monotonic()
+        while not self.halt.wait(max(0.0, due - time.monotonic())):
+            try:
+                self.step()
+            except Exception as e:  # noqa: BLE001 - raised by `stop()`
+                self.error = e
+                return
+            due = max(due + self.period_s, time.monotonic())
+
+    def stop(self) -> None:
+        self.halt.set()
+        self.join(timeout=30)
+        if self.error:
+            raise self.error
+
+
+class _KeepAlive:
+    """A sender that asks for keep-alive and would send every report on one connection, as a pool of a real client does: it
+    opens another only once an answer said `Connection: close`. A connection that fails is never hidden: `failed` holds
+    each one, and the report is sent again. That Nova does close is in `test_api_routes.py`."""
+
+    def __init__(self, unit):
+        self.unit = unit
+        self.conn = http.client.HTTPConnection("127.0.0.1", unit["port"], timeout=10)
+        self.sent = self.accepted = self.told_to_close = 0
+        self.failed: list[str] = []
+        self.ms: list[float] = []
+
+    def step(self) -> None:
+        self.sent += 1
+        started = time.monotonic()
+        while True:
+            try:
+                status, body = self._post()
+                break
+            except (OSError, http.client.HTTPException) as e:
+                self.failed.append(repr(e))
+                self.conn.close()
+                assert time.monotonic() - started < 30, f"no answer in 30 s: {self.failed[-3:]}"
+                time.sleep(0.1)
+        self.ms.append((time.monotonic() - started) * 1000)
+        assert (status, body) == OK, (status, body)
+        self.accepted += 1
+
+    def _post(self) -> tuple[int, dict]:
+        self.conn.request("POST", METER, body=json.dumps({"grid_power_w": 1000 + self.sent}).encode(), headers={
+            **JSON, "Host": STATION, "Connection": "keep-alive", "Authorization": f"Bearer {self.unit['token']}"})
+        response = self.conn.getresponse()  # drops the connection of an answer that says `close`
+        body = json.loads(response.read())
+        self.told_to_close += self.conn.sock is None
+        return response.status, body
+
+    def figures(self) -> dict:
+        ordered = sorted(self.ms)
+        return {"sent": self.sent, "accepted": self.accepted, "told_to_close": self.told_to_close,
+                "failed_connections": len(self.failed), "ms_median": round(ordered[len(ordered) // 2]),
+                "ms_max": round(ordered[-1])}
+
+
+def test_scenario_report_each_second_on_an_idle_unit(unit, monkeypatch):
+    """"Sustained feed" and "A sender never holds a connection" for one client; every answer is read and the POST after
+    each closed connection works."""
+    monkeypatch.setattr(test_solar, "_artifacts", _artifacts)
+    wait_kind(unit, "charging", CHARGE_WAIT_S)
+    wait_lock_released(ChainEmu(unit))
+    sim(unit, "/api/ev/disconnect")
+    wait_kind(unit, "disconnected", 30)
+    # The session that ends is written, and the energy total with it.
+    wait_uptime(unit, stats(unit)["uptime_ms"] + 15_000)
+    sender = _KeepAlive(unit)
+    sender.step()
+    ops, nvs = test_solar._flash(unit, "nvs-before")
+    offset, start_ms = len(emu_log(unit)), stats(unit)["uptime_ms"]
+    clock = _Clock(1.0, sender.step)
+    try:
+        for fed_s in range(60, FEED_S + 1, 60):  # `wait_uptime` gives up after 120 s
+            wait_uptime(unit, start_ms + fed_s * 1000, step_s=1)
+    finally:
+        clock.stop()
+    ops_after, nvs_after = test_solar._flash(unit, "nvs-after")
+    figures = {**sender.figures(), "flash_ops": ops_after - ops, "heap_min_free": stats(unit)["heap"]["min_free"]}
+    _figures("idle feed", figures)
+    assert sender.accepted == sender.told_to_close == sender.sent >= FEED_S * 0.9, figures
+    assert not sender.failed, (figures, sender.failed)
+    assert ops_after == ops and nvs_after == nvs and stores(emu_log(unit)[offset:]) == [], figures
+    assert readings_of(unit)["grid_power"]["value_milli"] == (1000 + sender.sent) * 1000
+    assert BANNER not in emu_log(unit)[offset:]
+
+
+def _answered(call, tries: list[str]) -> tuple[int, dict | None]:
+    """`call()` until it is answered; a refused or cut connection is tried again 100 ms later, noted in `tries`."""
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return call()
+        except (OSError, http.client.HTTPException) as e:
+            tries.append(repr(e))
+            assert time.monotonic() < deadline, f"no answer in 30 s: {tries[-3:]}"
+            time.sleep(0.1)
+
+
+def _streams(unit) -> list[_Stream]:
+    """The four event streams, once those of an earlier test are given up."""
+    out: list[_Stream] = []
+
+    def opened():
+        try:
+            out.append(_Stream(unit["port"]))
+        except HandshakeRefused:
+            pass
+        return len(out) == STREAMS
+
+    wait_until(opened, timeout_s=30, what="four event streams", step_s=0.3)
+    return out
+
+
+def _charge_again(unit) -> None:
+    sim(unit, "/api/ev/connect")
+    sim(unit, "/api/ev/request_charge")
+    wait_kind(unit, "charging", CHARGE_WAIT_S)
+
+
+def test_scenario_fast_senders_and_a_pause(unit):
+    """"Fast senders": every report of both is answered and closed, and a pause commanded in the middle of them is
+    answered and on the wire within 2 s."""
+    _charge_again(unit)
+    streams = _streams(unit)
+    senders = [_KeepAlive(unit) for _ in range(2)]
+    clocks = [_Clock(0.5, s.step) for s in senders]
+    tries: list[str] = []
+    try:
+        time.sleep(15)
+        mark, asked = unit["relay"].ms(time.monotonic()), time.monotonic()
+        assert _answered(lambda: api(unit, "POST", PAUSE, {}), tries)[0] == 200
+        answer_ms = (time.monotonic() - asked) * 1000
+        fs_ms = unit["relay"].wait("FS", mark, 10) - mark
+        time.sleep(10)
+    finally:
+        for clock in clocks:
+            clock.stop()
+        ended = [s.ended for s in streams]
+        for s in streams:
+            s.close()
+    _figures("fast senders", {"senders": [s.figures() for s in senders], "pause_answer_ms": round(answer_ms),
+                              "pause_fs_ms": round(fs_ms), "pause_tries": 1 + len(tries)})
+    assert ended == [None] * STREAMS, ended
+    for s in senders:
+        assert s.accepted == s.told_to_close == s.sent >= 45 and not s.failed, (s.figures(), s.failed)
+    assert answer_ms <= 2000 and fs_ms <= 2000, (answer_ms, fs_ms, tries)
+    wait_until(lambda: sim_state(ChainEmu(unit)) == ASLEEP, timeout_s=10, what="the controller asleep")
+    wait_until(lambda: api(unit, "POST", RESUME, {})[0] == 200, timeout_s=45, what="a resume accepted", step_s=2)
+    wait_kind(unit, "charging", CHARGE_WAIT_S)
+
+
+class _Idle:
+    """A client that opens a connection, sends nothing and opens the next one when Nova closes it."""
+
+    def __init__(self, port: int):
+        self.port, self.sock = port, None
+
+    def step(self) -> None:
+        if self.sock and select.select([self.sock], [], [], 0)[0]:
+            self.close()
+        if not self.sock:
+            self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+
+    def close(self) -> None:
+        if self.sock:
+            self.sock.close()
+            self.sock = None
+
+
+REFUSED = [  # (body, token, the answer)
+    (b'{"grid_power_w":1,"grid_voltage_v":230}', None, (422, "invalid_field")),
+    (b'{"grid_power_w":1}', "0" * 64, (401, "unauthorized")),
+    (b'{"grid_power_w":1,"unknown":2}', None, (400, "invalid_body")),
+    (b'{"battery_power_w":500001}', None, (422, "invalid_field")),
+    (b'{"grid_power_w":1' + b" " * 1024 + b"}", None, (413, "body_too_large")),
+]
+
+
+def test_scenario_load_and_an_off(unit):
+    """Module docstring, 3. The limits a user sets while the load runs reach the pilot, nothing but the user's settings and
+    the energy total is stored, no pulse is late, and the Off is stored within 1000 ms and pauses the charge."""
+    port, relay = unit["port"], unit["relay"]
+    offset, before = len(emu_log(unit)), relay_state(ChainEmu(unit))
+    stats_reset(unit)
+    streams = _streams(unit)
+    idle = [_Idle(port) for _ in range(2)]
+    sender = _KeepAlive(unit)
+    feeder = Feeder(unit["broker"], list(OVER_MQTT.values()))
+    answers = {"accepted": 0, "refused": 0}
+    cuts: list[str] = []
+    numbers, bad = itertools.count(1), itertools.cycle(REFUSED)
+
+    def accepted() -> None:
+        body = {"battery_power_w": -next(numbers)}
+        answer = _answered(lambda: report(unit, body), cuts)
+        assert answer == OK, answer
+        answers["accepted"] += 1
+
+    def refused() -> None:
+        body, token, expected = next(bad)
+        answer = _answered(lambda: report(unit, body, token=token), cuts)
+        assert code(answer) == expected, (body[:60], answer)
+        answers["refused"] += 1
+
+    clocks = [_Clock(0.5, i.step) for i in idle]
+    clocks += [_Clock(1.0, sender.step), _Clock(1.0, feeder.tick), _Clock(0.3, accepted), _Clock(0.3, refused)]
+    commands = []
+
+    def command(path: str, body: dict, frame: str, timeout_s: float = 20) -> None:
+        tries: list[str] = []
+        mark, asked = relay.ms(time.monotonic()), time.monotonic()
+        assert _answered(lambda: api(unit, "POST", path, body), tries)[0] == 200
+        answered_ms = (time.monotonic() - asked) * 1000
+        commands.append({"frame": frame, "answer_ms": round(answered_ms), "tries": 1 + len(tries),
+                         "wire_ms": round(relay.wait(frame, mark, timeout_s) - mark)})
+
+    try:
+        mark = relay.ms(time.monotonic())
+        end = time.monotonic() + FEED_S
+        for amps in itertools.cycle((10, 16)):
+            command(PERMANENT, {"limit_ma": amps * 1000}, f"SC {amps} V")
+            time.sleep(10)
+            if time.monotonic() > end and amps == 16:
+                break
+        text = emu_log(unit)[offset:]
+        # The guest time just before the Off that is answered: an attempt that is cut takes a new one. The pause lets the
+        # one free connection close and listen again.
+        off_from, off_tries = [0], []
+
+        def off():
+            off_from[0] = stats(unit)["uptime_ms"]
+            time.sleep(0.15)
+            return api(unit, "POST", MODE, {"mode": "off"})
+
+        off_mark, asked = relay.ms(time.monotonic()), time.monotonic()
+        assert _answered(off, off_tries)[0] == 200
+        off_answer_ms = (time.monotonic() - asked) * 1000
+        off_fs_ms = relay.wait("FS", off_mark, 10) - off_mark
+        stored_at = wait_until(lambda: stored_after(emu_log(unit)[offset:], off_from[0]), timeout_s=20,
+                               what="the Off stored", step_s=0.2)
+    finally:
+        errors = []
+        for clock in clocks:
+            try:
+                clock.stop()
+            except Exception as e:  # noqa: BLE001 - every thread stops, then the first error shows
+                errors.append(e)
+        ended = [s.ended for s in streams]
+        for closing in (*streams, *idle, feeder):
+            closing.close()
+    assert not errors, errors
+    after, got = stats(unit), relay_state(ChainEmu(unit))
+    pulses = [ms for ms, b in relay.commands(mark) if b == "SY"]
+    pulse_gap_ms = max(b - a for a, b in zip(pulses, pulses[1:]))
+    figures = {"sender": sender.figures(), **answers, "refused_connections": len(cuts), "commands": commands,
+               "off_answer_ms": round(off_answer_ms), "off_tries": 1 + len(off_tries), "off_fs_ms": round(off_fs_ms),
+               "off_stored_ms": stored_at - off_from[0], "rapi_gap_worst_ms": after["rapi"]["gap_worst_ms"],
+               "pulse_gap_worst_ms": pulse_gap_ms, "heap_min_free": after["heap"]["min_free"],
+               "stores": [s["key"] for s in stores(text)],
+               "main_stack": main_stack_high_water(unit["emu_log"])}
+    _figures("load", figures)
+    assert ended == [None] * STREAMS, ended
+    assert sender.accepted == sender.sent and answers["accepted"] >= 30 and answers["refused"] >= 30, figures
+    assert set(figures["stores"]) <= {"User", "Energy"}, figures
+    assert figures["stores"].count("User") <= len(commands), figures
+    assert figures["off_stored_ms"] <= OFF_STORED_BOUND_MS, figures
+    assert figures["rapi_gap_worst_ms"] < 2000 and after["control"]["stuck_turns"] == 0, figures
+    assert got["hb_expired"] == before["hb_expired"] and pulse_gap_ms < int(got["hb_interval"]) * 1000, (got, figures)
+    assert figures["heap_min_free"] >= HEAP_FLOOR and figures["main_stack"] <= STACK_BOUND, figures
+    log = emu_log(unit)[offset:]
+    assert DROPPED not in log and BANNER not in log and "PANIC" not in log.upper()
+    wait_until(lambda: sim_state(ChainEmu(unit)) == ASLEEP, timeout_s=10, what="the controller asleep")
+    assert wait_kind(unit, "paused", 5)["mode"] == "off"
+    wait_state(unit, "connected", 10)

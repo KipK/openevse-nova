@@ -349,18 +349,24 @@ def test_a_report_takes_the_input_token_and_no_other(unit, token):
     assert readings["grid_power"]["value_milli"] == -2_300_500
     assert send(unit, "GET", "installer/vehicle", token=token)[1]["readings"]["soc"]["value_milli"] == 62_000
 
-    # The connection closes after a 200 and after a 401: a second request sent with the report has no answer. The same
-    # two requests on another route have two.
-    def answers(path: str, bearer: str, body: dict) -> list[bytes]:
+    # The connection closes after a 200 and after a 401, and the answer says so: a second request sent with the report has
+    # no answer. The same two requests on another route have two.
+    def answers(path: str, bearer: str, body: dict) -> list[tuple[bytes, bytes]]:
+        """The status and the `Connection` header of each answer."""
         raw = json.dumps(body)
         request = (f"POST {API}{path} HTTP/1.1\r\nHost: {STATION}\r\nContent-Type: application/json\r\n"
                    f"Authorization: Bearer {bearer}\r\nContent-Length: {len(raw)}\r\n\r\n{raw}{SMUGGLED}")
-        return re.findall(rb"HTTP/1\.1 (\d{3}) ", raw_exchange(unit.port, request.encode()))
+        heads = re.findall(rb"HTTP/1\.1 (\d{3}) (.*?)\r\n\r\n", raw_exchange(unit.port, request.encode()), re.DOTALL)
+        return [(status, b",".join(re.findall(rb"(?i)\r\nconnection: *([^\r]*)", head))) for status, head in heads]
 
     for path, body in REPORTS.items():
-        assert answers(path, input_token, body) == [b"200"], path
-        assert answers(path, "0" * 64, body) == [b"401"], path
-    assert answers("auth/login", input_token, {}) == [b"400", b"200"]
+        assert answers(path, input_token, body) == [(b"200", b"close")], path
+        assert answers(path, "0" * 64, body) == [(b"401", b"close")], path
+    assert answers("auth/login", input_token, {}) == [(b"400", b"keep-alive"), (b"200", b"keep-alive")]
+
+    # Back to the topics: a selected HTTP input refuses one, and the last test sets one.
+    assert send(unit, "PUT", "installer/measurements", {**MEASUREMENTS, "http_inputs": []}, token)[0] == 200
+    assert send(unit, "PUT", "installer/vehicle", {**VEHICLE, "http_inputs": []}, token)[0] == 200
 
 
 def test_an_upgrade_is_taken_on_the_event_stream_only(unit, token):
