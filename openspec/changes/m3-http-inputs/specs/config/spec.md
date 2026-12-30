@@ -93,11 +93,19 @@ The source selection SHALL be a fixed part of each new measurement and vehicle r
 - **THEN** the record is unreadable, the MQTT configuration warning applies and required missing inputs trigger fallback
 
 ### Requirement: Token changes are stored before they count
-A successful response to an issue or a revocation SHALL follow durable commit. A failed store with the old record intact SHALL preserve the previous authorization. An unreadable verifier SHALL NOT block the mark of a new image, and the status SHALL then read not configured. A revocation without a stored record SHALL write nothing.
+A successful response to an issue or a revocation SHALL follow durable commit. A failed replacement with the old record intact SHALL preserve the previous authorization. A revocation SHALL refuse the token at once, even when its store fails. A store that cannot be read back SHALL be reported as failed. An unreadable verifier SHALL NOT block the mark of a new image, and the status SHALL then read not configured. A revocation without a stored record SHALL write nothing.
 
 #### Scenario: Failed replacement
 - **WHEN** the write of a new verifier fails and the old record is intact
 - **THEN** the answer is an error without a secret, and the old token still works
+
+#### Scenario: Revocation that cannot be stored
+- **WHEN** the installer revokes the token while the storage is read-only
+- **THEN** the answer is 503 `storage_error`, the token is refused at once and until the next restart, and the status still reads configured
+
+#### Scenario: Store that cannot be read back
+- **WHEN** the storage becomes read-only during the store of a new verifier
+- **THEN** the answer is 503 `storage_error` without a secret, and no token is accepted until the next restart
 
 #### Scenario: Update with a damaged verifier
 - **WHEN** a new image starts with an unreadable verifier

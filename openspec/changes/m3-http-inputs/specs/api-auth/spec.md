@@ -68,7 +68,7 @@ Only a live installer session on Access SHALL be able to inspect token status, i
 - **THEN** the attempt counts towards lockout and the old token stays valid
 
 #### Scenario: No stale authorization
-- **WHEN** A is replaced with B after a report was checked with A but before it commits
+- **WHEN** A is replaced with B after the headers of a report with A arrived and before its body ended
 - **THEN** that report is refused, B works immediately and after restart, and A never works again
 
 #### Scenario: Revocation during charging

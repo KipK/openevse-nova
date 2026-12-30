@@ -135,7 +135,7 @@ GET /api/v1/installer/input-token SHALL return only `{"configured":true}` or `{"
 
 #### Scenario: Busy or failed write
 - **WHEN** another mutation owns the writer or persistence fails with the previous record intact
-- **THEN** the response is respectively 503 `busy` or 503 `storage_error`, no secret is returned and the previous token status holds
+- **THEN** the response is respectively 503 `busy` or 503 `storage_error`, no secret is returned and the previous token status holds; after a failed revocation the token is refused all the same until the next restart
 
 #### Scenario: Forgotten token
 - **WHEN** the installer issues a second token then checks status

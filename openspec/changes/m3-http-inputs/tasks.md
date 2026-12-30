@@ -7,7 +7,7 @@
 - [x] 0.3 [L1] Probe the reader of the two flat objects: the text of each number reaches `parse_raw` without floating point, null and omission stay distinct, duplicates are refused. Record its size in the release image in D1. Done 2026-12-30: +1,968 B, one new type for `json::read`.
 - [x] 0.4 [L1] Estimate the gzip size of the source choices, the HTTP guidance and the token controls in both languages against the bytes left (D5). If they do not fit, settle with the owner what to cut before group 5. Done 2026-12-30: +2,200 B, 1,807 B left, about 1,550 B once complete; nothing to cut.
 - [x] 0.5 Have a fresh architect review the design and deltas against probe results, target budgets, compatibility and source transitions. Resolve high findings in the planning artifacts and rerun `openspec validate m3-http-inputs --strict`. Done 2026-12-30: 4 high, 6 medium and 8 low findings, folded in.
-- [ ] 0.6 Have the safety reviewer check I1–I5, automatic rollback and reset, a dynamic limit lost at a restart, client cancellation, delayed input and token lifetime. Record the outcome and resolve blocking findings before product code.
+- [x] 0.6 Have the safety reviewer check I1–I5, automatic rollback and reset, a dynamic limit lost at a restart, client cancellation, delayed input and token lifetime. Record the outcome and resolve blocking findings before product code. Done 2026-12-30: none blocking, H1 and M1 to M5 folded in, L1 accepted.
 
 ## 1. Configuration and storage
 
@@ -15,13 +15,13 @@ One commit for the group: a key of `RecordKey::ALL` needs its map code, reset or
 
 - [ ] 1.1 [L1] Implement fixed MQTT and Vehicle source masks in `config`. Check 0x80 fixtures, round trips, exact 560-byte fit, excess bytes, overlap rejection, bad bits and independent records.
 - [ ] 1.2 [L1] Add the verifier record and redaction in `config` and `nova-nvs`. Verify only a digest survives storage and inspection never prints it or a secret.
-- [ ] 1.3 [L1] Extend `nvs-map` key, cache, collection and regression handling per probe 0.1. Verify torn writes, collection, damaged newest item and tombstone never expose a retired verifier (I4).
+- [ ] 1.3 [L1] Extend `nvs-map` key, cache, collection and regression handling per probe 0.1. Verify torn writes, collection, damaged newest item and tombstone never expose a retired verifier, with a power cut at every write of issue, replacement and revocation (I4).
 - [ ] 1.4 [L1] Integrate the configuration writer, reset order and image confirmation policy. Check reset prefixes, automatic rollback, an unreadable verifier that does not block the mark, revocation without a record, no boot rewrite and competing or failed stores.
 
 ## 2. Authorization and installer API
 
 - [ ] 2.1 [L1] Add separate input and installer access classifications in `api`. Check wrong credentials in both directions, duplicates, recovery, open pages, Host and Origin precedence and unchanged session timers (I1, I4).
-- [ ] 2.2 [L1] Implement input token generation, verification, PIN checks, status, issue and revoke handlers with synthetic keys. Verify constant-time comparison use, lockout, entropy failure, no-store and redacted responses, including lost responses.
+- [ ] 2.2 [L1] Implement input token generation, verification, PIN checks, status, issue and revoke handlers with synthetic keys. Verify constant-time comparison use, lockout, a revocation on read-only storage and a refused read-back on both paths, a session or a reset that changes during the PIN check, entropy failure, no-store and redacted responses, including lost responses.
 - [ ] 2.3 [L1] Extend Measurements and Vehicle DTOs and storage validation. Verify omitted lists, topic merges, invalid names, diagnostics and readings under mixed sources. Test that a vehicle-only store preserves meter readings (I5).
 - [ ] 2.4 [L1] Wire the token routes in the firmware: RNG purpose, durable token operations, initial authorization state. The release image builds; the route tables of `access_tests.rs`, `http_routes.rs` and `test_api_routes.py` have the new rows.
 - [ ] 2.5 [L1] Update `api/openapi.yaml` for installer routes, input bearer, access rules, errors and examples. Verify response samples and route coverage with the API contract checks.
@@ -29,11 +29,11 @@ One commit for the group: a key of `RecordKey::ALL` needs its map code, reset or
 ## 3. Shared readings and control
 
 - [ ] 3.1 [L1] Add both bounded report decoders, schemas and examples. Test every boundary and sign, decimals and their truncation, the same number over MQTT and HTTP giving the same reading, exponents, overflow, null versus omission, duplicate and escaped keys, wrong unit, unsupported sources and arbitrary JSON. Check `api/check.sh`.
-- [ ] 3.2 [L1] Add the single atomic commit in `mqtt/dispatch.rs` and the synchronous function of D4 with its glue in a firmware file of its own. Race snapshots, settings, a vehicle store during a meter report, lost clients, reset, a requested restart and revocation. Check all-or-none visibility and monotonic timestamps (I1, I2).
-- [ ] 3.3 [L1] Keep structural guards for the only reading producer and absence of direct commands, flash writes and RAPI in both paths. `mqtt_never_acts.rs` also scans the decoder and the firmware glue. Verify negative fixtures are caught (I2, I5), and that no `.await` stands between the token check and the commit.
-- [ ] 3.4 [L1] Feed the source bits through `configured` and add `PayloadError::Unavailable`, the only change in `evse-core`. Compare HTTP and MQTT traces for voltage, dynamic limit, delayed recovery at 4999 and 5000 ms, staleness and mixed-phase fallback (I3).
+- [ ] 3.2 [L1] Add the single atomic commit in `mqtt/dispatch.rs` and the synchronous function of D4 with its glue in a firmware file of its own. Race snapshots, settings, a vehicle store during a meter report, lost clients, reset, a requested restart and revocation. Check all-or-none visibility and monotonic timestamps (I1, I2). Property test over token, claim, mask, revision and body: any answer but 200 leaves the snapshot identical.
+- [ ] 3.3 [L1] Keep structural guards for the only reading producer and absence of direct commands, flash writes and RAPI in both paths. `mqtt_never_acts.rs` also scans the decoder and the firmware glue. Verify negative fixtures are caught (I2, I5), that the commit has one call site, in a function that is not `async`, and that no `.await` stands between the token check and the commit.
+- [ ] 3.4 [L1] Feed the source bits through `configured` and add `PayloadError::Unavailable`, the only change in `evse-core`. Compare HTTP and MQTT traces for voltage, dynamic limit, delayed recovery at 4999 and 5000 ms, staleness and mixed-phase fallback (I3). Property test: the same trace over MQTT, HTTP or both gives the same caps, gates and statuses; null, silence, a source switch or a revocation never raises the cap.
 - [ ] 3.5 [L1] Compare solar traces with both sources, partial batches and one missing battery input. Verify the 60 s filter, holds, minimum caps and all other gates remain in force (I3).
-- [ ] 3.6 [L1] Test the vehicle snapshot, unit change, 86400 and 86401 s ages, null, countdown and repeated pre-plug value. Verify identical session-limit behavior in HTTP and MQTT traces.
+- [ ] 3.6 [L1] Test the vehicle snapshot, unit change, 86400 and 86401 s ages, null, countdown and repeated pre-plug value. Verify identical session-limit behavior in HTTP and MQTT traces, an old SOC repeated after a settings save included.
 - [ ] 3.7 [L1] Update MQTT subscriptions, state and discovery conditions and `api/mqtt.md`. Check late retained packets, counters, MQTT-only regressions, WebSocket state, stable IDs and removal after disabling the last source.
 
 ## 4. Firmware integration
@@ -48,7 +48,7 @@ One commit for the group: a key of `RecordKey::ALL` needs its map code, reset or
 
 - [ ] 5.1 [L1] Add source choices and HTTP diagnostics in Measurements and Vehicle. Test existing topics, unsaved edits, HTTP-only setup, missing source warnings, range units, the line of a power limit over HTTP and null in French and English.
 - [ ] 5.2 [L1] Add Access controls and confirmation messages for issue, replacement and revocation. Verify one-time display, copy, dismissal, tab lock and navigation, no secret in storage or URL and no protected status request from open pages.
-- [ ] 5.3 [L1] Update bilingual guides and help with minimal authenticated requests, a Home Assistant example that sends a sensor value unchanged, the check of the value shown on the page, the configured limit that applies after a restart until a power limit is sent again, signs, source selection, refresh cadence, loss, a report refused during an upload to send again with a fresh value, token scope, plaintext exposure and no replay. Validate examples against the contract and run help checks.
+- [ ] 5.3 [L1] Update bilingual guides and help with minimal authenticated requests, a Home Assistant example that sends a sensor value unchanged, checks `last_reported`, turns `unavailable` and `unknown` into `null`, has a short timeout and never overlaps itself, the values of the car sent on change only, the check of the value shown on the page, the configured limit that applies after a restart until a power limit is sent again, signs, source selection, refresh cadence, loss, a report refused during an upload to send again with a fresh value, token scope, plaintext exposure and no replay. Validate examples against the contract, the rendered Home Assistant one with `unavailable` included, and run help checks.
 - [ ] 5.4 [L1] Rebuild the embedded UI. Verify UI checks, tests, Chromium flows, reproducibility and the 131072-byte gzip gate. Report `tools/ui-size.sh origin/main`.
 
 ## 6. Integration gates
