@@ -41,6 +41,7 @@ fn baseline() -> Inputs {
         session_limit_reached: false,
         waits_for_schedule: false,
         needs_badge: false,
+        needs_start: false,
         load_shedding: CapState::Absent,
         solar: CapState::Absent,
     }
@@ -216,6 +217,29 @@ fn scenario_missing_permission() {
     assert_eq!(closed_gates(&inputs), vec![Gate::Rfid]);
     assert_eq!(Gate::Rfid.reason(), "RFID access required");
     assert_eq!(resolution.permitted_ma, resolve(&baseline()).permitted_ma);
+}
+
+/// Change `m5-manual-start`, spec charge-constraints; who gives the start is tested in
+/// `charger_manual_start.rs`.
+#[test]
+fn scenario_manual_start_and_load_shedding() {
+    let waits = Inputs {
+        needs_start: true,
+        load_shedding: CapState::Fresh { value_ma: 0 },
+        ..baseline()
+    };
+    assert_eq!(
+        closed_gates(&waits),
+        vec![Gate::BelowMinimum, Gate::ManualStart]
+    );
+    assert_eq!(Gate::ManualStart.reason(), "waiting for a manual start");
+    let started = Inputs {
+        needs_start: false,
+        ..waits
+    };
+    assert_eq!(closed_gates(&started), vec![Gate::BelowMinimum]);
+    assert_eq!(resolve(&started).target, ControllerTarget::Pause);
+    assert_eq!(resolve(&started).caps, resolve(&waits).caps);
 }
 
 #[test]

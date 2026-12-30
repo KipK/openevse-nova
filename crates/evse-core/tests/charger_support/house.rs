@@ -328,7 +328,14 @@ impl House {
         let settings = self.h.ch.settings();
         self.h.now += ms;
         let _lost = self.h.ctl.boot(self.h.now, false);
-        self.h.restart_nova(settings);
+        // As the firmware tells it from the reset cause.
+        self.h.restart_nova_after_a_dip(settings);
+    }
+
+    /// Nova alone loses its supply for a moment.
+    pub fn dip(&mut self) {
+        let settings = self.h.ch.settings();
+        self.h.restart_nova_after_a_dip(settings);
     }
 
     /// The line to the controller is cut until the link is down, then comes back.

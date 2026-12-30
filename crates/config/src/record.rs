@@ -998,6 +998,8 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
         wake: WakeOptions {
             wake_vehicle,
             short_charge,
+            // The entry comes with the storage group of `m5-manual-start`.
+            manual_start: false,
         },
         led,
         display_text,

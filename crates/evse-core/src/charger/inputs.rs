@@ -81,6 +81,8 @@ pub fn resolver_inputs(
         waits_for_schedule: false,
         // Set by the charger too, from its badge access.
         needs_badge: false,
+        // Set by the charger too, from its option and the start given.
+        needs_start: false,
         // Not wired yet: the shedder sets it in the charger (`m2-load-shedding` group 3).
         load_shedding: CapState::Absent,
         // Set by the charger, like the one above.

@@ -952,6 +952,8 @@ fn parse_wake(body: &[u8]) -> Result<SystemUpdate, ApiError> {
     Ok(SystemUpdate::Wake(WakeOptions {
         wake_vehicle: r.wake_vehicle,
         short_charge: r.short_charge,
+        // The field comes with the API group of `m5-manual-start`.
+        manual_start: false,
     }))
 }
 

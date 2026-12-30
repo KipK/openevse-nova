@@ -509,6 +509,7 @@ fn the_two_wake_options_are_one_entry() {
         system.wake = WakeOptions {
             wake_vehicle,
             short_charge,
+            manual_start: false,
         };
         let bytes = encode(&Record::System(system.clone())).unwrap();
         let wake = entry(8, &[u8::from(wake_vehicle), u8::from(short_charge)]);
@@ -1042,6 +1043,7 @@ fn worst_case_system_record_fits_in_the_limit() {
         wake: WakeOptions {
             wake_vehicle: true,
             short_charge: true,
+            manual_start: false,
         },
         display_text: DisplayText::Fr,
         display_off_at_rest: false,

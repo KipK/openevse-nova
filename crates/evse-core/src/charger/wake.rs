@@ -20,11 +20,13 @@ const SHORT_CHARGE_MS: u64 = 30_000;
 pub(super) const SHORT_CURRENT_A: u8 = 8;
 pub(super) const SHORT_CURRENT_MA: u32 = SHORT_CURRENT_A as u32 * 1000;
 
-/// The two options of the installer, both off by default.
+/// The options of the installer on the page Vehicle, all off by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WakeOptions {
     pub wake_vehicle: bool,
     pub short_charge: bool,
+    /// In mode Normal a car charges only once somebody started it (`m5-manual-start`).
+    pub manual_start: bool,
 }
 
 /// What [`ChargerState`](super::ChargerState) tells of the wake (D8).

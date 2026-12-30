@@ -13,6 +13,27 @@ use super::types::{
 use super::vehicle::Vehicle;
 use crate::constraints::{TemporaryLimit, UserLimit};
 
+/// A start given without a car seen lasts for ages under this (`m5-manual-start` D2).
+pub const START_UNSEEN_MS: u64 = 60_000;
+
+/// A start given to the car that waits (`m5-manual-start` D2, D4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManualStart {
+    /// No car was seen yet. Not stored.
+    Unseen { at_ms: u64 },
+    /// It lasts until the car is known absent.
+    Seen,
+}
+
+impl ManualStart {
+    fn is_live(self, now_ms: u64) -> bool {
+        match self {
+            ManualStart::Unseen { at_ms } => now_ms.saturating_sub(at_ms) < START_UNSEEN_MS,
+            ManualStart::Seen => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct WallClock {
     at_ms: u64,
@@ -23,7 +44,11 @@ struct WallClock {
 pub(crate) struct UserState {
     pub(crate) settings: UserSettings,
     pub(super) session_limit: Option<SessionLimit>,
-    /// Bumped by every change of the two above.
+    start: Option<ManualStart>,
+    /// That start came from a Resume or a press whose wake Nova has not sent.
+    start_unsent: bool,
+    /// Bumped by every change of the settings, of the session limit and of
+    /// [`UserState::start_given`].
     pub(crate) rev: u32,
     /// Monotonic end of `settings.temporary`; `None` while a restored one waits for a
     /// plausible clock.
@@ -46,6 +71,8 @@ impl UserState {
         let mut user = UserState {
             settings,
             session_limit: None,
+            start: None,
+            start_unsent: false,
             rev: 0,
             until_ms: None,
             clock: None,
@@ -219,6 +246,79 @@ impl UserState {
 
     pub(crate) fn clear_temporary(&mut self) -> bool {
         self.drop_temporary()
+    }
+
+    /// The start as it is stored: only once a car was seen.
+    pub(super) fn start_given(&self) -> bool {
+        self.start == Some(ManualStart::Seen)
+    }
+
+    /// As stored, so given to a car already seen.
+    pub(super) fn restore_start(&mut self, given: bool) {
+        self.start = given.then_some(ManualStart::Seen);
+    }
+
+    /// A start holds the gate open at `now_ms`.
+    pub(super) fn is_started(&self, now_ms: u64) -> bool {
+        self.start.is_some_and(|start| start.is_live(now_ms))
+    }
+
+    /// When the start ends if no car is seen.
+    pub(super) fn start_ends_at_ms(&self) -> Option<u64> {
+        match self.start? {
+            ManualStart::Unseen { at_ms } => Some(at_ms.saturating_add(START_UNSEEN_MS)),
+            ManualStart::Seen => None,
+        }
+    }
+
+    /// Every change of the start goes through here; `rev` + 1 if what is stored changes.
+    fn put_start(&mut self, start: Option<ManualStart>) -> bool {
+        let before = self.start_given();
+        self.start = start;
+        self.start_unsent &= start.is_some();
+        let changed = self.start_given() != before;
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// A start for the car seen now, or for the one to come. One that waits for its car is not
+    /// extended.
+    pub(super) fn give_start(&mut self, now_ms: u64, car_seen: bool) -> bool {
+        let start = match self.start.filter(|start| start.is_live(now_ms)) {
+            _ if car_seen => ManualStart::Seen,
+            Some(start) => start,
+            None => ManualStart::Unseen { at_ms: now_ms },
+        };
+        self.put_start(Some(start))
+    }
+
+    /// Ends the start with its time or its car, then binds one to the car seen now.
+    pub(super) fn follow_start(&mut self, now_ms: u64, car_seen: bool, car_absent: bool) -> bool {
+        let start = self
+            .start
+            .filter(|start| !car_absent && start.is_live(now_ms))
+            .map(|start| if car_seen { ManualStart::Seen } else { start });
+        self.put_start(start)
+    }
+
+    pub(super) fn end_start(&mut self) -> bool {
+        self.put_start(None)
+    }
+
+    /// The start just given waits for a wake that Nova sends.
+    pub(super) fn start_waits_for_wake(&mut self) {
+        self.start_unsent = true;
+    }
+
+    pub(super) fn start_wake_sent(&mut self) {
+        self.start_unsent = false;
+    }
+
+    /// A factory reset begins: whether the start is one whose wake Nova has not sent.
+    pub(super) fn start_is_unsent(&self) -> bool {
+        self.start_unsent
     }
 
     /// Every change of the session limit goes through here; `rev` + 1 if it is one.

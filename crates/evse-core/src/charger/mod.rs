@@ -91,14 +91,19 @@ const VFLAG_RELAY_CLOSED: u16 = 0x0040;
 /// The controller's boot lock: set at every boot of a build that has it, before any sleep of
 /// its delay timer, and cleared only by `$SB`.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
+/// The controller's own delay timer is on, inside its window or not.
+const VFLAG_DELAY_TIMER: u16 = 0x1000;
 const STATE_C: u8 = 0x03;
 
 /// The latest vflags are known and show the boot lock released: a controller with a boot lock
 /// has not rebooted since a `$SB` (change `m2-pause-across-restart`, design D2).
 fn boot_lock_released(snapshot: &Snapshot) -> bool {
-    snapshot
-        .vflags
-        .is_some_and(|v| v.value & VFLAG_BOOT_LOCK == 0)
+    shows_clear(snapshot, VFLAG_BOOT_LOCK)
+}
+
+/// The latest vflags are known and `flag` is clear.
+fn shows_clear(snapshot: &Snapshot, flag: u16) -> bool {
+    snapshot.vflags.is_some_and(|v| v.value & flag == 0)
 }
 
 /// A charge is in progress (change `m2-ota-not-while-charging`, design D1, I2): `state`, read
@@ -200,6 +205,8 @@ pub struct Charger {
     start_sent_ms: Option<u64>,
     /// Permission by badge (`m4-rfid`).
     rfid: Access,
+    /// The option "manual start" (`m5-manual-start`). The start itself is in [`UserState`].
+    manual_start: bool,
     /// Sync generation whose `$GE` flags were checked for the button (0: none yet).
     button_checked_gen: u32,
     button_request: Option<RequestId>,
@@ -226,9 +233,9 @@ pub struct Charger {
     gates_open_since_ms: Option<u64>,
     /// See [`Charger::hold_for_update`].
     update_hold: Option<HoldSeen>,
-    /// Creation time of a hand-over hint not used or discarded yet (see
+    /// The hint of this start and its creation time, until it is used or discarded (see
     /// [`Charger::with_start_hint`]).
-    handover_from_ms: Option<u64>,
+    start_hint: Option<(StartHint, u64)>,
     resolution: Resolution,
     requested: ControllerTarget,
     start: Start,
@@ -249,7 +256,7 @@ impl Charger {
         let (user, clamped_at_start) = UserState::restored(settings, cfg.installer_max_ma);
         let mode = user.settings.mode;
         let rfid = Access::default();
-        let resolution = first_resolution(&cfg, ages, &link, &user, &rfid);
+        let resolution = first_resolution(&cfg, ages, &link, &user, &rfid, false);
         Charger {
             cfg,
             ages,
@@ -271,6 +278,7 @@ impl Charger {
             boost: None,
             start_sent_ms: None,
             rfid,
+            manual_start: false,
             button_checked_gen: 0,
             button_request: None,
             button_refused_gen: 0,
@@ -281,7 +289,7 @@ impl Charger {
             resume_waits: false,
             gates_open_since_ms: None,
             update_hold: None,
-            handover_from_ms: None,
+            start_hint: None,
             resolution,
             requested: ControllerTarget::Pause,
             start: Start::Hold,
@@ -318,9 +326,23 @@ impl Charger {
         self.resolve_first();
     }
 
+    /// The start as last stored (`m5-manual-start` D4), at boot, before
+    /// [`Charger::set_wake_options`] and any other input. It was given to a car already seen, so only
+    /// a known absence ends it.
+    pub fn restore_start(&mut self, given: bool) {
+        self.user.restore_start(given);
+    }
+
     fn resolve_first(&mut self) {
-        self.resolution =
-            first_resolution(&self.cfg, self.ages, &self.link, &self.user, &self.rfid);
+        let needs_start = self.needs_start();
+        self.resolution = first_resolution(
+            &self.cfg,
+            self.ages,
+            &self.link,
+            &self.user,
+            &self.rfid,
+            needs_start,
+        );
     }
 
     /// The previous run's hand-over (changes `m2-ota-not-while-charging` D5, I7, and
@@ -333,10 +355,17 @@ impl Charger {
     /// hint: the sleep is then held like a user pause, as without it. The boot lock shown means that
     /// the controller rebooted while Nova was down, into the sleep of its delay timer.
     pub fn with_start_hint(mut self, hint: StartHint, now_ms: u64) -> Charger {
-        match hint {
-            StartHint::OwnPause => self.handover_from_ms = Some(now_ms),
-        }
+        self.set_start_hint(hint, now_ms);
         self
+    }
+
+    /// [`Charger::with_start_hint`] without a move of the [`Charger`], after the restores and before
+    /// any other input. [`StartHint::SupplyDip`] is judged by the same rules but for the boot lock,
+    /// which does not count, and it needs more (`m5-manual-start` D11): the option in use, a start
+    /// restored as given, and the controller's own delay timer off, since that could have put it to
+    /// sleep.
+    pub fn set_start_hint(&mut self, hint: StartHint, now_ms: u64) {
+        self.start_hint = Some((hint, now_ms));
     }
 
     /// The controller's present sleep is only Nova's own gate pause, and confirmed, as of the
@@ -427,10 +456,11 @@ impl Charger {
         self.solar.set_settings(settings);
     }
 
-    /// The options for vehicles that fall asleep (`m3-disable-while-paused` D9), a level like
-    /// [`Charger::set_shedding`]: they act from the next input call. Before the first input too: the
+    /// The options of the page Vehicle (`m3-disable-while-paused` D9, `m5-manual-start`), a level
+    /// like [`Charger::set_shedding`]: they act from the next input call. Before the first input too: the
     /// first state read tells whether a switch-off was interrupted by a restart of Nova (D6).
     pub fn set_wake_options(&mut self, options: WakeOptions) {
+        self.set_manual_start(options.manual_start);
         self.link.recover_disabled_on_start(options.wake_vehicle);
         self.wake.set_enabled(options.wake_vehicle);
         self.short.enabled = options.short_charge;
@@ -562,14 +592,19 @@ impl Charger {
     /// reset latch before each input call (`m1-firmware-integration` D4): a press during
     /// the reset must not wake the controller the reset's Off is about to pause. A permission
     /// by badge or remote start whose wake has not been sent ends too, and no tap starts anything
-    /// (`m4-rfid` D3). Nothing else changes: Nova's own resumes and the reset's mode Off are
+    /// (`m4-rfid` D3), and a manual start whose wake has not been sent is taken back
+    /// (`m5-manual-start` D8). Nothing else changes: Nova's own resumes and the reset's mode Off are
     /// not affected.
     pub fn hold_local_resume(&mut self, held: bool) {
         self.local_resume_held = held;
         if !held {
             return;
         }
-        let revoked = self.rfid.revoke_unsent();
+        let mut revoked = self.rfid.revoke_unsent();
+        if self.user.start_is_unsent() {
+            self.end_start();
+            revoked = true;
+        }
         let undo = self.button_resume_undo.take();
         let Some(before) = undo.filter(|_| !self.button_resume_spent()) else {
             if revoked {
@@ -581,6 +616,8 @@ impl Charger {
         // Whether the decision still stands (`Resume`) or was cancelled since (a closing
         // gate, a controller reboot): the press's end of the pause is still in force.
         self.run.undo_resume(before);
+        // The start too, even one given before that press: the car then waits.
+        self.end_start();
         self.emit(EventKind::Button {
             long_press: false,
             action: ButtonAction::ResumeCancelled,
@@ -647,7 +684,14 @@ impl Charger {
     /// what the tap did.
     pub fn observe_rfid(&mut self, now_ms: u64, input: &RfidInput) -> Option<TapEffect> {
         self.begin(now_ms);
+        // Before the change, which drops the permission. At boot too: the policy before the stored one
+        // requires a badge, so the car there was given nothing.
+        let was_armed = self.armed();
+        let had_access = !self.rfid.needs_badge(self.now_ms);
         let moved = self.rfid.take(input);
+        if !was_armed && self.armed() {
+            self.count_as_started(had_access);
+        }
         let Some(tap) = input.tap else {
             if moved {
                 self.update();
@@ -702,6 +746,9 @@ impl Charger {
         let changed = match cmd {
             Command::SetMode(mode) => {
                 let from_off = self.user.settings.mode == Mode::Off && mode.allows_charging();
+                // Under the sun, a slot or a Boost, and Nova asks for no pause (`m5-manual-start` D5).
+                let charges = self.status(now) == ChargeStatus::Charging
+                    && matches!(self.requested, ControllerTarget::Run { .. });
                 if from_off {
                     self.button_resume_undo = None;
                     self.end_reached_limit();
@@ -711,6 +758,9 @@ impl Charger {
                     self.resume_waits = false;
                     self.boost = None;
                     self.short.end();
+                }
+                if changed && mode == Mode::Normal && charges && self.armed() {
+                    self.count_as_started(true);
                 }
                 match mode {
                     // Its gate, closed by the `update` below, ends a pending resume.
@@ -768,6 +818,7 @@ impl Charger {
             }
             Command::Resume => {
                 let grants = self.remote_start_grants(&self.resolution);
+                let starts = self.may_give_start(&self.resolution);
                 let resumes = match self.command_resume_check(&self.resolution) {
                     Ok(resumes) => resumes,
                     Err(refused) => {
@@ -782,6 +833,9 @@ impl Charger {
                 }
                 if grants {
                     self.rfid.grant(Holder::Remote, now, true);
+                }
+                if starts {
+                    self.start_by_hand();
                 }
                 self.end_reached_limit();
                 if resumes {
@@ -1031,6 +1085,7 @@ impl Charger {
                 }
                 if is_enable_frame(&frame) {
                     self.rfid.wake_sent();
+                    self.user.start_wake_sent();
                     let vehicle = self.vehicle_connected(self.now_ms) == Some(true);
                     self.wake.enable_sent(vehicle);
                     self.run.enable_sent();
@@ -1039,6 +1094,7 @@ impl Charger {
                     let last = self.obs.last_state.map(|o| o.value);
                     if self.requested != ControllerTarget::Pause && last != Some(STATE_SLEEPING) {
                         self.rfid.wake_sent();
+                        self.user.start_wake_sent();
                     }
                     self.run.wake_sent();
                 }
@@ -1101,6 +1157,7 @@ impl Charger {
         consider(Some(self.run.min_off_end_ms()));
         consider(self.solar.next_fall_ms());
         consider(self.rfid.expires_at_ms());
+        consider(self.user.start_ends_at_ms());
         consider(self.start_sent_ms.map(|t| after(t, START_MAX_MS)));
         // The update hold's bound: the gate reopens then without any other input.
         consider(
@@ -1123,7 +1180,11 @@ impl Charger {
         let r = &self.resolution;
         let status = self.status(now_ms);
         let enabled = up && status != ChargeStatus::Disabled;
-        let vehicle = self.vehicle_connected(now_ms);
+        // Under its boot lock the controller does not read its pilot: a car that waits may be there.
+        let blind = self.armed() && !boot_lock_released(snap);
+        let vehicle = self
+            .vehicle_connected(now_ms)
+            .filter(|there| *there || !blind);
         let voltage = self.effective_voltage();
         ChargerState {
             seq: self.events.seq(),
@@ -1301,7 +1362,7 @@ impl Charger {
             self.wake.rebooted();
             self.short.end();
             // A controller reboot loses the sleep the hint vouches for (design D5).
-            self.handover_from_ms = None;
+            self.start_hint = None;
             self.start_sent_ms = None;
             self.rfid.revoke();
         }
@@ -1355,10 +1416,18 @@ impl Charger {
             // when its `$AB` was lost: nobody pressed the button.
             let no_local_press = !self.press_can_wake() || self.controller_restarting();
             // Only the first observation after Nova's start may use the hint, whatever it shows.
-            let handed_over = self.handover_from_ms.take().is_some_and(|from_ms| {
-                o.value == STATE_SLEEPING
+            let handed_over = self.start_hint.take().is_some_and(|(hint, from_ms)| {
+                let own_pause = match hint {
+                    StartHint::OwnPause => boot_lock_released(snap),
+                    StartHint::SupplyDip => {
+                        self.armed()
+                            && self.user.start_given()
+                            && shows_clear(snap, VFLAG_DELAY_TIMER)
+                    }
+                };
+                own_pause
+                    && o.value == STATE_SLEEPING
                     && self.link.health() == Health::Up
-                    && boot_lock_released(snap)
                     && o.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             });
             if handed_over {
@@ -1407,7 +1476,12 @@ impl Charger {
             self.rfid.vehicle_left();
         }
         // At each line: a vehicle seen in time keeps the permission, whatever comes after it.
-        self.rfid.follow(now, self.vehicle_seen());
+        let seen = self.vehicle_seen();
+        self.rfid.follow(now, seen);
+        // Not used while the option is off, so nothing is written for it then.
+        if self.manual_start && self.user.follow_start(now, seen, self.known_absent()) {
+            self.settings_changed();
+        }
         let limit_ended = match departure {
             Some(Departure::SessionEnded) => self.user.end_session_limit(),
             Some(Departure::AbsentAtBoot) => self.user.end_limit_of_a_past_session(),
@@ -1714,6 +1788,7 @@ impl Charger {
         inputs.session_limit_reached = self.user.session_limit_reached();
         inputs.waits_for_schedule = decision == Decision::Wait;
         inputs.needs_badge = self.rfid.needs_badge(self.now_ms);
+        inputs.needs_start = self.needs_start();
         inputs.load_shedding = self.shedder.cap();
         if decision == Decision::Sun {
             inputs.solar = self.solar.cap();
@@ -1793,7 +1868,7 @@ impl Charger {
 
     /// Permission and resume together, or neither.
     fn start_by_badge(&mut self, tap: BadgeTap) -> bool {
-        let Ok(resumes) = self.badge_check() else {
+        let Ok(resumes) = self.badge_check(&self.resolution) else {
             return false;
         };
         self.button_resume_undo = None;
@@ -1808,10 +1883,10 @@ impl Charger {
         true
     }
 
-    /// A badge start is a resume judged with its permission, and that waits for the current as it
-    /// does for the schedule. The minimum off time defers it. `Ok(false)`: nothing to resume. Pure.
-    fn badge_check(&self) -> Result<bool, Rejected> {
-        let r = &self.resolution;
+    /// A badge start, or a manual one, is a resume judged with its permission, and that waits for the
+    /// current as it does for the schedule. The minimum off time defers it. `Ok(false)`: nothing to
+    /// resume. Pure.
+    fn badge_check(&self, r: &Resolution) -> Result<bool, Rejected> {
         let closed = r.closed.without(Gate::Schedule).without(Gate::BelowMinimum);
         match self.permitted_resume_check(&Resolution { closed, ..*r }) {
             Err(Rejected::TooSoon { .. }) => Ok(true),
@@ -1823,7 +1898,7 @@ impl Charger {
     /// `$FS` sent and not read yet: like a reached limit, the minimum off time counts all the same.
     /// Pure.
     fn permitted_resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
-        let closed = r.closed.without(Gate::Rfid);
+        let closed = r.closed.without(Gate::Rfid).without(Gate::ManualStart);
         let resumes = self.resume_check(&Resolution { closed, ..*r })?;
         match self.run.too_soon_s(self.now_ms) {
             0 => Ok(resumes),
@@ -1845,7 +1920,7 @@ impl Charger {
         if self.remote_start_grants(r) {
             self.permitted_resume_check(r)
         } else {
-            self.resume_check(r)
+            self.start_or_resume_check(r)
         }
     }
 
@@ -1856,6 +1931,92 @@ impl Charger {
         counters.presence == Some(true)
             && counters.settled
             && self.vehicle_connected(self.now_ms) == Some(true)
+    }
+
+    // ---- manual start (change `m5-manual-start`, design D1 to D6) ---------------------
+
+    /// The option is in use: with a badge required, the badge is the start (D3).
+    fn armed(&self) -> bool {
+        self.manual_start && self.rfid.is_free()
+    }
+
+    /// Whether or not a car is there: its relay then never closes at the plug-in (D1).
+    fn needs_start(&self) -> bool {
+        self.armed()
+            && self.user.settings.mode == Mode::Normal
+            && !self.user.is_started(self.now_ms)
+    }
+
+    /// No vehicle, and the last reading confirms it: under the boot lock an old absence tells
+    /// nothing (D2).
+    fn known_absent(&self) -> bool {
+        let counters = self.energy.counters();
+        counters.presence == Some(false) && counters.settled
+    }
+
+    fn set_manual_start(&mut self, on: bool) {
+        if self.manual_start == on {
+            return;
+        }
+        if !self.started {
+            // As stored: no change of the option.
+            self.manual_start = on;
+            self.resolve_first();
+            return;
+        }
+        // One left from before the option was off is no start of this car.
+        self.end_start();
+        self.manual_start = on;
+        if self.armed() {
+            // Not armed until now, and no badge required now: none was missing before either.
+            self.count_as_started(true);
+        }
+    }
+
+    /// The wait takes effect: a car that may be there goes on, unless a badge was missing (D6). The
+    /// kept presence is enough to have seen it: a charge must go on through a link cut.
+    fn count_as_started(&mut self, had_access: bool) {
+        if had_access && !self.known_absent() {
+            self.give_start(self.energy.counters().presence == Some(true));
+        }
+    }
+
+    /// A Resume or a short press is the start of the car that waits, or that may be there (D2). Pure.
+    fn may_give_start(&self, r: &Resolution) -> bool {
+        r.closed.contains(Gate::ManualStart) && !self.local_resume_held && !self.known_absent()
+    }
+
+    /// [`Charger::resume_check`] of a Resume or a short press, which may be the start of the car. Pure.
+    fn start_or_resume_check(&self, r: &Resolution) -> Result<bool, Rejected> {
+        if self.may_give_start(r) {
+            self.badge_check(r)
+        } else {
+            self.resume_check(r)
+        }
+    }
+
+    /// The start of an accepted Resume or press.
+    fn start_by_hand(&mut self) {
+        self.give_start(self.vehicle_seen());
+        self.user.start_waits_for_wake();
+    }
+
+    fn give_start(&mut self, car_seen: bool) {
+        if self.user.give_start(self.now_ms, car_seen) {
+            self.settings_changed();
+        }
+    }
+
+    fn end_start(&mut self) {
+        if self.user.end_start() {
+            self.settings_changed();
+        }
+    }
+
+    /// The start to store with the user settings, under the same [`ChargerState::settings_rev`]: true
+    /// once it was given to a car that Nova saw. The gate tells whether a car waits.
+    pub fn start_given(&self) -> bool {
+        self.user.start_given()
     }
 
     // ---- button (D6) ------------------------------------------------------------------
@@ -2013,8 +2174,12 @@ impl Charger {
             self.pause_by_user();
             return ButtonAction::Paused;
         }
-        match self.resume_check(&self.resolution) {
+        let starts = self.may_give_start(&self.resolution);
+        match self.start_or_resume_check(&self.resolution) {
             Ok(something) => {
+                if starts {
+                    self.start_by_hand();
+                }
                 if something {
                     // A second press before the frame is taken keeps the first one's undo:
                     // it is what the hold must restore.
@@ -2094,10 +2259,11 @@ impl Charger {
 
     /// Off → Normal is a resume decision (D5, D6): every gate but Off open and the
     /// controller not disabled, the conditions of `Resume` apart from the minimum off time,
-    /// which defers it instead.
+    /// which defers it instead. Read with the new mode already set, whose wait for a start is in no
+    /// resolution yet.
     fn off_to_normal_resumes(&self) -> bool {
         let state = self.run_state();
-        self.other_gates_closed().is_empty() && state != Some(STATE_DISABLED)
+        self.other_gates_closed().is_empty() && state != Some(STATE_DISABLED) && !self.needs_start()
     }
 
     // ---- state and events -------------------------------------------------------------
@@ -2260,6 +2426,7 @@ fn first_resolution(
     link: &Link,
     user: &UserState,
     rfid: &Access,
+    needs_start: bool,
 ) -> Resolution {
     let mut inputs = resolver_inputs(
         link.snapshot(),
@@ -2273,6 +2440,7 @@ fn first_resolution(
     inputs.session_limit_reached = user.session_limit_reached();
     inputs.waits_for_schedule = user.settings.mode == Mode::Scheduled;
     inputs.needs_badge = rfid.needs_badge(0);
+    inputs.needs_start = needs_start;
     if user.settings.mode == Mode::Solar {
         inputs.solar = CapState::Fresh { value_ma: 0 };
     }
@@ -2350,6 +2518,7 @@ mod tests {
                     | Gate::SessionLimit
                     | Gate::Schedule
                     | Gate::Rfid
+                    | Gate::ManualStart
             );
             assert_eq!(keeps_the_lock(closed), !releases, "{gate:?}");
         }

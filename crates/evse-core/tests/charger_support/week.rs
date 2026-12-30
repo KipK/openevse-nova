@@ -10,6 +10,7 @@ use evse_core::charger::{
 use evse_core::constraints::Gate;
 use evse_core::schedule::{Change, Schedule, Slot, Slots, Summer, Zone, ZoneName};
 use evse_core::shedding::Settings as Shedding;
+use rapi::link::Health;
 
 /// Monday 18 January 2027, 00:00 UTC.
 const MONDAY: u64 = 1_800_230_400;
@@ -284,4 +285,67 @@ pub fn shed(house: &mut House) {
         rise_filter_s: 0,
         ..Shedding::DISABLED
     };
+}
+
+/// A car comes or leaves, and the controller tells it now, asleep too.
+pub fn plug(house: &mut House, there: bool) {
+    house.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
+    if house.h.ctl.state == 0xFE {
+        let line = house.h.ctl.at_line();
+        house.h.inject(&line);
+    } else {
+        house.plug(there);
+    }
+}
+
+pub fn presence(house: &House) -> Option<bool> {
+    house.h.ch.state(house.h.now).energy.presence
+}
+
+pub fn fe(house: &House, from: usize) -> usize {
+    house.h.count(from, "FE")
+}
+
+pub fn cut_the_link(house: &mut House) {
+    house.h.ctl.mute = true;
+    while house.h.health() != Health::Down {
+        house.run(500);
+    }
+}
+
+pub fn mend_the_link(house: &mut House) {
+    house.h.ctl.mute = false;
+    while house.h.health() != Health::Up {
+        house.run(500);
+    }
+}
+
+/// `$GS` alone gets no answer: the link stays up on a state that gets old.
+pub fn let_the_state_get_old(house: &mut House) {
+    house.h.ctl.at_events = false;
+    for _ in 0..200 {
+        house.h.ctl.override_next("GS", Override::Mute);
+    }
+    house.run(20_000);
+    assert_eq!(house.h.health(), Health::Up);
+    assert!(house.closed().contains(&Gate::ControllerFault));
+}
+
+pub fn fault(house: &mut House, closed: bool) {
+    let ctl = &mut house.h.ctl;
+    let line = if closed {
+        ctl.enter_fault(house.h.now, 0x06)
+    } else {
+        ctl.recover(house.h.now)
+    };
+    house.h.inject(&line);
+}
+
+pub fn no_heartbeat(house: &mut House, closed: bool) {
+    house.h.ctl.heartbeat_supported = !closed;
+    house.link_flap();
+}
+
+pub fn update(house: &mut House, closed: bool) {
+    house.h.hold_for_update(u32::from(closed));
 }

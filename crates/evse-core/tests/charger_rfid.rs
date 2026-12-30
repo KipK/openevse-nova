@@ -6,7 +6,10 @@ mod charger_support;
 mod link_support;
 
 use charger_support::house::{House, Sun};
-use charger_support::week::{at, car, night, press, shed, DAY, HEAVY, NIGHT};
+use charger_support::week::{
+    at, car, cut_the_link, fault, fe, let_the_state_get_old, mend_the_link, night, no_heartbeat,
+    plug, presence, press, shed, update, DAY, HEAVY, NIGHT,
+};
 use charger_support::{ChargerHarness, BY_USER};
 use evse_core::charger::{
     ButtonAction, ChargeStatus, Command, EventKind, LimitValue, Mode, Rejected, RfidAccess,
@@ -66,75 +69,12 @@ fn before_the_slot() -> House {
     house
 }
 
-/// A car comes or leaves, and the controller tells it now, asleep too.
-fn plug(house: &mut House, there: bool) {
-    house.h.ctl.awake_state = if there { 0x03 } else { 0x01 };
-    if house.h.ctl.state == 0xFE {
-        let line = house.h.ctl.at_line();
-        house.h.inject(&line);
-    } else {
-        house.plug(there);
-    }
-}
-
-fn presence(house: &House) -> Option<bool> {
-    house.h.ch.state(house.h.now).energy.presence
-}
-
-fn fe(house: &House, from: usize) -> usize {
-    house.h.count(from, "FE")
-}
-
-fn cut_the_link(house: &mut House) {
-    house.h.ctl.mute = true;
-    while house.h.health() != Health::Down {
-        house.run(500);
-    }
-}
-
-fn mend_the_link(house: &mut House) {
-    house.h.ctl.mute = false;
-    while house.h.health() != Health::Up {
-        house.run(500);
-    }
-}
-
-/// `$GS` alone gets no answer: the link stays up on a state that gets old.
-fn let_the_state_get_old(house: &mut House) {
-    house.h.ctl.at_events = false;
-    for _ in 0..200 {
-        house.h.ctl.override_next("GS", Override::Mute);
-    }
-    house.run(20_000);
-    assert_eq!(house.h.health(), Health::Up);
-    assert!(house.closed().contains(&Gate::ControllerFault));
-}
-
 /// Closes a gate with `true` and opens it again with `false`.
 type Set = fn(&mut House, bool);
 
 fn mode_off(house: &mut House, closed: bool) {
     let mode = if closed { Mode::Off } else { Mode::Normal };
     house.command(Command::SetMode(mode));
-}
-
-fn fault(house: &mut House, closed: bool) {
-    let ctl = &mut house.h.ctl;
-    let line = if closed {
-        ctl.enter_fault(house.h.now, 0x06)
-    } else {
-        ctl.recover(house.h.now)
-    };
-    house.h.inject(&line);
-}
-
-fn no_heartbeat(house: &mut House, closed: bool) {
-    house.h.ctl.heartbeat_supported = !closed;
-    house.link_flap();
-}
-
-fn update(house: &mut House, closed: bool) {
-    house.h.hold_for_update(u32::from(closed));
 }
 
 /// Permission is over, nothing starts by itself, and a new tap does start.
@@ -752,6 +692,8 @@ fn a_badge_start_is_refused_by_every_other_gate() {
         Gate::SessionLimit,
         Gate::Schedule,
         Gate::BelowMinimum,
+        // Never closed with the badge gate (change `m5-manual-start`, I8).
+        Gate::ManualStart,
     ];
     for gate in Gate::ALL {
         let set = gates.iter().find(|(g, _)| *g == gate).map(|(_, set)| set);

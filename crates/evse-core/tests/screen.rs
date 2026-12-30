@@ -598,7 +598,7 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
         any::<bool>(),
         prop::collection::vec(prop::sample::select(Gate::ALL.to_vec()), 0..3),
         prop::sample::select(CapSource::ALL.to_vec()),
-        any::<u32>(),
+        any::<(u32, Option<bool>)>(),
         any::<Option<i32>>(),
         any::<Option<u8>>(),
         prop::sample::select(vec![Mode::Normal, Mode::Off, Mode::Solar, Mode::Scheduled]),
@@ -608,7 +608,8 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
         closed: gates(&f.2),
         binding: f.3,
         meter_lost: f.1,
-        permitted_ma: f.4,
+        permitted_ma: f.4 .0,
+        vehicle: f.4 .1,
         measured_ma: f.5,
         temperature_limited_a: f.6,
         mode: f.7,
@@ -764,6 +765,78 @@ fn the_place_of_the_badge_among_the_causes() {
         hot.facts.temperature_limited_a = Some(12);
         assert_eq!(first(&hot), "Hot: max 12 A");
     }
+}
+
+// ---- the wait for a start (change `m5-manual-start`) -----------------------------------
+
+/// Paused with the gate "waiting for a manual start" closed, as the control core publishes it.
+fn start_wait(vehicle: Option<bool>) -> Inputs {
+    let mut i = paused(nova(PauseCause::Gate), &[Gate::ManualStart]);
+    i.facts.vehicle = vehicle;
+    i
+}
+
+/// Without a car: a free charger.
+#[test]
+fn scenario_car_waiting_and_no_car() {
+    // Under the boot lock the car is unknown, and it can be started.
+    for vehicle in [Some(true), None] {
+        assert_both(&start_wait(vehicle), "Press Start", "Attend Demarrer");
+    }
+    assert_both(
+        &start_wait(Some(false)),
+        "Ready       16 A",
+        "Libre       16 A",
+    );
+}
+
+#[test]
+fn the_place_of_the_start_among_the_causes() {
+    for (vehicle, line) in [
+        (Some(true), "Press Start"),
+        (Some(false), "Ready       16 A"),
+    ] {
+        for gate in [Gate::SessionLimit, Gate::BelowMinimum] {
+            let mut i = start_wait(vehicle);
+            i.facts.closed.insert(gate);
+            i.facts.binding = CapSource::LoadShedding;
+            assert_eq!(first(&i), line, "{gate:?}");
+        }
+        for (gate, higher) in [
+            (Gate::ModeOff, "Charging off"),
+            (Gate::FirmwareUpdate, "Updating"),
+            (Gate::HeartbeatUnavailable, "See the web page"),
+            (Gate::UnsupportedController, "See the web page"),
+            (Gate::InstallerConfigInvalid, "See the web page"),
+        ] {
+            let mut i = start_wait(vehicle);
+            i.facts.closed.insert(gate);
+            assert_eq!(first(&i), higher, "{gate:?}");
+        }
+        let mut i = start_wait(vehicle);
+        i.facts.status = nova(PauseCause::UserPause);
+        assert_eq!(first(&i), "Paused");
+        let mut hot = start_wait(vehicle);
+        hot.facts.status = ChargeStatus::Connected;
+        hot.facts.temperature_limited_a = Some(12);
+        assert_eq!(first(&hot), "Hot: max 12 A");
+        // A fault gives the controller its own text.
+        let mut fault = start_wait(vehicle);
+        fault.facts.status = ChargeStatus::Fault { state: 0x06 };
+        assert_eq!(Rig::default().turn(0, &fault).0, Screen::Controller);
+    }
+}
+
+#[test]
+fn scenario_started_without_room() {
+    let mut i = start_wait(Some(true));
+    i.facts.closed.insert(Gate::BelowMinimum);
+    i.facts.binding = CapSource::LoadShedding;
+    let mut rig = Rig::default();
+    assert_eq!(rig.lines(0, &i)[0], "Press Start");
+    i.facts.closed = gates(&[Gate::BelowMinimum]);
+    assert_eq!(rig.lines(250, &i)[0], "Home power high");
+    assert_eq!(first(&in_french(i)), "Delestage");
 }
 
 #[test]

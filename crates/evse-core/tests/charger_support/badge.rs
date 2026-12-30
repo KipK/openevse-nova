@@ -17,7 +17,7 @@ const LAST_MS: u64 = 60_000;
 const TAP_AGE_MS: u64 = 1_000;
 const READER_AGE_MS: u64 = 10_000;
 /// Two `$GS`, their replies, and what goes before them.
-const READ_IN_MS: u64 = 16_000;
+pub(super) const READ_IN_MS: u64 = 16_000;
 /// A `$GS` is read this often on a line that works.
 const READ_EVERY_MS: u64 = 6_000;
 
@@ -126,7 +126,7 @@ impl Badges {
         self.followed
     }
 
-    fn needed(&self) -> bool {
+    pub(super) fn needed(&self) -> bool {
         self.followed && (self.policy.required || !self.policy.record_ok)
     }
 
@@ -261,22 +261,29 @@ impl Badges {
 
 /// An `$AT` that is not the last one of `bytes` tells of a car: the state after them does not show it.
 pub(super) fn car_before_the_last_at(bytes: &[u8]) -> bool {
+    cars_before_the_last_at(bytes).contains(&true)
+}
+
+/// What each `$AT` but the last one of `bytes` tells of the car.
+pub(super) fn cars_before_the_last_at(bytes: &[u8]) -> Vec<bool> {
     let text = String::from_utf8_lossy(bytes);
     let tells = |at: &str| {
         let fields: Vec<_> = at.split([' ', '^', '\r']).collect();
         let vflags = fields.get(3).and_then(|v| u16::from_str_radix(v, 16).ok());
         match fields[0] {
-            "02" | "03" => true,
-            "fe" => vflags.is_some_and(|v| v & 0x0100 != 0),
-            _ => false,
+            "01" => Some(false),
+            "02" | "03" => Some(true),
+            "fe" => vflags.map(|v| v & 0x0100 != 0),
+            _ => None,
         }
     };
-    let ats: Vec<_> = text.split("$AT ").skip(1).collect();
-    ats.iter().rev().skip(1).any(|at| tells(at))
+    let mut ats: Vec<_> = text.split("$AT ").skip(1).collect();
+    ats.pop();
+    ats.into_iter().filter_map(tells).collect()
 }
 
 /// The car as the frames of the controller tell it, by the rule of the presence.
-fn tells_a_car(ctl: &FakeController) -> Option<bool> {
+pub(super) fn tells_a_car(ctl: &FakeController) -> Option<bool> {
     let there = matches!(ctl.awake_state, 0x02 | 0x03);
     match ctl.state {
         _ if ctl.boot_locked => None,
@@ -316,6 +323,9 @@ impl ChargerHarness {
     }
 
     fn store_policy(&mut self, policy: RfidPolicy, required_changes: u32, remote_changes: u32) {
+        self.ch.handle_tick(self.now);
+        self.drain_events();
+        let (was_armed, had_access) = (self.is_armed(), !self.badges.missing());
         let badges = &mut self.badges;
         badges.policy = RfidPolicy {
             required_rev: badges.policy.required_rev + required_changes,
@@ -326,6 +336,7 @@ impl ChargerHarness {
         badges.permission = badges
             .permission
             .filter(|p| required_changes == 0 && (p.badge.is_some() || remote_changes == 0));
+        self.wait_takes_effect(was_armed, had_access);
         self.inject(&[]);
     }
 
@@ -506,15 +517,22 @@ impl ChargerHarness {
         self.badges.remote += 1;
     }
 
+    /// Whether Nova reads the controller now, and whether the link is down.
+    pub(super) fn reading(&self) -> (bool, bool) {
+        let read = self.ch.link().snapshot().state;
+        let recent =
+            read.is_some_and(|o| self.now.saturating_sub(o.observed_at_ms) <= READ_EVERY_MS);
+        let health = self.health();
+        let reads = recent && !self.ctl.mute && health == Health::Up;
+        (reads, health == Health::Down)
+    }
+
     /// After every call into the charger.
     pub(super) fn follow_badges(&mut self, state: &ChargerState) {
         let snapshot = self.ch.link().snapshot();
         let read = snapshot.state;
         let last = snapshot.run_command;
-        let recent =
-            read.is_some_and(|o| self.now.saturating_sub(o.observed_at_ms) <= READ_EVERY_MS);
-        let reads = recent && !self.ctl.mute && self.health() == Health::Up;
-        let down = self.health() == Health::Down;
+        let (reads, down) = self.reading();
         self.badges.follow_reading(read, last);
         self.badges
             .follow_controller(&self.ctl, self.now, reads, down);

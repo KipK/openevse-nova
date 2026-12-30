@@ -230,13 +230,16 @@ pub struct BoostView {
 }
 
 /// What the previous run left for this start (changes `m2-ota-not-while-charging` D5 and
-/// `m2-pause-across-restart` D2), given with the charger's creation time
-/// ([`Charger::with_start_hint`](super::Charger::with_start_hint)).
+/// `m2-pause-across-restart` D2), or what the reset cause says of it (`m5-manual-start` D11), given
+/// with the charger's creation time ([`Charger::set_start_hint`](super::Charger::set_start_hint)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartHint {
     /// A valid hand-over note: right before the restart, planned or not, the controller slept
     /// by Nova's own gate pause ([`Charger::own_pause_to_hand_over`](super::Charger::own_pause_to_hand_over)).
     OwnPause,
+    /// Nova lost its supply, and maybe the controller did not (reset cause power-on or brown-out).
+    /// It says something of a charge that was started by hand only.
+    SupplyDip,
 }
 
 /// The firmware update hold in force (change `m2-ota-not-while-charging`, design D2).

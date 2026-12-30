@@ -22,6 +22,7 @@ use rapi::ConsoleCommand;
 const BOTH: WakeOptions = WakeOptions {
     wake_vehicle: true,
     short_charge: true,
+    manual_start: false,
 };
 
 // The regular charger's test oracle excludes both $FD and starts outside a slot.
@@ -880,6 +881,51 @@ fn scenario_short_charge_once_per_plug_in() {
         r.run(30_000);
         assert_eq!(r.ch.state(r.now).energy.presence, Some(false));
     }
+}
+
+/// Change `m5-manual-start`, D5: a short charge counts as a charge, a wait does not.
+#[test]
+fn scenario_normal_during_the_short_charge_or_after_it() {
+    let options = WakeOptions {
+        manual_start: true,
+        ..BOTH
+    };
+    for after in [false, true] {
+        let mut r = Rig::new(Mode::Scheduled, 1, options);
+        r.pilot(3);
+        r.run(if after { 100_000 } else { 40_000 });
+        assert_eq!(r.ctl.state, if after { 0xfe } else { 3 });
+        let stops = r.times("FS").len();
+        r.command(Command::SetMode(Mode::Normal));
+        r.run(120_000);
+        assert_eq!(r.ch.start_given(), !after);
+        assert_eq!(r.ctl.state, if after { 0xfe } else { 3 });
+        assert_eq!(r.times("FS").len(), stops);
+        assert_eq!(r.times("FE").len(), 1);
+    }
+}
+
+/// Neither Off, then Normal without a start, nor the start after it brings tries: that resume ends
+/// neither a pause nor a limit (spec `vehicle-wake`).
+#[test]
+fn a_manual_start_brings_no_other_tries() {
+    let options = WakeOptions {
+        manual_start: true,
+        ..BOTH
+    };
+    let mut r = Rig::new(Mode::Scheduled, 2, options).offered();
+    r.run(280_000);
+    assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
+    let tries = r.times("FD").len();
+    r.command(Command::SetMode(Mode::Off));
+    r.run(60_000);
+    r.command(Command::SetMode(Mode::Normal));
+    r.run(60_000);
+    assert_eq!(r.ctl.state, 0xfe);
+    r.command(Command::Resume);
+    assert!(r.ch.start_given());
+    r.run(200_000);
+    assert_eq!((r.ctl.state, r.times("FD").len()), (2, tries));
 }
 
 #[test]

@@ -103,7 +103,7 @@ prop_compose! {
         firmware_update in any::<bool>(),
         session_limit_reached in any::<bool>(),
         waits_for_schedule in any::<bool>(),
-        needs_badge in any::<bool>(),
+        (needs_badge, needs_start) in any::<(bool, bool)>(),
         load_shedding in shedding_cap(),
         solar in shedding_cap(),
     ) -> Inputs {
@@ -122,6 +122,7 @@ prop_compose! {
             session_limit_reached,
             waits_for_schedule,
             needs_badge,
+            needs_start,
             load_shedding,
             solar,
         }
@@ -403,6 +404,7 @@ proptest! {
         not_raised(&inputs, &Inputs { session_limit_reached: true, ..inputs })?;
         not_raised(&inputs, &Inputs { waits_for_schedule: true, ..inputs })?;
         not_raised(&inputs, &Inputs { needs_badge: true, ..inputs })?;
+        not_raised(&inputs, &Inputs { needs_start: true, ..inputs })?;
         if let Some(reading) = inputs.controller_fault {
             not_raised(&inputs, &Inputs {
                 controller_fault: Some(Reading { value: true, ..reading }),
@@ -472,6 +474,22 @@ proptest! {
         prop_assert!(needed.closed.contains(Gate::Rfid));
         prop_assert!(!free.closed.contains(Gate::Rfid));
         for gate in Gate::ALL.into_iter().filter(|g| *g != Gate::Rfid) {
+            prop_assert_eq!(needed.closed.contains(gate), free.closed.contains(gate));
+        }
+        prop_assert_eq!(needed.target, ControllerTarget::Pause);
+    }
+
+    /// Change `m5-manual-start`: the need for a start changes only its own gate, never a cap or another gate.
+    #[test]
+    fn a_needed_start_changes_only_its_gate(inputs in inputs()) {
+        let needed = resolve(&Inputs { needs_start: true, ..inputs });
+        let free = resolve(&Inputs { needs_start: false, ..inputs });
+        prop_assert_eq!(needed.permitted_ma, free.permitted_ma);
+        prop_assert_eq!(needed.binding, free.binding);
+        prop_assert_eq!(needed.caps, free.caps);
+        prop_assert!(needed.closed.contains(Gate::ManualStart));
+        prop_assert!(!free.closed.contains(Gate::ManualStart));
+        for gate in Gate::ALL.into_iter().filter(|g| *g != Gate::ManualStart) {
             prop_assert_eq!(needed.closed.contains(gate), free.closed.contains(gate));
         }
         prop_assert_eq!(needed.target, ControllerTarget::Pause);

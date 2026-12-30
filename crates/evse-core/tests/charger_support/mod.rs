@@ -66,6 +66,10 @@
 //! Change `m4-rfid` (group 2): [`badge`] says who has a permission. Access is free, as without a badge
 //! record, until a test says otherwise. A badge start is a resume decision for every oracle.
 //!
+//! Change `m5-manual-start` (group 1): [`manual`] says who gave a start. The option is off until a test
+//! says otherwise. A manual start is a resume decision for every oracle. A run that begins after a dip
+//! of the supply takes its first sleep as Nova's by a rule of its own ([`ChargerHarness::hint`]).
+//!
 //! Change `m1-debug-console` (task 2.5): debug-console frames are recorded apart
 //! (`console_sent`), not in `sent`, and the state changes they cause are
 //! [`Cause::Console`], so a sleep by a console `$FS` is a user pause in the oracles. They are
@@ -79,6 +83,7 @@ pub mod decision;
 pub mod flash;
 pub mod house;
 pub mod limit;
+pub mod manual;
 pub mod unlock;
 pub mod vehicle;
 pub mod week;
@@ -249,6 +254,8 @@ impl Grid {
     }
 }
 
+type Hint = Option<(StartHint, u64)>;
+
 pub struct ChargerHarness {
     pub ch: Charger,
     pub ctl: FakeController,
@@ -334,8 +341,8 @@ pub struct ChargerHarness {
     /// Ground truth of the update hold handed in: (upload, first given at, still given).
     /// The same number given again after a 0 keeps its first time.
     pub update_hold: Option<(u32, u64, bool)>,
-    /// Creation time of the hand-over hint this run started with.
-    pub handover_from: Option<u64>,
+    /// The hint this run started with, and its creation time.
+    pub hint: Option<(StartHint, u64)>,
     /// The hint may apply to the first reading of this run (oracle's own rule, see the module
     /// documentation; it may say yes when the core says no, never the other way round).
     pub handed_over: bool,
@@ -361,6 +368,7 @@ pub struct ChargerHarness {
     pub vehicle: vehicle::Vehicle,
     pub flash: flash::Flash,
     pub badges: badge::Badges,
+    pub starts: manual::Starts,
     /// What the next restart finds stored: nothing, unless a test says so.
     pub stored: flash::Stored,
     /// The unlocks ([`unlock`]): index in `sent`.
@@ -450,7 +458,7 @@ impl ChargerHarness {
             active_read_ms: Vec::new(),
             next_console_id: 0,
             update_hold: None,
-            handover_from: None,
+            hint: None,
             handed_over: false,
             run_transitions_from: 0,
             run_events_from: 0,
@@ -466,6 +474,7 @@ impl ChargerHarness {
             flash: flash::Flash::new(flash::Stored::default()),
             stored: flash::Stored::default(),
             badges: badge::Badges::default(),
+            starts: manual::Starts::default(),
             unlocks: Vec::new(),
             unlocked: None,
             before_unlock: None,
@@ -507,7 +516,13 @@ impl ChargerHarness {
     /// [`Self::restart_nova`] with the hand-over hint created at `created_ms`.
     pub fn restart_nova_handover(&mut self, settings: UserSettings, created_ms: u64) {
         let cfg = *self.ch.config();
-        self.restart(cfg, settings, Some(created_ms));
+        self.restart(cfg, settings, Some((StartHint::OwnPause, created_ms)));
+    }
+
+    /// [`Self::restart_nova`] after a loss of its supply, as its reset cause tells.
+    pub fn restart_nova_after_a_dip(&mut self, settings: UserSettings) {
+        let cfg = *self.ch.config();
+        self.restart(cfg, settings, Some((StartHint::SupplyDip, self.now)));
     }
 
     /// [`Self::crash_nova_blind`] with an immediate restart.
@@ -515,16 +530,18 @@ impl ChargerHarness {
         self.crash_nova_blind(0, crash::Blind::Nothing, 0, false)
     }
 
-    fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Option<u64>) {
+    fn restart(&mut self, cfg: ChargerConfig, settings: UserSettings, hint: Hint) {
         let stored = core::mem::take(&mut self.stored);
         let mut ch = Charger::new(cfg, settings);
         ch.restore_session(&stored.meter, stored.limit);
+        // The options before the stored badge policy, as the firmware does.
+        self.restart_starts(&mut ch);
         ch.restore_rfid(self.badges.policy());
-        self.ch = match hint {
-            Some(created_ms) => ch.with_start_hint(StartHint::OwnPause, created_ms),
-            None => ch,
-        };
-        self.handover_from = hint;
+        if let Some((hint, created_ms)) = hint {
+            ch.set_start_hint(hint, created_ms);
+        }
+        self.ch = ch;
+        self.hint = hint;
         self.handed_over = false;
         // The hold lives in core 0's RAM: a Nova restart loses it.
         self.update_hold = None;
@@ -569,6 +586,7 @@ impl ChargerHarness {
     }
 
     pub fn command(&mut self, cmd: Command) -> Result<u32, Rejected> {
+        self.hand_over_options();
         self.hand_over_badges();
         let before = self.ch.state(self.now);
         let was_off = self.mode_off;
@@ -589,6 +607,10 @@ impl ChargerHarness {
             };
             if cmd == Command::Resume {
                 self.judge_remote_start(&before);
+                self.started_by_hand(&before);
+            }
+            if cmd == Command::SetMode(Mode::Normal) {
+                self.normal_chosen(&before);
             }
             if decides {
                 self.forget_button_resumes();
@@ -701,6 +723,7 @@ impl ChargerHarness {
         self.ch.hold_local_resume(held);
         if held {
             self.badges.reset_begins();
+            self.starts.reset_begins();
         }
         self.pump();
     }
@@ -715,6 +738,7 @@ impl ChargerHarness {
 
     /// The start of a control turn: the levels, then the readings of one snapshot.
     pub fn hand_over_grid(&mut self) {
+        self.hand_over_options();
         self.hand_over_badges();
         self.ch.set_schedule(self.schedule);
         if let Some(grid) = &self.grid {
@@ -847,6 +871,7 @@ impl ChargerHarness {
         if badge::car_before_the_last_at(bytes) {
             self.badges.follow_late_car();
         }
+        self.starts.late_lines(bytes);
         let has = |head: &[u8]| bytes.windows(head.len()).any(|w| w == head);
         if has(b"$AB ") {
             self.badges.boot_read = self.ch.link().snapshot().state;
@@ -1026,6 +1051,7 @@ impl ChargerHarness {
         let asleep_read = self.ch.link().snapshot().state.map(|o| o.value) == Some(0xFE);
         if is_fe || (is_sb && !is_unlock && !asleep_read) {
             self.badges.wake_sent();
+            self.starts.wake_sent();
         }
         if is_fe || (is_sb && !is_unlock) {
             self.read_before_start = self.ch.link().snapshot().state;
@@ -1097,6 +1123,7 @@ impl ChargerHarness {
             if !self.step() {
                 self.check_resent_corrected();
                 self.check_access();
+                self.check_starts();
                 self.check_offer();
                 self.check_stopped();
                 return;
@@ -1199,6 +1226,7 @@ impl ChargerHarness {
         self.forget_undoable_after_an_active_read();
         let state = self.ch.state(self.now);
         self.follow_badges(&state);
+        self.follow_starts(&state);
         let closed = !state.closed.is_empty();
         if closed || self.start_outcome_read() {
             self.decision.start_ended();
@@ -1235,12 +1263,14 @@ impl ChargerHarness {
                     self.limit.resumed();
                     self.resumes.push(self.now);
                     self.button_resumes_undoable += 1;
+                    self.started_by_hand(&state);
                 }
                 // The decisions recorded by their `Resumed` events were taken back unsent.
                 EventKind::Button {
                     action: ButtonAction::ResumeCancelled,
                     ..
                 } => {
+                    self.starts.cancelled();
                     let n = core::mem::take(&mut self.button_resumes_undoable);
                     self.resumes.truncate(self.resumes.len().saturating_sub(n));
                 }
@@ -1318,7 +1348,7 @@ impl ChargerHarness {
     /// boot lock, which also shows a reboot before this run (change
     /// `m2-pause-across-restart` P11).
     fn judge_handover(&mut self) {
-        let Some(from_ms) = self.handover_from else {
+        let Some((hint, from_ms)) = self.hint else {
             return;
         };
         let link = self.ch.link();
@@ -1337,7 +1367,15 @@ impl ChargerHarness {
             && up
             && reading.observed_at_ms.saturating_sub(from_ms) < HANDOVER_MAX_MS
             && !rebooted
-            && !self.ctl.boot_locked;
+            && match hint {
+                StartHint::OwnPause => !self.ctl.boot_locked,
+                // The boot lock says nothing: that controller too slept by Nova's `$FS`.
+                StartHint::SupplyDip => {
+                    self.is_armed()
+                        && self.starts.is_given()
+                        && !(self.ctl.delay_timer_valid || self.ctl.delay_timer_window)
+                }
+            };
         let status = self.ch.state(self.now).status;
         // Mode Off hides whose pause it is.
         let nova_pause = matches!(
@@ -1356,7 +1394,7 @@ impl ChargerHarness {
         assert!(
             !(reading.value == 0xFE && nova_pause) || self.handed_over,
             "first sleeping reading at {} taken as Nova's pause without a valid hand-over \
-             (hint from {from_ms}, link up {up}, rebooted {rebooted})",
+             ({hint:?} from {from_ms}, link up {up}, rebooted {rebooted})",
             self.now
         );
     }
@@ -1916,6 +1954,11 @@ impl ChargerHarness {
                 assert!(
                     !self.badges.missing(),
                     "{body} at {} without a permission",
+                    self.now
+                );
+                assert!(
+                    !self.start_is_missing(),
+                    "{body} at {} without a start",
                     self.now
                 );
                 self.check_wake_caps(body);

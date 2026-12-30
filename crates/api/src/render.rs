@@ -69,6 +69,7 @@ pub fn gate_name(gate: Gate) -> &'static str {
         SessionLimit => "session_limit",
         Schedule => "schedule",
         Rfid => "rfid",
+        ManualStart => "manual_start",
     })
 }
 

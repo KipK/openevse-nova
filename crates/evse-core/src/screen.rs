@@ -88,6 +88,8 @@ pub struct Facts {
     pub measured_ma: Option<i32>,
     pub temperature_limited_a: Option<u8>,
     pub mode: Mode,
+    /// [`ChargerState::vehicle_connected`].
+    pub vehicle: Option<bool>,
 }
 
 impl Facts {
@@ -101,6 +103,7 @@ impl Facts {
         measured_ma: None,
         temperature_limited_a: None,
         mode: Mode::Normal,
+        vehicle: None,
     };
 
     pub fn of(state: &ChargerState) -> Facts {
@@ -116,6 +119,7 @@ impl Facts {
                 .map(|v| v.value),
             temperature_limited_a: state.temperature_limited_a,
             mode: state.settings.mode,
+            vehicle: state.vehicle_connected,
         }
     }
 
@@ -179,6 +183,7 @@ enum State {
     BadgeAdded,
     BadgeAlreadyStored,
     BadgeNotAdded,
+    PressStart,
     LimitReached,
     Scheduled,
     WaitingSun,
@@ -207,6 +212,7 @@ static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
     ["Badge added", "Badge ajoute"],
     ["Already stored", "Deja enregistre"],
     ["Badge not added", "Badge non ajoute"],
+    ["Press Start", "Attend Demarrer"],
     ["Limit reached", "Limite atteinte"],
     ["Scheduled later", "Attend l'heure"],
     ["Waiting for sun", "Attend le soleil"],
@@ -267,7 +273,11 @@ impl First {
                     .map(|ma| ma / 100);
                 (State::Charging, tenths)
             }
-            ChargeStatus::Paused { cause } => (pause(cause, inputs), None),
+            ChargeStatus::Paused { cause } => match pause(cause, inputs) {
+                // A wait for a start without a car: a free charger.
+                State::Ready => (State::Ready, permitted),
+                state => (state, None),
+            },
             ChargeStatus::Disabled => (State::Disabled, None),
             // A fault never reaches here: it gives the controller its display.
             ChargeStatus::Unknown | ChargeStatus::Fault { .. } => (State::Unknown, None),
@@ -322,6 +332,13 @@ fn pause(cause: PauseCause, inputs: &Inputs) -> State {
         RfidAccess::ReaderError | RfidAccess::SettingsError
     ) {
         State::RfidError
+    } else if closed(Gate::ManualStart) {
+        // A start ends a reached limit, and waits for the current.
+        if facts.vehicle == Some(false) {
+            State::Ready
+        } else {
+            State::PressStart
+        }
     } else if closed(Gate::SessionLimit) || (closed(Gate::Schedule) && inputs.schedule.goal_reached)
     {
         State::LimitReached

@@ -74,6 +74,12 @@
 //! cars that come and go. More oracles, from the independent model of `charger_support::badge`: no
 //! `$FE`, nor `$SB` that is no unlock, without a permission; none outlives a confirmed unplug, a
 //! reboot or an edit; a tap changes no cap; the end state charges only with a permission.
+//!
+//! Change `m5-manual-start` task 1.11, `scenario_no_wake_without_a_start`: the operations of the
+//! badge property with the option turned on and off, starts, modes that wait, and restarts of Nova
+//! after a dip of the supply. More oracles, from the independent model of `charger_support::manual`:
+//! invariants I1 to I3 and I6 to I9 of the design after each exchange, and the end state charges
+//! only with a start.
 mod charger_support;
 #[path = "../../rapi/tests/link_support/mod.rs"]
 mod link_support;
@@ -240,6 +246,10 @@ enum Op {
     Reader(bool),
     /// A car comes or leaves.
     Car(bool),
+    /// The installer stores the option of the manual start.
+    ManualStart(bool),
+    /// Nova alone restarts, by a dip of its supply.
+    Dip,
 }
 
 /// See [`ChargerHarness::crash_nova_blind`].
@@ -557,6 +567,59 @@ fn badge_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// [`badge_op`] plus the operations of change `m5-manual-start`.
+fn start_op() -> impl Strategy<Value = Op> {
+    let mode = prop_oneof![
+        4 => Just(Mode::Normal),
+        1 => Just(Mode::Solar),
+        1 => Just(Mode::Scheduled),
+        1 => Just(Mode::Off),
+    ];
+    prop_oneof![
+        10 => badge_op(),
+        3 => Just(Op::Cmd(Command::Resume)),
+        2 => mode.prop_map(|mode| Op::Cmd(Command::SetMode(mode))),
+        2 => prop::bool::weighted(0.8).prop_map(Op::ManualStart),
+        1 => prop::bool::weighted(0.2).prop_map(|required| Op::Access { required, remote: true }),
+        2 => prop::bool::weighted(0.6).prop_map(Op::Car),
+        1 => Just(Op::Dip),
+        2 => (0u64..70_000).prop_map(Op::Advance),
+    ]
+}
+
+/// One operation, or a row too rare by chance: Normal during a charge from the sun, and a start
+/// under a boot lock that may last.
+fn start_ops() -> impl Strategy<Value = Vec<Op>> {
+    let sun = (95_000u64..300_000).prop_map(|ms| {
+        vec![
+            Op::Cmd(Command::SetMode(Mode::Solar)),
+            Op::Sun {
+                spare_w: Some(5_000),
+                ms,
+            },
+            Op::Cmd(Command::SetMode(Mode::Normal)),
+        ]
+    });
+    let locked = (any::<bool>(), 0u64..20_000, 0u64..150_000).prop_map(|(car, before_ms, ms)| {
+        vec![
+            Op::Car(car),
+            Op::Reboot {
+                asleep: false,
+                notice: true,
+                boot_lock: true,
+            },
+            Op::Advance(before_ms),
+            Op::Cmd(Command::Resume),
+            Op::Advance(ms),
+        ]
+    });
+    prop_oneof![
+        40 => start_op().prop_map(|op| vec![op]),
+        2 => sun,
+        3 => locked,
+    ]
+}
+
 /// One operation, or the row "if refused, nothing changes" of design D2, too rare by chance: the
 /// badge of a paused charge during an update.
 fn badge_ops() -> impl Strategy<Value = Vec<Op>> {
@@ -609,9 +672,14 @@ fn apply(h: &mut ChargerHarness, op: Op) {
         Op::Cmd(cmd) => {
             // INV14, on the gates of this very ms.
             h.advance(0);
-            // The model of the badges judges a Resume that needs none.
+            // The model of the badges judges a Resume that needs none. A start waits for the
+            // current, a plain Resume does not.
             let closed = h.ch.state(h.now).closed.without(Gate::Rfid);
-            let gates_open = closed.is_empty() || h.waits_for_sun();
+            let starts = closed.contains(Gate::ManualStart)
+                && closed
+                    .iter()
+                    .all(|gate| matches!(gate, Gate::ManualStart | Gate::BelowMinimum));
+            let gates_open = closed.is_empty() || starts || h.waits_for_sun();
             let accepted = h.command(cmd).is_ok();
             assert!(
                 cmd != Command::Resume || !accepted || gates_open,
@@ -972,6 +1040,11 @@ fn apply(h: &mut ChargerHarness, op: Op) {
             };
             h.inject(&bytes);
         }
+        Op::ManualStart(on) => h.set_manual_start(on),
+        Op::Dip => {
+            let settings = h.ch.settings();
+            h.restart_nova_after_a_dip(settings);
+        }
         _ => {}
     }
 }
@@ -1085,6 +1158,9 @@ struct Counts {
     /// Cases with a badge start, a stop by badge, a remote start, a permission ended by an unplug,
     /// a wake for a badge, and a restart of its holder that a gate refused.
     badge: [u32; 6],
+    /// Cases with a start by hand, by a change of the option or of the requirement and by mode
+    /// Normal, one restored, one ended by an unplug, one without a car, and a wake for a start.
+    start: [u32; 7],
     /// Cases per path of [`crash::Crashes::hits`].
     crashes: BTreeMap<&'static str, u32>,
 }
@@ -1174,7 +1250,8 @@ fn run_harness(
         let must_stop = h.mode_off
             || bound_ma < MIN_LIMIT_MA
             || h.user_pause_truth().is_some()
-            || h.badges.missing();
+            || h.badges.missing()
+            || h.start_is_missing();
         prop_assert!(
             !(must_stop && matches!(state, 0x02 | 0x03)),
             "controller in state {:#04x} while it must be stopped (off {}, bound {} mA, user \
@@ -1206,6 +1283,19 @@ fn run_harness(
     let b = &h.badges;
     let seen = [b.started, b.stopped, b.remote, b.left, b.woken, b.refused];
     for (count, seen) in c.badge.iter_mut().zip(seen) {
+        *count += u32::from(seen > 0);
+    }
+    let s = &h.starts;
+    let seen = [
+        s.by_hand,
+        s.by_change,
+        s.by_mode,
+        s.restored,
+        s.left,
+        s.expired,
+        s.woken,
+    ];
+    for (count, seen) in c.start.iter_mut().zip(seen) {
         *count += u32::from(seen > 0);
     }
     for what in h.crashes.iter().flat_map(|crashes| &crashes.hits) {
@@ -1463,6 +1553,75 @@ fn scenario_no_wake_without_a_badge() {
         ("a permission ended by an unplug", left, 5.0),
         ("a wake by badge", woken, 23.0),
         ("a refused restart", refused, 5.0),
+    ];
+    eprintln!("coverage over {} cases:", c.cases);
+    for (what, share, _) in shares {
+        eprintln!("  {what}: {share:.1} %");
+    }
+    for (what, share, min) in shares {
+        assert!(share >= min, "coverage of {what}: {share:.1} % < {min} %");
+    }
+}
+
+/// Change `m5-manual-start` task 1.11, 5 000 cases: see the module documentation.
+#[test]
+fn scenario_no_wake_without_a_start() {
+    let config = Config {
+        cases: cases() / 2,
+        source_file: Some(file!()),
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let counts = RefCell::new(Counts::default());
+    let strategy = (
+        controller(),
+        prop_oneof![1 => Just(Mode::Off), 4 => Just(Mode::Normal), 1 => Just(Mode::Solar)],
+        origin(),
+        (
+            any::<bool>(),
+            prop::bool::weighted(0.8),
+            prop::bool::weighted(0.2),
+            proptest::option::weighted(0.7, prop::bool::weighted(0.3)),
+        ),
+        prop::collection::vec(start_ops(), 1..40),
+    );
+    let result = runner.run(
+        &strategy,
+        |(mut ctl, mode, origin, (ev_flag, option, badge, stored), ops)| {
+            ctl.ev_flag = ev_flag;
+            let mut h = solar_harness(ctl, mode, origin);
+            h.set_access(badge, true);
+            h.set_manual_start(option);
+            // The first run of this test finds both in the storage.
+            if stored.is_some() {
+                h.starts.stored_instead = stored;
+                let settings = h.ch.settings();
+                h.restart_nova(settings);
+            }
+            run_harness(h, ops.concat(), &counts)
+        },
+    );
+    match result {
+        Ok(()) => {}
+        Err(TestError::Fail(reason, input)) => {
+            panic!("Test failed: {reason}.\nminimal failing input: {input:#?}")
+        }
+        Err(e) => panic!("{e}"),
+    }
+    let c = counts.into_inner();
+    c.check_crossed_resets();
+    let pct = |n: u32| f64::from(n) * 100.0 / f64::from(c.cases.max(1));
+    let [by_hand, by_change, by_mode, restored, left, expired, woken] = c.start.map(pct);
+    // Minimums at about 60 % of the shares measured over 5 000 cases (25.6, 71.0, 6.9, 23.6, 32.1,
+    // 0.4, 15.2 %).
+    let shares = [
+        ("a start by hand", by_hand, 15.0),
+        ("a start by a change of the options", by_change, 42.0),
+        ("a start by mode Normal", by_mode, 4.0),
+        ("a start kept across a restart", restored, 14.0),
+        ("a start ended by an unplug", left, 19.0),
+        ("a start without a car", expired, 0.1),
+        ("a wake for a start", woken, 9.0),
     ];
     eprintln!("coverage over {} cases:", c.cases);
     for (what, share, _) in shares {

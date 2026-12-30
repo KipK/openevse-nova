@@ -96,6 +96,9 @@ pub struct Inputs {
     /// A badge is required and nobody gave a permission (change `m4-rfid`, design D2): closes
     /// [`Gate::Rfid`].
     pub needs_badge: bool,
+    /// A car waits for its start and nobody gave one (change `m5-manual-start`, design D1): closes
+    /// [`Gate::ManualStart`].
+    pub needs_start: bool,
     /// Load shedding cap, already judged for freshness by the shedder (change
     /// `m2-load-shedding`, design D5). Below [`MIN_CHARGE_MA`] it pauses like any other cap.
     pub load_shedding: CapState,
@@ -184,10 +187,11 @@ pub enum Gate {
     SessionLimit,
     Schedule,
     Rfid,
+    ManualStart,
 }
 
 impl Gate {
-    pub const ALL: [Gate; 10] = [
+    pub const ALL: [Gate; 11] = [
         Gate::ModeOff,
         Gate::ControllerFault,
         Gate::HeartbeatUnavailable,
@@ -198,6 +202,7 @@ impl Gate {
         Gate::SessionLimit,
         Gate::Schedule,
         Gate::Rfid,
+        Gate::ManualStart,
     ];
 
     /// Reason shown to the user while the gate is closed.
@@ -213,6 +218,7 @@ impl Gate {
             Gate::SessionLimit => "session limit reached",
             Gate::Schedule => "waiting for the schedule",
             Gate::Rfid => "RFID access required",
+            Gate::ManualStart => "waiting for a manual start",
         }
     }
 
@@ -228,6 +234,7 @@ impl Gate {
             Gate::SessionLimit => 1 << 7,
             Gate::Schedule => 1 << 8,
             Gate::Rfid => 1 << 9,
+            Gate::ManualStart => 1 << 10,
         }
     }
 }
@@ -397,6 +404,9 @@ pub fn resolve(inputs: &Inputs) -> Resolution {
     if inputs.needs_badge {
         closed.insert(Gate::Rfid);
     }
+    if inputs.needs_start {
+        closed.insert(Gate::ManualStart);
+    }
 
     let target = if closed.is_empty() {
         // Floor to whole amps, never round up; saturate at the RAPI maximum.
@@ -562,6 +572,7 @@ mod tests {
             session_limit_reached: false,
             waits_for_schedule: false,
             needs_badge: false,
+            needs_start: false,
             load_shedding: CapState::Absent,
             solar: CapState::Absent,
         };
