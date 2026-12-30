@@ -37,7 +37,7 @@
 use core::cell::RefCell;
 
 use critical_section::Mutex;
-use evse_core::charger::{Accepted, Command, Rejected};
+use evse_core::charger::{Accepted, Command, Mode, Rejected};
 
 use crate::command::{is_stop, Outcome};
 use crate::error::ApiError;
@@ -215,8 +215,35 @@ impl Slots {
         command: Command,
         now_ms: u64,
     ) -> Option<(Exclusive<'_>, Pending<'_>, QueuedCommand)> {
+        self.latch_for(command, now_ms, |t| {
+            t.latch != Latch::Open || t.switched || t.controller_restarting()
+        })
+    }
+
+    /// [`Slots::submit_exclusive`] of `SetMode(Off)` for the reset from the board
+    /// (`m4-physical-recovery` D3), which no one can ask to come back later: refused, with nothing
+    /// latched, for an upload, an update hold, a pending restart and any installer command under way
+    /// too. `pub(crate)`: only [`crate::reset::board::BoardReset`], which takes the proof of the
+    /// gesture, gets here.
+    pub(crate) fn submit_exclusive_at_board(
+        &self,
+        now_ms: u64,
+    ) -> Option<(Exclusive<'_>, Pending<'_>, QueuedCommand)> {
+        self.latch_for(
+            Command::SetMode(Mode::Off),
+            now_ms,
+            Table::refuses_reset_at_board,
+        )
+    }
+
+    fn latch_for(
+        &self,
+        command: Command,
+        now_ms: u64,
+        refused: impl FnOnce(&Table) -> bool,
+    ) -> Option<(Exclusive<'_>, Pending<'_>, QueuedCommand)> {
         let ticket = self.with_table(|t| {
-            if t.latch != Latch::Open || t.switched || t.controller_restarting() {
+            if refused(t) {
                 return None;
             }
             let ticket = take(&mut t.slots, command, true)?;

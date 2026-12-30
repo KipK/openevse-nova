@@ -157,7 +157,7 @@ pub fn supervise(now_ms: u64) {
     log_changes();
 }
 
-/// A factory reset was accepted (`reset_path`): the option goes off at once (design D4).
+/// A factory reset was accepted (`reset_path`, `button`): the option goes off at once (design D4).
 pub fn factory_reset_accepted() {
     let _ = with_auth(|a| a.factory_reset_accepted());
     log_changes();

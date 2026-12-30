@@ -36,6 +36,8 @@
 
 use core::fmt;
 
+pub mod board;
+
 use config::ConfigManager;
 use evse_core::charger::{
     ChargeStatus, Command, LinkStatus, Mode, PauseCause, SessionLimitView, UserSettings,

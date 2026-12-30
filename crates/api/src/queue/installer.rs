@@ -73,6 +73,12 @@ impl Table {
             || self.nova_restarts
     }
 
+    /// As [`Table::holds_installer`], or an installer command has not ended: what the reset from
+    /// the board does not wait for (`m4-physical-recovery` D3).
+    pub(super) fn refuses_reset_at_board(&self) -> bool {
+        self.holds_installer() || self.installer_running().is_some()
+    }
+
     /// The command that has not ended.
     fn installer_running(&self) -> Option<&Request> {
         self.installer
@@ -295,13 +301,15 @@ impl Drop for InstallerWait<'_> {
 
 #[cfg(test)]
 mod tests {
+    use evse_core::charger::{Command, Mode};
+
     use super::*;
 
     #[test]
     fn is_held_under_a_reset_an_update_or_a_pending_restart() {
         let slots = Slots::new();
         assert!(!slots.is_held());
-        let off = evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off);
+        let off = Command::SetMode(Mode::Off);
         let reset = slots.submit_exclusive(off, 0).expect("a free slot");
         assert!(slots.is_held(), "factory reset");
         drop(reset);
@@ -323,5 +331,79 @@ mod tests {
         let slots = Slots::new();
         slots.enter_switched(1).expect("nothing under way");
         assert!(slots.is_held());
+    }
+
+    /// What must refuse a reset from the board, taken first: no latch, no slot, and nothing starts
+    /// once it has ended. An installer command is in `tests/handlers/controller.rs`.
+    #[test]
+    fn a_reset_at_the_board_yields_to_what_holds_the_command_path() {
+        fn refused(slots: &Slots, why: &str) {
+            let latch = slots.latch();
+            assert!(slots.submit_exclusive_at_board(0).is_none(), "{why}");
+            assert_eq!(slots.latch(), latch, "{why}");
+            assert_eq!(slots.free_count(), super::super::SLOTS, "{why}: no slot");
+        }
+        let slots = Slots::new();
+        let upload = slots.begin_upload();
+        refused(&slots, "upload");
+        drop(upload);
+        let hold = slots.raise_hold(1);
+        refused(&slots, "update hold");
+        drop(hold);
+        slots.enter_switched(1).expect("nothing under way");
+        refused(&slots, "switched");
+        slots.leave_switched();
+        let (reset, pending, _) = slots.submit_exclusive_at_board(0).expect("free again");
+        drop(pending);
+        refused(&slots, "another reset");
+        let order = reset.accept_erase();
+        refused(&slots, "erase accepted");
+        drop(order);
+        refused(&slots, "erase ordered");
+        let slots = Slots::new();
+        slots.nova_restarts();
+        refused(&slots, "pending restart");
+    }
+
+    /// The other order: the reset from the board has the latch, and what comes then is refused. A
+    /// restart that nobody asked for is not, and waits (`restart_waits_for_reset`).
+    #[test]
+    fn a_reset_at_the_board_keeps_the_command_path() {
+        let slots = Slots::new();
+        let off = Command::SetMode(Mode::Off);
+        let (reset, pending, queued) = slots.submit_exclusive_at_board(5).expect("free");
+        assert_eq!(queued.command, off);
+        assert_eq!(slots.latch(), Latch::Pausing);
+        assert!(slots.submit(off, 5).is_none(), "even another Off");
+        assert!(slots.submit_exclusive(off, 5).is_none(), "HTTP reset");
+        assert!(slots.submit_exclusive_at_board(5).is_none());
+        assert!(slots.refuses_upload(5), "upload");
+        assert!(slots.enter_switched(1).is_err(), "switch");
+        assert!(slots.accept_restart().is_err(), "installer restart");
+        assert!(slots.installer_free(true, 5).is_err(), "installer command");
+        slots.nova_restarts();
+        assert!(crate::reset::restart_waits_for_reset(
+            slots.latch(),
+            false,
+            false
+        ));
+        drop((reset, pending));
+        assert_eq!(slots.latch(), Latch::Open);
+        assert_eq!(slots.free_count(), super::super::SLOTS);
+    }
+
+    /// The last free slot is kept for a stop, so Off finds it. With none left, nothing is latched.
+    #[test]
+    fn a_reset_at_the_board_needs_a_slot() {
+        let slots = Slots::new();
+        let other = Command::SetPermanentLimit { limit_ma: 10_000 };
+        let _waiting: [_; super::super::SLOTS - 1] =
+            core::array::from_fn(|_| slots.submit(other, 0).expect("a slot"));
+        let last = slots.submit_exclusive_at_board(0);
+        assert!(last.is_some(), "the slot kept for a stop");
+        drop(last);
+        let _stop = slots.submit(Command::SetMode(Mode::Off), 0).expect("kept");
+        assert!(slots.submit_exclusive_at_board(0).is_none());
+        assert_eq!(slots.latch(), Latch::Open);
     }
 }

@@ -90,7 +90,7 @@ If you skip step 4, the older version loses all your MQTT settings and topics, t
 
 ## Start over
 
-If you know the password, **Factory reset**, on the **Firmware** page, erases every setting, password, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again.
+If you know the password, **Factory reset**, on the **Firmware** page, erases every setting, password, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again, and tap **Resume** before the first charge.
 
 ## You lost the installer password
 
@@ -125,6 +125,7 @@ This erases every setting, password, badge, energy total and the history, for go
 3. The light gives **three flashes**. Within 10 seconds, hold the button again for 3 seconds, then release it. To cancel, do nothing.
 4. Do not touch the button again until the charger has restarted.
 5. Do [the first setup](#first-setup) **at once**: until then, the charger's Wi-Fi has its factory password, `openevse`, and anyone nearby can choose the installer password.
+6. Before the first charge, tap **Resume** on the **Charging** screen: the charger stays paused until then.
 
 If the charger has not restarted after 2 minutes, switch it off and on at the breaker. If it then asks for the first setup, it was erased. If not, it refused: a car was plugged in, a fault was shown, or an update was running. It may then be in **Off**: choose the mode again, and start over without a car.
 

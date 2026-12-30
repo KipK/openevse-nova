@@ -82,7 +82,7 @@ pub use installer::{
 };
 pub use reconcile::is_fault_state;
 pub(crate) use replies::is_plugged;
-pub use snapshot::{vehicle_presence, Observed, Snapshot};
+pub use snapshot::{unplugged_at_rest, vehicle_presence, Observed, Snapshot};
 pub use types::{
     BootLockRefusal, CommandKind, Counters, FailReason, Fault, FeatureOutcome, Health, LinkEvent,
     Rejected, RequestId, RunCommand, RunOp, RunOutcome, Start, SwitchOff, Target, TargetKind,
@@ -99,6 +99,9 @@ use reconcile::Action;
 
 /// `$GS`/`$AT` vflag: controller locked at boot until `$SB`.
 const VFLAG_BOOT_LOCK: u16 = 0x4000;
+/// `ECVF_HARD_FAULT`: a fault blocks the main loop of the controller (a stuck relay, a failed
+/// self-test). A later `$FS` hides its state behind 0xFE, not this flag.
+const VFLAG_HARD_FAULT: u16 = 0x0002;
 /// `ECVF_TIMER_ON`: the delay timer is enabled, inside its window or not.
 const VFLAG_DELAY_TIMER: u16 = 0x1000;
 /// `$GS`/`$AT` vflag `ECVF_CHARGING_ON`: relay closed (v9 `J1772EvseController.h` l.108).

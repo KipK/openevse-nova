@@ -19,9 +19,9 @@
 
 ## 3. Physical reset
 
-- [ ] 3.1 [L1] `submit_exclusive_at_board`, `unplugged_at_rest` and `BoardReset` (D3, I3): each refusal, both orders of the races with HTTP reset, upload, restart and installer command, stale or reordered answers, relay, plug-in, full queue, timeout (a late turn included), link lost, Off kept; 0xFE with the hard-fault flag refused at `begin` and at `settle`; a unit cut after the installer record was erased takes the gesture again and completes. The HTTP reset still needs its PIN.
-- [ ] 3.2 [L2] A complete reset by the button, then first setup: old credentials and input token refused, badges, energy and history cleared, no charge asked before commissioning.
-- [ ] 3.3 [L2] Refusals on the firmware: connected car, link down, upload. No erase, and no later action.
+- [x] 3.1 [L1] `submit_exclusive_at_board`, `unplugged_at_rest` and `BoardReset` (D3, I3): each refusal, both orders of the races with HTTP reset, upload, restart and installer command, stale or reordered answers, relay, plug-in, full queue, timeout (a late turn included), link lost, Off kept; 0xFE with the hard-fault flag refused at `begin` and at `settle`; a unit cut after the installer record was erased takes the gesture again and completes. The HTTP reset still needs its PIN.
+- [x] 3.2 [L2] A complete reset by the button, then first setup: old credentials and input token refused, badges, energy and history cleared, no charge asked before commissioning. (2026-12-30: erase ordered 0.5 to 0.75 s after the start; the first charge after the setup needs a Resume.)
+- [x] 3.3 [L2] Refusals on the firmware: connected car, link down, upload. No erase, and no later action.
 
 ## 4. Documentation, integration, hardware
 

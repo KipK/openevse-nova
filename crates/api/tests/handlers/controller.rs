@@ -7,6 +7,7 @@ use api::controller::{self, resource_of, ControllerView, Resource};
 use api::error::ApiError;
 use api::firmware_update::{self, ContentLength, Heap, OtaState, Slot, UpdateLatch};
 use api::queue::InstallerWait;
+use api::reset::board::{BoardReset, Reading, Refusal};
 use api::reset::ResetFlow;
 use api::route::{dispatch, Call, InstallerCall};
 use api::state::StateContext;
@@ -18,6 +19,7 @@ use rapi::link::Health;
 use crate::contract::assert_declared;
 use crate::installer::{Rig, PIN};
 use crate::link_support::{FakeController, Override};
+use crate::reset::at_board::{gesture, CLAIMED};
 use crate::samples::{error_exchange, exchange, request, sample, Exchange, POLICY};
 use crate::state::{context, get_state};
 
@@ -1170,4 +1172,39 @@ fn nothing_is_sent_while_something_else_has_the_charger() {
             drop(latched);
         }
     }
+}
+
+/// The reset from the board (`m4-physical-recovery` D3) and an installer command, in both orders, and
+/// an upload that comes after it. Refused, the reset does not come back once the command has ended.
+#[test]
+fn a_reset_from_the_board_waits_for_no_installer_command_and_lets_none_in() {
+    fn begin(unit: &Unit) -> Result<BoardReset<'static>, Refusal> {
+        let link = unit.rig.h.ch.link();
+        let reading = Reading {
+            link: link.snapshot(),
+            health: link.health(),
+            max_age_ms: 15_000,
+            answered: 0,
+        };
+        let now = unit.rig.now();
+        BoardReset::begin(gesture(), CLAIMED, reading, now, unit.rig.slots).map(|(flow, _)| flow)
+    }
+    let display = r#"{"display_type":"monochrome"}"#;
+    let mut unit = Unit::open(Pages::FIRMWARE.with(Pages::DISPLAY));
+    let wait = unit.ask("PUT", DISPLAY, display).expect("free");
+    assert_eq!(begin(&unit).unwrap_err(), Refusal::Busy, "asked");
+    let slots = unit.rig.slots;
+    slots.installer_to_link(&mut unit.rig.h.ch, unit.rig.h.now);
+    assert_eq!(unit.rig.h.health(), Health::Up);
+    assert_eq!(begin(&unit).unwrap_err(), Refusal::Busy, "in the link");
+    assert_eq!(unit.wait_for(wait, Resource::Display).status, 200);
+    unit.advance(5_000);
+    assert!(!unit.rig.slots.is_latched());
+
+    let flow = begin(&unit).expect("free again");
+    let refused = unit.ask("PUT", DISPLAY, display).expect_err("latched");
+    assert_eq!(answered(refused), busy());
+    assert_eq!(unit.upload(), Err(ApiError::Busy));
+    drop(flow);
+    assert_eq!(unit.upload(), Ok(()));
 }

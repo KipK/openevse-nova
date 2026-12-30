@@ -301,7 +301,8 @@ pub static SNAPSHOT_TO_CONFIG: Signal<CS, ()> = Signal::new();
 pub static PUBLISH_REQ: AtomicBool = AtomicBool::new(false);
 
 /// The final vehicle check of a foreign firmware switch asks core 1 for a `$GS` now (change
-/// `m1-ota`, design D5) by raising this request number (core 0 only). Core 1 serves each new
+/// `m1-ota`, design D5), and so does a reset from the board (`button`), by raising this request number
+/// (core 0 only). One at a time: neither starts while the other runs (`Slots`). Core 1 serves each new
 /// number once: it reads `Link::status_sends`, calls `Charger::request_status_now`, writes
 /// [`STATUS_READING`] on every turn for [`STATUS_WATCH_MS`], and sets
 /// [`StatusReading::answered`] to the number once a reply answers a `$GS` sent after that point
@@ -313,7 +314,8 @@ pub static STATUS_REQ: AtomicU32 = AtomicU32::new(0);
 pub const STATUS_WATCH_MS: u64 = 1500;
 
 /// The link's latest controller state reading, 1 -> 0 (`m1-ota` D5): written with every publish
-/// and, after a [`STATUS_REQ`], on every turn. Read by the foreign-image checks.
+/// and, after a [`STATUS_REQ`], on every turn. Read by the foreign-image checks and the reset from
+/// the board.
 pub static STATUS_READING: Mutex<CS, Cell<Option<StatusReading>>> = Mutex::new(Cell::new(None));
 
 /// What the foreign-image rule reads of the link (`api::firmware_update::vehicle_check`): the

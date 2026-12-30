@@ -1,14 +1,17 @@
-"""L2: the button of the Wi-Fi board (change `m4-physical-recovery`, design D1 and D2, task 2.2; spec `network`
-"Temporary access from the board" and "Temporary access ends by itself"; task 1.3: the stages and prompts).
+"""L2: the button of the Wi-Fi board (change `m4-physical-recovery`, design D1 to D3, tasks 1.3, 2.2, 3.2 and 3.3;
+spec `network` "Temporary access from the board" and "Temporary access ends by itself", spec `physical-recovery`).
 
 The esp32s3 test image has no button driver: `POST /debug/button {"hold_ms": n}` holds a simulated button down, and
 `POST /debug/ap-window {"s": n}` shortens the 300 s of the access. Both are test hooks; the release image has
 neither (`test_hooks.py`). The GPIO0 pin itself, the lights and a real phone are L3.
 
-One esp-emu unit per test, without relay or simulator: a claimed unit whose stored network is esp-emu's `myssid`,
+The gesture and the access: one esp-emu unit per test, without relay or simulator: a claimed unit whose stored network is esp-emu's `myssid`,
 with a custom access-point password that esp-emu's station uses to join the firmware's own access point. What this
 shows is the emulated radio only. Switched on by NOVA_L2_NETWORK=1 (ci-run.sh sets it for `nova` images), esp32s3
 only. Logs and `figures.json` in `artifacts/board-button/`.
+
+The reset (group 3): one unit per test on the full chain of `test_reset.chain_unit`, whose switches it needs too. A
+real controller, its hidden faults and a relay that is welded are L1 and L3.
 """
 import base64
 import contextlib
@@ -20,13 +23,17 @@ import shutil
 import socket
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
 
+from console_support import sim
 from nvs_support import TEST_PIN, copy_with_nvs, nova_nvs_image
 from test_http import AP_ADDRESS, STATION, Emu, chip, http_request, image, wait_until  # noqa: F401
-from test_network import CUSTOM_AP_PSK, DEFAULT_AP_PSK, ESP_EMU_PSK, JOINED, _assert_no_secret, _lines
+from test_network import CUSTOM_AP_PSK, DEFAULT_AP_PSK, ESP_EMU_PSK, _assert_no_secret, _lines
+from test_reset import CHARGE_WAIT_S, _assert_fresh, _offset_of, _relay_cmds_from, _wait_reboot, chain_unit
+from test_smoke_chain import _control
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_NETWORK") != "1", reason="NOVA_L2_NETWORK not set")
 
@@ -207,8 +214,9 @@ def test_scenario_the_default_password_fails(image, chip, workdir):
         unit.seen(CONNECTED, 2)
         time.sleep(20)
         status, _, doc = unit.request("GET", "/api/v1/info")
-        assert status == 200 and doc["network"]["access_point"]["clients"] == 0, (status, doc)
-        assert unit.host == STATION and not unit.times(JOINED), "a station with the default password joined"
+        assert status == 200 and doc["network"]["access_point"], (status, doc)
+        # The emulator reports no client: the side that `hostfwd` reaches tells whether its station joined.
+        assert unit.host == STATION, "a station with the default password joined"
         status, _, doc = http_request(unit.emu.port, "GET", "/api/v1/info", host=AP_ADDRESS)
         assert status == 403, "hostfwd reaches the access point: its station joined"
         _no_restart(unit)
@@ -241,7 +249,9 @@ def test_scenario_scan_under_way(image, chip, workdir):
             print(f"attempt {attempt}: asked {asked}, scan {done}, up {up}, answer {answer.get('status', answer)}")
             if inside:
                 end, took = inside[0]
-                assert up - end >= 500, "the radio changed before the scan's answer could leave"
+                # The 500 ms left for the answer, then the radio change, which takes about 460 ms by itself: a
+                # bound of 500 ms would pass without the grace. 962 ms measured.
+                assert up - end >= 900, "the radio changed before the scan's answer could leave"
                 assert answer.get("status") == 200 and answer["doc"]["networks"], answer
                 FIGURES["scan"] = {"attempt": attempt, "scan_ms": took, "asked_before_scan_end_ms": end - asked,
                                    "ap_up_after_scan_end_ms": up - end}
@@ -351,3 +361,222 @@ def test_scenario_end_during_an_upload_waits(image, chip, workdir):
                                         "upload_held_past_end_ms": held_at - opened - window_s * 1000}
         _no_restart(unit)
 
+
+# --- group 3: the reset ---------------------------------------------------------------------------------------------
+
+chain = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1" or os.environ.get("NOVA_L2_CONTROL") != "1",
+                           reason="NOVA_L2_HTTP or NOVA_L2_CONTROL not set")
+RESET_STARTED = "button: factory reset started"
+RESET_REFUSED = "button: factory reset refused"
+RESET_ACCEPTED = "button: factory reset accepted, erase ordered"
+MEASUREMENTS = "/api/v1/inputs/measurements"
+INPUT_TOKEN = "/api/v1/installer/input-token"
+RFID = "/api/v1/installer/rfid"
+HISTORY = "/api/v1/history"
+NEW_PIN = "135790"
+
+
+class ChainUnit(Unit):
+    """A unit of `chain_unit`, with the requests and the console of [`Unit`]."""
+
+    def __init__(self, unit: dict):
+        self.chain = unit
+        self.port = unit["port"]
+        self.auth = unit["auth"]
+        self.host = unit["host"]
+        self.emu = self  # the port that the requests and the upload use
+
+    def log(self) -> str:
+        return self.chain["emu_log"].read_text(errors="replace")
+
+    def ask(self, method: str, path: str, body: dict | None = None, *, token: str | None = None, auth: bool = True):
+        """(status, document, error code) of one request, with the session or `token`."""
+        before = self.auth
+        try:
+            if token is not None:
+                self.auth = {"Authorization": f"Bearer {token}"}
+            status, _, doc = self.request(method, path, body=b"" if body is None else json.dumps(body).encode(),
+                                          auth=auth, timeout=40)
+        finally:
+            self.auth = before
+        return status, doc, ((doc or {}).get("error") or {}).get("code")
+
+    def ok(self, method: str, path: str, body: dict | None = None):
+        status, doc, _ = self.ask(method, path, body)
+        assert status == 200, (method, path, status, doc)
+        return doc
+
+    def state(self) -> dict:
+        return self.ok("GET", "/api/v1/state")
+
+    def status(self, kind: str, timeout_s: float = 60) -> None:
+        wait_until(lambda: self.state()["status"]["kind"] == kind, timeout_s=timeout_s, what=f"status {kind}",
+                   step_s=0.5)
+
+    def commands(self, start: int) -> list[str]:
+        """Nova's commands to the controller from `start` of the relay's log."""
+        return _relay_cmds_from(self.chain, start)
+
+    def relay_len(self) -> int:
+        return len(self.chain["relay_log"].read_text(errors="replace"))
+
+    def reset_gesture(self) -> None:
+        """12 s, then 3 s once the prompt to confirm shows; over when its last release has counted."""
+        confirms, idles = (len(self.times(f"button: stage {s}")) for s in ("Some(Confirm)", "None"))
+        self.press(12_000)
+        self.seen("button: stage Some(Confirm)", confirms + 1)
+        self.press(3_000)
+        self.seen("button: stage None", idles + 1)
+
+    def refuses_the_reset(self, reason: str) -> None:
+        """The gesture is made in full, and refused at once for `reason`."""
+        refusals, started = len(self.times(RESET_REFUSED)), len(self.times(RESET_STARTED))
+        self.reset_gesture()
+        self.seen(RESET_REFUSED, refusals + 1, timeout_s=10)
+        line = [msg for _, msg in _lines(self.log()) if RESET_REFUSED in msg][-1]
+        assert f"({reason})" in line, line
+        assert len(self.times(RESET_STARTED)) == started, "mode Off was queued"
+
+
+@chain
+def test_scenario_forgotten_password(image, workdir):
+    """A claimed unit in use: a charge in the history and on the meter, two badges, an input token. The reset gesture
+    with nothing plugged in, and no request. Mode Off, the proof, the erase of everything, the restart. Then the
+    former PIN, session and input token do nothing, and with a vehicle that asks for charge no `$FE` goes until the
+    first setup is made again; badges, history and meter are empty."""
+    with chain_unit(image, workdir / "reset", emu_timeout="1200s", nvs_args=("--rfid", "free"), limit_ma=80_000, phases=3,
+                    access_point=True) as chained:
+        unit = ChainUnit(chained)
+        sim_rate(chained, 80)
+        wait_until(lambda: unit.state()["energy"]["session_wh"] >= 110, timeout_s=CHARGE_WAIT_S, what="110 Wh",
+                   step_s=0.5)
+        sim(chained, "/api/ev/stop_charge")
+        sim(chained, "/api/ev/disconnect")
+        unit.seen("history: session stored", timeout_s=150)
+        unit.status("disconnected")
+        token = wait_until(lambda: unit.ask("POST", INPUT_TOKEN, {"action": "issue", "current_pin": TEST_PIN})[1].get("token"),
+                           timeout_s=120, what="an input token", step_s=2)
+        assert unit.ask("POST", MEASUREMENTS, {"grid_power_w": 1}, token=token)[2] == "invalid_field", "the token works"
+        assert len(unit.ok("GET", RFID)["badges"]) == 2
+        assert len(unit.ok("GET", HISTORY)["energy_wh"]) == 1
+        assert unit.state()["energy"]["total_wh"] >= 110
+
+        banners, console_from, relay_from = unit.log().count(BANNER), len(unit.log()), unit.relay_len()
+        unit.reset_gesture()
+        started, accepted = unit.seen(RESET_STARTED), unit.seen(RESET_ACCEPTED, timeout_s=15)
+        _wait_reboot(chained, banners)
+        console = unit.log()[console_from:]
+        order = [_offset_of(console, line) for line in (RESET_STARTED, RESET_ACCEPTED,
+                                                        "config: factory reset complete", BANNER)]
+        assert order == sorted(order), order
+        FIGURES["reset"] = {"accepted_after_start_ms": accepted - started}
+        _assert_fresh(chained, relay_from)
+
+        old_session = unit.auth
+        status, doc, code = unit.ask("POST", "/api/v1/auth/login", {"pin": TEST_PIN}, auth=False)
+        assert (status, code) == (409, "pin_not_set"), (status, doc)
+        assert unit.ask("POST", MEASUREMENTS, {"grid_power_w": 1}, token=token)[2] == "unauthorized"
+        # A vehicle asks for charge, for longer than the 30 s that Nova waits before a start.
+        sim(chained, "/api/ev/connect")
+        sim(chained, "/api/ev/request_charge")
+        time.sleep(45)
+        assert "FE" not in unit.commands(relay_from), "a charge was asked before the first setup"
+
+        unit.auth = {}
+        unit.ok("POST", "/api/v1/auth/pin", {"new_pin": NEW_PIN})
+        status, doc, code = unit.ask("POST", "/api/v1/auth/login", {"pin": TEST_PIN})
+        assert (status, code) == (401, "wrong_pin"), (status, doc)
+        unit.auth = old_session
+        assert unit.ask("GET", INPUT_TOKEN)[0] == 401, "a session of before the reset"
+        session = unit.ask("POST", "/api/v1/auth/login", {"pin": NEW_PIN}, auth=False)[1]["token"]
+        unit.auth = {"Authorization": f"Bearer {session}"}
+        assert unit.ok("GET", INPUT_TOKEN) == {"configured": False}
+        assert unit.ask("POST", MEASUREMENTS, {"grid_power_w": 1}, token=token)[2] == "unauthorized"
+        assert unit.ok("GET", RFID)["badges"] == []
+        assert unit.ok("GET", HISTORY)["energy_wh"] == []
+        assert unit.state()["energy"]["total_wh"] == 0
+        assert "FE" not in unit.commands(relay_from), "a charge was asked before the commissioning"
+
+        unit.ok("PUT", "/api/v1/installer/limits", {"max_current_ma": 16_000, "phases": 1})
+        # The controller sleeps since the Off of the reset, and the new unit does not know why: as after the HTTP reset,
+        # it holds a user pause until someone resumes (`charge-control`).
+        wait_until(lambda: unit.state()["status"].get("paused_by") == "user_pause" and unit.state()["link"] == "up",
+                   timeout_s=30, what="the pause kept after the commissioning")
+        assert "FE" not in unit.commands(relay_from), "a charge was asked before the resume"
+        unit.ok("POST", "/api/v1/commands/resume", {})
+        unit.status("charging", CHARGE_WAIT_S)
+        assert "FE" in unit.commands(relay_from)
+        for secret in (TEST_PIN, NEW_PIN, token):
+            assert secret not in unit.log(), "a secret on the console"
+
+
+def sim_rate(chained: dict, amps: int) -> None:
+    """The current that the simulated vehicle takes."""
+    request = urllib.request.Request(f"http://127.0.0.1:{chained['sim_http']}/api/ev/max_rate", method="POST",
+                                     data=json.dumps({"amps": amps}).encode(), headers=JSON)
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        assert answer.status == 200, answer.status
+
+
+@chain
+def test_scenario_reset_refused(image, workdir):
+    """The gesture while a vehicle charges, while it sleeps connected in mode Off, with the link down, and during an
+    upload: refused each time with its reason, no `$FS` or mode change of its own, nothing erased. Nothing comes later
+    either: not when the vehicle leaves, the link is back or the upload is over. The unit works on, and a gesture made
+    then with nothing in the way is taken."""
+    app = image.with_name(image.name.replace(".merged.bin", ".bin"))
+    with chain_unit(image, workdir / "refused", emu_timeout="1200s") as chained:
+        unit = ChainUnit(chained)
+        unit.status("charging", CHARGE_WAIT_S)
+        relay_from = unit.relay_len()
+        unit.refuses_the_reset("NotUnpluggedAtRest")
+        time.sleep(3)
+        assert unit.state()["status"]["kind"] == "charging" and unit.state()["mode"] == "normal"
+        assert "FS" not in unit.commands(relay_from), "the charge was stopped"
+
+        unit.ok("POST", "/api/v1/commands/mode", {"mode": "off"})
+        wait_until(lambda: "FS" in unit.commands(relay_from), timeout_s=20, what="the pause")
+        time.sleep(3)
+        assert unit.state()["vehicle_connected"] is True
+        unit.refuses_the_reset("NotUnpluggedAtRest")
+        unit.ok("POST", "/api/v1/commands/mode", {"mode": "normal"})
+
+        # The vehicle leaves: the gestures above do not come back.
+        sim(chained, "/api/ev/disconnect")
+        wait_until(lambda: unit.state()["vehicle_connected"] is False, timeout_s=60, what="nothing plugged in")
+        time.sleep(15)
+
+        # Long enough for the link to go down, for the gesture (18 s) and its refusal.
+        downs, ups = len(unit.times("Link(Down)")), len(unit.times("Link(Up)"))
+        assert _control(chained["relay_ctl"], "cut 75") == "ok"
+        unit.seen("Link(Down)", downs + 1, timeout_s=45)
+        unit.refuses_the_reset("LinkNotUp")
+        assert len(unit.times("Link(Up)")) == ups, "the link came back before the refusal"
+        unit.seen("Link(Up)", ups + 1, timeout_s=90)
+        time.sleep(15)
+
+        relay_from = unit.relay_len()
+        upload = SlowUpload(unit, app)
+        try:
+            unit.seen("ota: upload", timeout_s=30)
+            before = _progress(unit)
+            unit.refuses_the_reset("Busy")
+            assert _progress(unit) > before and upload.error is None, upload.error
+        finally:
+            upload.stop()
+        time.sleep(15)
+
+        for needle in (RESET_STARTED, RESET_ACCEPTED, "factory reset complete", "restart: "):
+            assert not unit.times(needle), needle
+        assert unit.state()["mode"] == "normal"
+        assert unit.ok("GET", "/api/v1/installer/limits")["max_current_ma"] == 16_000
+        unit.ok("POST", "/api/v1/commands/permanent-limit", {"limit_ma": 10_000})
+        _no_restart(unit)
+
+        # Nova ends the pause of the upload 30 s after it: that `$FE` must not fall within the last gesture.
+        wait_until(lambda: "FE" in unit.commands(relay_from), timeout_s=60, what="the end of the upload's pause")
+        banners, relay_from = unit.log().count(BANNER), unit.relay_len()
+        unit.reset_gesture()
+        unit.seen(RESET_ACCEPTED, timeout_s=15)
+        _wait_reboot(chained, banners)
+        _assert_fresh(chained, relay_from)

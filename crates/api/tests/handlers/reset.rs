@@ -7,11 +7,13 @@ use api::command::{render_outcome, Outcome};
 use api::error::ApiError;
 use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
-use api::queue::{Latch, Slots, SLOTS};
-use api::reset::{self, Progress, ResetFlow, PAUSE_WAIT_MS};
+use api::queue::{Latch, QueuedCommand, Slots, SLOTS};
+use api::reset::{self, board, Progress, ResetFlow, PAUSE_WAIT_MS};
 use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
-use config::{encode, validate_installer, ConfigManager, OpResult, Record, RecordKey, Step};
+use config::{
+    encode, validate_installer, ConfigManager, OpResult, PinStatus, Record, RecordKey, Step,
+};
 use evse_core::charger::{
     Accepted, ChargeStatus, Command, LinkStatus, Mode, PauseCause, Rejected, UserSettings,
 };
@@ -21,6 +23,9 @@ use crate::commands::charging;
 use crate::contract::assert_declared;
 use crate::link_support::{FakeController, Override};
 use crate::samples::{error_exchange, exchange, request, sample, Exchange, POLICY};
+
+/// The reset from the button of the board.
+pub mod at_board;
 
 const PIN: &str = "482916";
 const RESET: &str = "/api/v1/installer/factory-reset";

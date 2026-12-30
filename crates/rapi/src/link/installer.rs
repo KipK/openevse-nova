@@ -30,7 +30,7 @@ use super::variant::{self, SafetyCheck};
 use super::{
     after, JustDone, Link, Phase, TargetKind, HEARTBEAT_FALLBACK_A, JUST_DONE_MS, STATE_BOOT,
     STATE_CHARGING, STATE_DISABLED, STATE_SLEEPING, STATE_VENT_REQUIRED, VFLAG_BOOT_LOCK,
-    VFLAG_DELAY_TIMER, VFLAG_RELAY_CLOSED,
+    VFLAG_DELAY_TIMER, VFLAG_HARD_FAULT, VFLAG_RELAY_CLOSED,
 };
 use crate::frame::{EncodeError, Frame, SeqId};
 use crate::installer::{InstallerCommand, InstallerGrant, HARDWARE_MAX_UNSET_A, MIN_CURRENT_A};
@@ -43,8 +43,6 @@ pub const INSTALLER_RESTART_WAIT_MS: u64 = 20_000;
 /// Minimum time between two restarts sent this way. Those of the console do not count.
 pub const INSTALLER_RESTART_SPACING_MS: u64 = 60_000;
 
-/// `ECVF_HARD_FAULT`: a fault blocks the main loop of the controller.
-const VFLAG_HARD_FAULT: u16 = 0x0002;
 /// `ECVF_GFI_TRIPPED`: the ground-fault circuit tripped at least once since the start.
 const VFLAG_GFI_TRIPPED: u16 = 0x0080;
 /// State and `$AB` postcode: stuck relay.

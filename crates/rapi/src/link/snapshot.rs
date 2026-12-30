@@ -1,6 +1,6 @@
 use super::types::{Health, RunCommand};
 use super::variant::{self, CheckState, Family, SafetyCheck};
-use super::STATE_SLEEPING;
+use super::{STATE_SLEEPING, VFLAG_BOOT_LOCK, VFLAG_HARD_FAULT, VFLAG_RELAY_CLOSED};
 use crate::typed::{
     Calibration, CurrentRange, FaultCounters, Meter, Settings, Temperatures, Variant, Version,
 };
@@ -150,6 +150,23 @@ pub fn vehicle_presence(
         STATE_A | STATE_SLEEPING => Some(flag),
         _ => None,
     }
+}
+
+/// Nothing is plugged in and the controller rests without a fault (change `m4-physical-recovery`, D3):
+/// [`vehicle_presence`] says no vehicle, so state A or asleep on fresh readings, and the flags confirm
+/// it. None of them shows in the state of a sleeping controller: a hard fault (a welded relay, say),
+/// its command to close the relay, or the boot lock, under which it does not read the pilot.
+pub fn unplugged_at_rest(
+    snapshot: &Snapshot,
+    health: Health,
+    now_ms: u64,
+    max_age_ms: u64,
+) -> bool {
+    const DISPROOF: u16 = VFLAG_HARD_FAULT | VFLAG_RELAY_CLOSED | VFLAG_BOOT_LOCK;
+    vehicle_presence(snapshot, health, now_ms, max_age_ms) == Some(false)
+        && snapshot
+            .vflags
+            .is_some_and(|flags| flags.value & DISPROOF == 0)
 }
 
 pub(crate) fn observed<T>(value: T, now_ms: u64) -> Option<Observed<T>> {
