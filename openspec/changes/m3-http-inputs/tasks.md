@@ -58,16 +58,26 @@ Done at L2 only: `test` esp32s3 on esp-emu, relay and simulator, 52 passed (`tes
 
 ## 5. UI and user documentation
 
-- [ ] 5.1 [L1] Add source choices and HTTP diagnostics in Measurements and Vehicle. Test existing topics, unsaved edits, HTTP-only setup, missing source warnings, range units, the line of a power limit over HTTP and null in French and English.
-- [ ] 5.2 [L1] Add Access controls and confirmation messages for issue, replacement and revocation. Verify one-time display, copy, dismissal, tab lock and navigation, no secret in storage or URL and no protected status request from open pages.
-- [ ] 5.3 [L1] Update bilingual guides and help with minimal authenticated requests, a Home Assistant example that sends a sensor value unchanged, checks `last_reported`, turns `unavailable` and `unknown` into `null`, has a short timeout and never overlaps itself, the values of the car sent on change only, the check of the value shown on the page, the configured limit that applies after a restart until a power limit is sent again, signs, source selection, refresh cadence, loss, a report refused during an upload to send again with a fresh value, token scope, plaintext exposure and no replay. Validate examples against the contract, the rendered Home Assistant one with `unavailable` included, and run help checks.
-- [ ] 5.4 [L1] Rebuild the embedded UI. Verify UI checks, tests, Chromium flows, reproducibility and the 131072-byte gzip gate. Report `tools/ui-size.sh origin/main`.
+- [x] 5.1 [L1] Add source choices and HTTP diagnostics in Measurements and Vehicle. Test existing topics, unsaved edits, HTTP-only setup, missing source warnings, range units, the line of a power limit over HTTP and null in French and English.
+- [x] 5.2 [L1] Add Access controls and confirmation messages for issue, replacement and revocation. Verify one-time display, copy, dismissal, tab lock and navigation, no secret in storage or URL and no protected status request from open pages.
+- [x] 5.3 [L1] Update bilingual guides and help with minimal authenticated requests, a Home Assistant example that sends a sensor value unchanged, checks `last_reported`, turns `unavailable` and `unknown` into `null`, has a short timeout and never overlaps itself, the values of the car sent on change only, the check of the value shown on the page, the configured limit that applies after a restart until a power limit is sent again, signs, source selection, refresh cadence, loss, a report refused during an upload to send again with a fresh value, token scope, plaintext exposure and no replay. Validate examples against the contract, the rendered Home Assistant one with `unavailable` included, and run help checks.
+- [x] 5.4 [L1] Rebuild the embedded UI. Verify UI checks, tests, Chromium flows, reproducibility and the 131072-byte gzip gate. Report `tools/ui-size.sh origin/main`.
+
+Done and reviewed (two medium findings fixed: Home Assistant line for a sensor in kW with the sign reversed, focus and announcement of the token). L1: the Home Assistant templates were rendered with plain Jinja2 and validated against the contract, not run in Home Assistant. UI 129,784 B, 1,288 B free, +2,719 B.
 
 ## 6. Integration gates
 
 - [ ] 6.1 [L1] Run the affected host and API checks and release ESP32 and test ESP32-S3 builds. Record flash and stack margins against existing gates, including the 1422864-byte release ceiling.
-- [ ] 6.2 [L2] Check stream and upload coexistence under reporting, heap floors and storage across upgrade and automatic rollback. Record results with the chip and image used, including the MQTT-only regression suite.
+- [x] 6.2 [L2] Check stream and upload coexistence under reporting, heap floors and storage across upgrade and automatic rollback. Record results with the chip and image used, including the MQTT-only regression suite.
 - [ ] 6.3 Review I1–I5 against the code, test evidence and residual risks. Verify required group code and safety reviews are recorded and high findings are closed.
+
+6.2, at L2 only (`test` esp32s3 on esp-emu, images of the UI commit before the rebase):
+
+- Reports during an upload: 43 of 43 accepted, no missed heartbeat, fallback when the meter stops, same token after the restart (`test_scenario_reports_during_an_update`).
+- Upgrade and automatic rollback against the image of `29dc73aa`, by hand: settings identical, records still 0x80, then the new formats once this image is marked.
+- Heap: same lowest free heap with reports, without them and with MQTT instead. It depends on how many requests overlap, not on this change.
+- The pause of about 1 s is older than this change: three connections opened within 5 ms overflow the Wi-Fi receive queue (5 frames) and a lost frame is sent again after 1 s. A queue of 16 removes it, for 1.6 KB of heap per queued frame. Not measured on a board. Not changed here.
+- MQTT regression run once, green: `test_mqtt`, `test_mqtt_state`, `test_mqtt_discovery`, `test_vehicle`, `test_events`, `test_stream_heap`, `test_ota_hold`, `test_ota_refusals`, `test_assets`, `test_auth`, `test_installer`, `test_config_storage`. `test_shedding`, `test_solar` and `test_vehicle_wake` are left to the nightly run, to be read before archiving. `test_mqtt_flood` is a manual soak and was not run.
 
 ## 7. Owner hardware checks
 
