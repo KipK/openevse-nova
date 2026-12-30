@@ -107,9 +107,10 @@ pub(crate) struct RunLatches {
     off_since_ms: u64,
     /// Nova's `$FE` got a final answer (`$OK` or `$NK`) and no state was read since.
     wake_answered: bool,
-    /// The link went down and no state was read since: a wake first seen after the cut may
-    /// be a reboot Nova did not detect (boot lock disabled, D5 residual risk) as well as a
-    /// local press, so it is not a local resume (safe side: the user pause stays).
+    /// The link went down and no state was read since it is synced again: a wake first seen after
+    /// the cut may be a reboot Nova did not detect (boot lock disabled, D5 residual risk) as well
+    /// as a local press, so it is not a local resume (safe side: the user pause stays). A report
+    /// that comes through while `in_cut` does not end it: the wake may follow in the same cut.
     after_cut: bool,
     /// The link went down, and since then it was not synced and no controller reboot was
     /// handled: a 0xFE reading goes to [`RunLatches::sleep_reported_while_down`] (change
@@ -240,7 +241,8 @@ impl RunLatches {
         let prev = self.prev_state;
         self.prev_state = Some(state);
         let wake_answered = core::mem::replace(&mut self.wake_answered, false);
-        let after_cut = core::mem::replace(&mut self.after_cut, false);
+        let after_cut = self.after_cut;
+        self.after_cut &= self.in_cut;
         let console_wake = self.console_wake != ConsoleWake::None;
         let console_pending = self.console_wake == ConsoleWake::InFlight;
         if self.console_wake == ConsoleWake::Ended {
@@ -623,6 +625,27 @@ mod tests {
             r.on_state(10, STATE_SLEEPING, None, true);
             assert!(r.nova_paused);
             assert_eq!(r.user_pause(), paused);
+        }
+    }
+
+    /// A stop reported in a cut, then a wake first read once the link is synced: it may be a reboot
+    /// that nobody saw, so the pause stays. Without a cut that wake is a press.
+    #[test]
+    fn a_wake_after_a_stop_reported_in_the_same_cut_ends_no_pause() {
+        for cut in [true, false] {
+            let mut r = charging();
+            if cut {
+                r.link_cut();
+            }
+            r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, true), false);
+            r.sleep_reported_while_down(None, false, false);
+            r.link_synced();
+            r.on_state(20, 0x03, fs(RunOutcome::Accepted, true), false);
+            assert_eq!(r.user_pause(), cut);
+            // The next wake, with the link up, is a press.
+            r.on_state(30, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+            r.on_state(40, 0x03, fs(RunOutcome::Accepted, true), false);
+            assert!(!r.user_pause());
         }
     }
 

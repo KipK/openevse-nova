@@ -2001,6 +2001,33 @@ fn a_stop_in_the_resync_after_a_lost_pause_is_held_if_its_wake_was_read() {
     }
 }
 
+/// Without a button: Nova's accepted `$FS`, a wake, and a cut in which the controller stops by itself
+/// (its `$AT fe` comes through) and wakes again. The first reading after the cut does not show who woke
+/// it, so the pause stays; the end of the case judges that the controller is stopped.
+#[test]
+fn a_stop_reported_in_a_cut_outlasts_a_wake_in_the_same_cut() {
+    let mut ctl = local_button();
+    ctl.button = FrontButton::Absent;
+    let stop_while_resyncing = |cut_ms, wake_ms, frames, run_ms| Op::StopWhileResyncing {
+        gate: false,
+        cut_ms,
+        wake_ms,
+        frames,
+        run_ms,
+    };
+    let ops = vec![
+        stop_while_resyncing(17_000, 0, 0, 2_689),
+        Op::Cut(4_311),
+        Op::LocalWake,
+        Op::LostPauseThenLocalSleep {
+            cut_ms: 1_263,
+            read_ms: 737,
+        },
+        stop_while_resyncing(23_430, 250, 5, 0),
+    ];
+    run_case(ctl, false, 0, ops, &RefCell::new(Counts::default())).unwrap();
+}
+
 /// The oracle counts a sleep read in that resync as read: a press that undoes it with nothing on
 /// the wire comes too late (see [`a_stop_that_is_the_last_press_or_was_read_is_held`]).
 #[test]
