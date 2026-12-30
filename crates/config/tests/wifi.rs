@@ -541,6 +541,25 @@ fn a_refused_radio_restores_the_station_and_drops_the_request() {
     assert_eq!(p.poll(12_000), Action::ApplyRadio(Radio::StationOnly));
 }
 
+/// The access point kept by a setup join outlives a refusal: it stays until the setup restart.
+#[test]
+fn a_refused_radio_after_a_setup_join_keeps_the_access_point() {
+    let mut p = connected(0);
+    open_and_reconnect(&mut p, 10_000);
+    p.join_succeeded(20_000);
+    p.radio_unapplied();
+    assert_eq!(p.poll(20_000), Action::ApplyRadio(Radio::ApAndStation));
+    assert!(!p.radio_refused(20_000));
+    assert_eq!(p.poll(20_000), Action::ApplyRadio(Radio::ApAndStation));
+    assert_eq!(p.restart_due_ms(), Some(20_000 + SETUP_RESTART_MS));
+}
+
+#[test]
+fn the_times_of_the_spec() {
+    assert_eq!(AP_WINDOW_MS, 300_000);
+    assert_eq!(ACCESS_REQUEST_MAX_AGE_MS, 30_000);
+}
+
 #[test]
 fn a_refused_radio_without_a_stored_network_is_asked_again() {
     let mut p = WifiPolicy::new(0, false);
