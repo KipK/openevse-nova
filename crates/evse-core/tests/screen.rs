@@ -792,14 +792,20 @@ fn scenario_car_waiting_and_no_car() {
 
 #[test]
 fn the_place_of_the_start_among_the_causes() {
-    for (vehicle, line) in [
-        (Some(true), "Press Start"),
-        (Some(false), "Ready       16 A"),
+    // Without a car, the same line as without the option.
+    for (vehicle, limit, no_current) in [
+        (Some(true), "Press Start", "Press Start"),
+        (None, "Press Start", "Press Start"),
+        (Some(false), "Limit reached", "Home power high"),
     ] {
-        for gate in [Gate::SessionLimit, Gate::BelowMinimum] {
+        for (gate, line) in [
+            (Gate::SessionLimit, limit),
+            (Gate::BelowMinimum, no_current),
+        ] {
             let mut i = start_wait(vehicle);
             i.facts.closed.insert(gate);
             i.facts.binding = CapSource::LoadShedding;
+            i.facts.permitted_ma = 0;
             assert_eq!(first(&i), line, "{gate:?}");
         }
         for (gate, higher) in [

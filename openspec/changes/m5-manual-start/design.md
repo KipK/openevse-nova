@@ -56,6 +56,7 @@ Unverified: the exact UI size after the change (estimated with zlib on the built
 - inside the minimum off time the start is accepted and the `$FE` waits;
 - with less than 6000 mA (load shedding) the start is accepted, and the charge begins by the usual automatic resume;
 - a reached session limit does not refuse it either: the start ends the limit, as a Resume does;
+- the two tries of `vehicle-wake` are there again, from the page, MQTT or the button alike; a Resume that gives no start does not count;
 - any other closed gate, Off, a disabled controller, a vehicle known absent: refused, nothing changes.
 
 **Known absent** means: the debounced presence is "no vehicle" and the last reading confirms it (`presence == Some(false) && settled`). Unknown is accepted: under the boot lock (F26, F27) the start would otherwise be refused for 30 s after each power-up, and for ever with a button that Nova does not own. The confirmation matters: when the controller alone reboots, the presence keeps an old "no vehicle" under the lock.
@@ -196,7 +197,7 @@ Loss of the link: the existing rule of the controller's heartbeat applies. The s
 - **R4** An unreadable system record, or an older image after a failed update, brings back automatic starts; the first shows the existing warning.
 - **R5** After a planned restart, panic or watchdog reset without a valid note, a started charge that slept needs Resume. Cases: the start was still waiting for the minimum off time; the pause was not confirmed yet; the link was down or the reading stale; the controller still showed its boot lock; Nova does not own the button; a try of `vehicle-wake` had switched the pilot off (`$FD`), also after a dip. A charge in progress goes on.
 - **R6** An installer's console `$FE` is not refused during the wait, as during a schedule wait; Nova pauses the controller again within 1000 ms. The guard of the console (`rfid_closed`) protects an access, which this option is not. So `rapi` is not touched.
-- **R7** Without a car the light is violet, as for a badge or a schedule. The screen says "Ready".
+- **R7** Without a car the light is violet, as for a badge or a schedule. The screen says "Ready", or what holds the current, as without the option.
 - **R8** A start given without a car seen (D2), when no car is there, keeps the gate open for 60 s at most. A car plugged in meanwhile is started, as after a badge shown before the plug-in.
 
 ## 7. Options considered as a whole

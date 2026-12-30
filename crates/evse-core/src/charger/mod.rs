@@ -1995,8 +1995,10 @@ impl Charger {
         }
     }
 
-    /// The start of an accepted Resume or press.
+    /// The start of an accepted Resume or press. As for a badge start, a vehicle that did not wake is
+    /// tried again; an automation that repeats Resume gives no second start.
     fn start_by_hand(&mut self) {
+        self.wake.user_resume();
         self.give_start(self.vehicle_seen());
         self.user.start_waits_for_wake();
     }

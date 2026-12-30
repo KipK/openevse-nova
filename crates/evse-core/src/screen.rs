@@ -274,7 +274,6 @@ impl First {
                 (State::Charging, tenths)
             }
             ChargeStatus::Paused { cause } => match pause(cause, inputs) {
-                // A wait for a start without a car: a free charger.
                 State::Ready => (State::Ready, permitted),
                 state => (state, None),
             },
@@ -332,13 +331,9 @@ fn pause(cause: PauseCause, inputs: &Inputs) -> State {
         RfidAccess::ReaderError | RfidAccess::SettingsError
     ) {
         State::RfidError
-    } else if closed(Gate::ManualStart) {
+    } else if closed(Gate::ManualStart) && facts.vehicle != Some(false) {
         // A start ends a reached limit, and waits for the current.
-        if facts.vehicle == Some(false) {
-            State::Ready
-        } else {
-            State::PressStart
-        }
+        State::PressStart
     } else if closed(Gate::SessionLimit) || (closed(Gate::Schedule) && inputs.schedule.goal_reached)
     {
         State::LimitReached
@@ -351,6 +346,9 @@ fn pause(cause: PauseCause, inputs: &Inputs) -> State {
             CapSource::LoadShedding => State::HomePower,
             _ => State::TooLow,
         }
+    } else if closed(Gate::ManualStart) {
+        // Without a car, nothing else holds the charge: a free charger.
+        State::Ready
     } else {
         State::Starting
     }

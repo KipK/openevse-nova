@@ -30,7 +30,7 @@ Owner's decisions (2026-12-30): an option, off by default; after a power cut or 
 
 ### Modified Capabilities
 
-`charge-constraints`, `charge-control`, `config`, `controller-display`, `firmware-update`, `load-shedding`, `local-api`, `mqtt`, `web-ui`.
+`charge-constraints`, `charge-control`, `config`, `controller-display`, `firmware-update`, `load-shedding`, `local-api`, `mqtt`, `vehicle-wake`, `web-ui`.
 
 ## Safety impact
 

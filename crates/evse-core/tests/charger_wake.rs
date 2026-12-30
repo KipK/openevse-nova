@@ -905,10 +905,8 @@ fn scenario_normal_during_the_short_charge_or_after_it() {
     }
 }
 
-/// Neither Off, then Normal without a start, nor the start after it brings tries: that resume ends
-/// neither a pause nor a limit (spec `vehicle-wake`).
-#[test]
-fn a_manual_start_brings_no_other_tries() {
+/// Both tries failed in a slot, then Off and Normal: the car waits for a start.
+fn waiting_after_the_tries() -> Rig {
     let options = WakeOptions {
         manual_start: true,
         ..BOTH
@@ -916,16 +914,43 @@ fn a_manual_start_brings_no_other_tries() {
     let mut r = Rig::new(Mode::Scheduled, 2, options).offered();
     r.run(280_000);
     assert_eq!(r.wake(), Some(VehicleWake::NoAnswer));
-    let tries = r.times("FD").len();
+    assert_eq!(r.times("FD").len(), 2);
     r.command(Command::SetMode(Mode::Off));
     r.run(60_000);
     r.command(Command::SetMode(Mode::Normal));
     r.run(60_000);
     assert_eq!(r.ctl.state, 0xfe);
-    r.command(Command::Resume);
-    assert!(r.ch.start_given());
+    r
+}
+
+#[test]
+fn scenario_manual_start_after_the_tries() {
+    for press in [false, true] {
+        let mut r = waiting_after_the_tries();
+        if press {
+            let bytes = r.ctl.press_button(r.now, false);
+            r.ch.handle_bytes(r.now, &bytes);
+            r.turn();
+        } else {
+            r.command(Command::Resume);
+        }
+        assert!(r.ch.start_given(), "press {press}");
+        // Resumes that start nothing give no more.
+        for _ in 0..20 {
+            r.run(30_000);
+            let _ = r.ch.command(r.now, Command::Resume);
+        }
+        assert_eq!((r.ctl.state, r.times("FD").len()), (2, 4), "press {press}");
+    }
+}
+
+/// Mode Normal that waits for a start is no resume: the car let go by the option gets no try.
+#[test]
+fn normal_without_a_start_brings_no_other_tries() {
+    let mut r = waiting_after_the_tries();
+    r.ch.set_wake_options(BOTH);
     r.run(200_000);
-    assert_eq!((r.ctl.state, r.times("FD").len()), (2, tries));
+    assert_eq!((r.ctl.state, r.times("FD").len()), (2, 2));
 }
 
 #[test]
