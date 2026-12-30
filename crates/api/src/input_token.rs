@@ -5,7 +5,7 @@
 //! **A report** shows it to [`authorize`], the only maker of [`InputAuthorized`]. No code outside this
 //! module makes one:
 //! ```compile_fail,E0423
-//! let _ = api::input_token::InputAuthorized(()); // private
+//! let _ = api::input_token::InputAuthorized(core::marker::PhantomData); // private
 //! ```
 //!
 //! **A change** (issue or revoke) starts with a session and the PIN, both checked by
@@ -16,6 +16,7 @@
 //! nothing: a token whose answer was lost is stored, and has to be replaced.
 
 use core::fmt;
+use core::marker::PhantomData;
 
 use config::{Completion, ConfigManager, InputVerifier};
 use serde::Serialize;
@@ -33,23 +34,24 @@ use crate::session::{bearer_token, hex_encode};
 pub const TOKEN_BYTES: usize = 32;
 const TOKEN_LEN: usize = 2 * TOKEN_BYTES;
 
-/// Proof that a request showed the input token in force.
+/// Proof that a request showed the input token in force. It borrows the manager, so nothing can retire
+/// the token while it lives, and it cannot leave the lock that holds the manager.
 #[derive(Debug)]
-pub struct InputAuthorized(());
+pub struct InputAuthorized<'a>(PhantomData<&'a ConfigManager>);
 
 /// The `Authorization` of a report. One 401 for every refusal: no header, two of them, another
 /// scheme, a malformed, replaced or revoked token, an installer session, a unit that is not claimed.
 /// It touches neither the sessions nor the lockout, and does not look at a factory reset.
-pub fn authorize(
-    config: &ConfigManager,
+pub fn authorize<'a>(
+    config: &'a ConfigManager,
     authorization: Option<&[u8]>,
-) -> Result<InputAuthorized, ApiError> {
+) -> Result<InputAuthorized<'a>, ApiError> {
     let token = authorization.and_then(bearer_token).and_then(decode);
     let (Some(token), Some(verifier)) = (token, config.input_verifier()) else {
         return Err(ApiError::Unauthorized);
     };
     if ct_eq(&Sha256::digest(token), &verifier.digest) {
-        Ok(InputAuthorized(()))
+        Ok(InputAuthorized(PhantomData))
     } else {
         Err(ApiError::Unauthorized)
     }
@@ -121,6 +123,14 @@ struct InputTokenStatusDoc {
 }
 
 impl ApprovedChange {
+    /// For the log.
+    pub fn action(&self) -> &'static str {
+        match self.0 {
+            Change::Issue(_) => "issued",
+            Change::Revoke => "revoked",
+        }
+    }
+
     /// The 200 of the change: the token, this once, or `{"configured":false}`. Rendered before the
     /// change is staged, so that nothing can fail once it is stored.
     pub fn render(&self, buf: &mut [u8]) -> Result<Reply, BufferFull> {

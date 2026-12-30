@@ -4,7 +4,8 @@
 use api::auth::Access;
 use api::error::ApiError;
 use api::input_token::{authorize, change_allowed, render_status, stored_result};
-use api::installer_auth::TokenCheckStep;
+use api::installer_auth::{PinPoll, TokenCheckStep};
+use api::lockout::LEASE_MS;
 use api::render::{self, ERROR_BUF};
 use api::reset::restart_waits_for_input_token;
 use api::route::{dispatch, Call, InstallerCall, Request};
@@ -388,6 +389,83 @@ fn a_refusal_before_the_pin_check_counts_nothing() {
     assert!(accepts(&rig, &header(A)));
     let ex = change_with(&mut rig, &body("revoke", PIN), None, true, |_| ());
     assert_eq!(ex.status, 200);
+}
+
+/// A factory reset that holds the command path refuses before the PIN is hashed, counts nothing and
+/// leaves the slot of the lockout free.
+#[test]
+fn a_reset_that_pauses_the_charger_refuses_before_the_pin() {
+    let mut rig = rig();
+    issue(&mut rig, A);
+    let (exclusive, pending, _queued) = (rig.slots)
+        .submit_exclusive(Command::SetMode(Mode::Off), rig.now())
+        .expect("latched");
+    let session = rig.authorization();
+    for action in ["issue", "revoke"] {
+        for _ in 0..6 {
+            let hashed = |_: &mut Rig| panic!("the PIN was hashed");
+            let wrong = body(action, "000000");
+            let staged = stage(&mut rig, &wrong, Some(&session), Some(B), hashed);
+            assert_eq!(staged.expect_err("refused"), ApiError::Busy);
+        }
+    }
+    drop((exclusive, pending));
+    issue(&mut rig, B);
+}
+
+/// One PIN check at a time, whatever the route: the second is refused without a hash.
+#[test]
+fn a_change_waits_for_another_pin_check_or_write() {
+    let mut rig = rig();
+    issue(&mut rig, A);
+    let session = rig.authorization();
+    let refused = |rig: &mut Rig| {
+        let hashed = |_: &mut Rig| panic!("the PIN was hashed");
+        let staged = stage(rig, &body("revoke", PIN), Some(&session), None, hashed);
+        let refused = ApiError::LockedOut { retry_after_s: 1 };
+        assert_eq!(staged.expect_err("refused"), refused);
+    };
+
+    let login = format!(r#"{{"pin":"{PIN}"}}"#);
+    let req = request("POST", "/api/v1/auth/login", &login);
+    let Ok(Call::Login(gated)) = dispatch(&POLICY, &req) else {
+        panic!("not the login route")
+    };
+    let now = rig.now();
+    let login = rig.auth.begin_login(gated, now).expect("admitted");
+    refused(&mut rig);
+    let ended = rig.auth.step_login(login, u32::MAX, now, || [8; 16]);
+    ended.expect("a session");
+
+    let access = format!(r#"{{"open_pages":[],"current_pin":"{PIN}"}}"#);
+    let req = request("PUT", "/api/v1/installer/access", &access);
+    let Ok(Call::SetAccess(gated)) = dispatch(&POLICY, &req) else {
+        panic!("not the access route")
+    };
+    let accepted = rig.auth.set_access(gated, Some(&session), now);
+    accepted.expect("accepted");
+    refused(&mut rig); // its PIN is being checked
+    while !matches!(rig.auth.poll_pin(now, u32::MAX), PinPoll::Stage(_)) {}
+    refused(&mut rig); // its record is being stored
+    assert!(accepts(&rig, &header(A)));
+}
+
+/// A hash slower than the lease of the lockout: it still counts while nothing took its place, and is
+/// worth nothing once something did.
+#[test]
+fn a_pin_check_past_its_lease() {
+    let mut rig = rig();
+    let late = |rig: &mut Rig| rig.h.now += LEASE_MS + 1;
+    let ex = change_with(&mut rig, &body("issue", PIN), Some(A), true, late);
+    assert_eq!(ex.status, 200);
+
+    let taken_over = |rig: &mut Rig| {
+        late(rig);
+        issue(rig, B);
+    };
+    let ex = change_with(&mut rig, &body("revoke", PIN), None, true, taken_over);
+    assert_error(&ex, 401, "wrong_pin");
+    assert!(accepts(&rig, &header(B)));
 }
 
 /// Both ways a store fails, and the completion that comes with no operation.

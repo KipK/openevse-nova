@@ -44,10 +44,10 @@ pub async fn change(
     authorization: Option<&[u8]>,
     buf: &mut [u8],
 ) -> Result<Reply, ApiError> {
-    let mut check = begin(gated, authorization)?;
-    let (reply, _serialised) = loop {
+    let mut check = begin(gated, authorization).inspect_err(log_refused)?;
+    let (reply, action, _serialised) = loop {
         let quiet = reader_bus::quiet().await;
-        if let Some(staged) = turn(&mut check, authorization, buf)? {
+        if let Some(staged) = turn(&mut check, authorization, buf).inspect_err(log_refused)? {
             break staged; // the bus is free again before the store, which needs it
         }
         drop(quiet);
@@ -55,10 +55,14 @@ pub async fn change(
     };
     let result = RESULT.wait().await;
     match &result {
-        Ok(()) => info!("auth: input token changed"),
-        Err(e) => info!("auth: input token change not stored ({})", e.status()),
+        Ok(()) => info!("auth: input token {action}"),
+        Err(e) => info!("auth: input token not {action} ({})", e.status()),
     }
     result.map(|()| reply)
+}
+
+fn log_refused(e: &ApiError) {
+    info!("auth: input token change refused ({})", e.status());
 }
 
 /// Up to the hash of the PIN. A function of its own, as [`turn`], to keep the random bytes and the
@@ -82,13 +86,13 @@ fn begin(
 }
 
 /// One step of the hash, or, once it is done, the staged change: its answer, to give when it is
-/// stored, and the PUT lock, to hold until then.
+/// stored, what the log calls it, and the PUT lock, to hold until then.
 #[inline(never)]
 fn turn(
     cell: &mut HeapCell<TokenCheck>,
     authorization: Option<&[u8]>,
     buf: &mut [u8],
-) -> Result<Option<(Reply, PutGuard)>, ApiError> {
+) -> Result<Option<(Reply, &'static str, PutGuard)>, ApiError> {
     // Always there: `begin` and each step put it back.
     let check = cell.take().ok_or(ApiError::Busy)?;
     let now_ms = Instant::now().as_millis();
@@ -99,11 +103,12 @@ fn turn(
             Ok(None)
         }
         TokenCheckStep::Approved(change) => {
+            let action = change.action();
             let reply = change.render(buf).map_err(|_| ApiError::Busy)?;
             let serialised = stage_put(&RESULT, || {
                 with_config(|c| change.stage(c, &SLOTS)).unwrap_or(Err(ApiError::Busy))
             })?;
-            Ok(Some((reply, serialised)))
+            Ok(Some((reply, action, serialised)))
         }
     }
 }

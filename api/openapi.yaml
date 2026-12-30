@@ -1299,8 +1299,8 @@ paths:
         new login revokes the oldest.
 
         Throttling is global: failures 1–4 are free, the 5th locks every PIN check (login, PIN
-        change, factory reset) for 30 s, each further failure doubles the lock up to 900 s, and a
-        success resets the count. While locked, or while another verification runs, the answer
+        change, choice of the open pages, input token change, factory reset) for 30 s, each further
+        failure doubles the lock up to 900 s, and a success resets the count. While locked, or while another verification runs, the answer
         is 429 without computing a hash. A PIN that cannot be valid (wrong length or characters)
         is a wrong PIN and counts.
       security: []
@@ -1761,8 +1761,8 @@ paths:
           $ref: "#/components/responses/LockedOut"
         "503":
           description: |
-            Not stored. `busy`: nothing changed, the token of before still works (a factory reset or
-            another change is running, or there are no random numbers yet). `storage_error`: the write
+            Not stored. `busy`: this request changed nothing (a factory reset or another change is
+            running, or there are no random numbers yet). `storage_error`: the write
             failed. After `issue`, the token of before still works; after `revoke`, no token is accepted
             until the next restart, which brings it back: revoke again.
           content:

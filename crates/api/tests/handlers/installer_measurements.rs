@@ -716,7 +716,7 @@ fn scenario_existing_client_keeps_the_http_inputs() {
 }
 
 #[test]
-fn scenario_move_to_mqtt() {
+fn a_measurement_moves_back_to_mqtt() {
     let mut rig = rig();
     store(
         &mut rig,

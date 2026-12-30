@@ -1480,11 +1480,15 @@ impl ConfigManager {
         if !self.confirmed {
             return Err(StageError::ImageNotConfirmed);
         }
-        if self.input_token.job.is_some() || matches!(self.in_flight, Some(InFlight::InputToken(_)))
-        {
+        if self.input_token_pending() {
             return Err(StageError::Busy);
         }
         Ok(())
+    }
+
+    /// Whether a staged change of the input token waits for its completion.
+    pub fn input_token_pending(&self) -> bool {
+        self.input_token.job.is_some() || matches!(self.in_flight, Some(InFlight::InputToken(_)))
     }
 
     /// Stage a new token: stored, then in force on [`Completion::InputTokenStored`]. The one before
