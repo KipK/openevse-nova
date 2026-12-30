@@ -2,9 +2,9 @@
 
 ## 0. Probes and design review
 
-- [ ] 0.1 [L1] Probe key 10 and map code 0x22 with the collection and damage fixtures, absent keys and old maps. Record page size, tombstone behavior and regression protection in D3. Verify that no completed revoke recovers an older token under the tested failures.
-- [ ] 0.2 [L1] Measure worst-case request and response lengths for all source combinations, mask records, authorization and diagnostic errors. Check the 1024-byte request, record and reply bounds, document any needed buffer change in D1 and D3.
-- [ ] 0.3 [L1] Probe the reader of the two flat objects: the text of each number reaches `parse_raw` without floating point, null and omission stay distinct, duplicates are refused. Record its size in the release image in D1.
+- [x] 0.1 [L1] Probe key 10 and map code 0xC0 (0x22 first) with the collection and damage fixtures, absent keys and old maps. Record page size, tombstone behavior and regression protection in D3. Verify that no completed revoke recovers an older token under the tested failures. Done 2026-12-30: 0xC0, residuals in D3.
+- [x] 0.2 [L1] Measure worst-case request and response lengths for all source combinations, mask records, authorization and diagnostic errors. Check the 1024-byte request, record and reply bounds, document any needed buffer change in D1 and D3. Done 2026-12-30: every length fits, no buffer changes.
+- [x] 0.3 [L1] Probe the reader of the two flat objects: the text of each number reaches `parse_raw` without floating point, null and omission stay distinct, duplicates are refused. Record its size in the release image in D1. Done 2026-12-30: +1,968 B, one new type for `json::read`.
 - [x] 0.4 [L1] Estimate the gzip size of the source choices, the HTTP guidance and the token controls in both languages against the bytes left (D5). If they do not fit, settle with the owner what to cut before group 5. Done 2026-12-30: +2,200 B, 1,807 B left, about 1,550 B once complete; nothing to cut.
 - [ ] 0.5 Have a fresh architect review the design and deltas against probe results, target budgets, compatibility and source transitions. Resolve high findings in the planning artifacts and rerun `openspec validate m3-http-inputs --strict`.
 - [ ] 0.6 Have the safety reviewer check I1–I5, automatic rollback and reset, a dynamic limit lost at a restart, client cancellation, delayed input and token lifetime. Record the outcome and resolve blocking findings before product code.

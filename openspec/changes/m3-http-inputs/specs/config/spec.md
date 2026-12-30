@@ -93,10 +93,10 @@ The source selection SHALL be a fixed part of each new measurement and vehicle r
 - **THEN** the record is unreadable, the MQTT configuration warning applies and required missing inputs trigger fallback
 
 ### Requirement: The verifier has its own record
-Only a verifier SHALL be persisted in a separate record. An absent, corrupt, regressed or unknown record SHALL disable input authorization without changing PIN access. No older secret SHALL regain access after a completed revocation or replacement. A successful response SHALL follow durable commit. A failed store with the old record intact SHALL preserve the previous authorization.
+Only a verifier SHALL be persisted in a separate record. An absent, corrupt, regressed or unknown record SHALL disable input authorization without changing PIN access, unless the damage makes the whole storage unreadable (`config-storage`). No older secret SHALL regain access after a completed revocation or replacement, through a power cut or a single flipped bit. A successful response SHALL follow durable commit. A failed store with the old record intact SHALL preserve the previous authorization.
 
 #### Scenario: Damage after rotation
-- **WHEN** the current verifier becomes unreadable after replacement and an older one remains on flash
+- **WHEN** the data of the current verifier, the last item written, becomes unreadable after replacement and an older one remains on flash
 - **THEN** neither secret works and the installer can still log in
 
 #### Scenario: Power loss at rotation
