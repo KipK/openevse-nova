@@ -409,6 +409,9 @@ class ChainUnit(Unit):
     def state(self) -> dict:
         return self.ok("GET", "/api/v1/state")
 
+    def uptime_ms(self) -> int:
+        return self.ok("GET", "/debug/stats")["uptime_ms"]
+
     def status(self, kind: str, timeout_s: float = 60) -> None:
         wait_until(lambda: self.state()["status"]["kind"] == kind, timeout_s=timeout_s, what=f"status {kind}",
                    step_s=0.5)
@@ -421,12 +424,23 @@ class ChainUnit(Unit):
         return len(self.chain["relay_log"].read_text(errors="replace"))
 
     def reset_gesture(self) -> None:
-        """12 s, then 3 s once the prompt to confirm shows; over when its last release has counted."""
-        confirms, idles = (len(self.times(f"button: stage {s}")) for s in ("Some(Confirm)", "None"))
-        self.press(12_000)
-        self.seen("button: stage Some(Confirm)", confirms + 1)
-        self.press(3_000)
-        self.seen("button: stage None", idles + 1)
+        """12 s, then 3 s once the prompt to confirm shows; over when the unit has said what it does of it. Made again
+        once when it says nothing: a host that stalls the emulator for over 500 ms cancels a gesture, by design."""
+        def verdicts() -> int:
+            return len(self.times(RESET_STARTED)) + len(self.times(RESET_REFUSED))
+        before = verdicts()
+        for last in (False, True):
+            confirms, idles = (len(self.times(f"button: stage {s}")) for s in ("Some(Confirm)", "None"))
+            self.press(12_000)
+            try:
+                self.seen("button: stage Some(Confirm)", confirms + 1, timeout_s=30)
+                self.press(3_000)
+                self.seen("button: stage None", idles + 1, timeout_s=30)
+                wait_until(lambda: verdicts() > before, timeout_s=5, what="a verdict on the reset gesture", step_s=0.2)
+                return
+            except AssertionError:
+                if last:
+                    raise
 
     def refuses_the_reset(self, reason: str) -> None:
         """The gesture is made in full, and refused at once for `reason`."""
@@ -479,7 +493,8 @@ def test_scenario_forgotten_password(image, workdir):
         # A vehicle asks for charge, for longer than the 30 s that Nova waits before a start.
         sim(chained, "/api/ev/connect")
         sim(chained, "/api/ev/request_charge")
-        time.sleep(45)
+        plugged_ms = unit.uptime_ms()
+        wait_until(lambda: unit.uptime_ms() >= plugged_ms + 45_000, timeout_s=150, what="45 s of the unit's time", step_s=2)
         assert "FE" not in unit.commands(relay_from), "a charge was asked before the first setup"
 
         unit.auth = {}

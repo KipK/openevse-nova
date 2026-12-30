@@ -336,7 +336,7 @@ impl StatusReading {
     /// The fields the rule reads, in the link's own snapshot type (every other field empty).
     /// `switching_off` is not carried: a `$FD` goes out only after a reading that shows the vehicle,
     /// and then 0xFF, which both refuse by themselves.
-    // Not inlined: it builds a whole `Snapshot` and has three callers (m1-ota task 4.1).
+    // Not inlined: it builds a whole `Snapshot` and has several callers (m1-ota task 4.1).
     #[inline(never)]
     pub fn link_snapshot(&self) -> LinkSnapshot {
         LinkSnapshot {

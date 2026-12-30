@@ -15,7 +15,7 @@ static CMD: Channel<CS, QueuedCommand, SLOTS> = Channel::new();
 /// Network side: clears the hand-over note, then queues `queued` and wakes the control loop. False,
 /// with nothing queued, when the queue is full: the caller then drops its `Pending`.
 ///
-/// `queued` comes from `Slots::submit` or `submit_exclusive`, so its slot is open: the control loop
+/// `queued` comes from `Slots::submit` or a factory reset's latch, so its slot is open: the control loop
 /// cannot set the note again before it has taken the command. Even hung, it leaves no note that
 /// would end the pause or the Off a user just asked for.
 #[must_use]

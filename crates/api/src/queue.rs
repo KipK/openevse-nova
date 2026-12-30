@@ -102,7 +102,7 @@ impl State {
 struct Slot {
     generation: u32,
     state: State,
-    /// Queued by [`Slots::submit_exclusive`]: the latch does not refuse it.
+    /// Queued by a factory reset, with its latch: the latch does not refuse it.
     exclusive: bool,
 }
 

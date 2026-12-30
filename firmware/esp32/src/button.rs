@@ -98,7 +98,7 @@ fn access(now_ms: u64) {
     wifi::request_access(now_ms);
 }
 
-/// The reset that the gesture asks for, to its verdict (`api::reset::board`, design D3): 11 s at
+/// The reset that the gesture asks for, to its verdict (`api::reset::board`, design D3): 12 s at
 /// most, without a sample meanwhile, so a gesture made then is lost and the next one needs a new
 /// stable release.
 async fn factory_reset(gesture: ResetGesture) {

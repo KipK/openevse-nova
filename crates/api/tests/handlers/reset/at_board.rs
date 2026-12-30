@@ -6,6 +6,7 @@
 use api::reset::board::{BoardReset, Reading, Refusal, Turn, SETTLE_EVERY_MS};
 use api::reset::restart_waits_for_reset;
 use evse_core::board_button::{BoardButton, Gesture, ResetGesture};
+use evse_core::charger::Rejected;
 use proptest::prelude::*;
 use rapi::link::{Health, Observed, Snapshot as LinkSnapshot};
 
@@ -460,6 +461,17 @@ fn off_that_is_not_applied_ends_the_reset() {
     assert_eq!(unit.settle(flow).unwrap_err(), Refusal::OffNotApplied);
     assert!(!slots.run(&queued, unit.h.now, |_| unreachable!("late")));
     assert_eq!(unit.requests.asked, 0);
+    unit.assert_refused(Mode::Normal);
+
+    // The charger loop answers with a refusal.
+    let (flow, queued) = unit.begin(CLAIMED).unwrap();
+    assert!(
+        slots.run(&queued, unit.h.now, |_| Err(Rejected::DurationOutOfRange {
+            min_s: 1,
+            max_s: 2
+        }))
+    );
+    assert_eq!(unit.settle(flow).unwrap_err(), Refusal::OffNotApplied);
     unit.assert_refused(Mode::Normal);
 }
 

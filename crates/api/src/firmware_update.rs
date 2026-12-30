@@ -478,7 +478,8 @@ fn admission<'a>(
     if unit.slots.refuses_upload(now_ms) {
         return Err(ApiError::Busy);
     }
-    // The two that are refused for an upload are asked for on this executor: none comes in between.
+    // What is refused for an upload (a reset, the board's too, and an installer command) is asked for on
+    // this executor: none comes in between.
     let guard = unit.latch.take()?;
     let uploading = unit.slots.begin_upload();
     if !ota.confirmed {
