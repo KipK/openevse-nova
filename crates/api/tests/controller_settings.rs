@@ -700,6 +700,26 @@ struct Reached {
     shed: bool,
     start: bool,
     undone_press: Option<UndonePress>,
+    /// When the last command and its lines were through.
+    command_ms: Option<u64>,
+}
+
+/// A command with a lost reply is synced again within 2 s, and Nova reads the state 5 s later at the
+/// latest: until then it does not take a wake for a press.
+const PRESS_UNDONE_MS: u64 = 7_000;
+
+impl Reached {
+    /// Before `what` happens.
+    fn note_press(&mut self, h: &ChargerHarness, what: Around) {
+        let wakes = matches!(what, Around::Press) && h.ctl.state == 0xFE;
+        if wakes && h.user_pause_truth().is_some() {
+            self.undone_press = Some(UndonePress {
+                transitions: h.ctl.transitions.len(),
+                pauses: h.pauses.len(),
+                resumes: h.resumes.len(),
+            });
+        }
+    }
 }
 
 /// A press ended a user pause before Nova confirmed the pause again after a command: Nova undoes the
@@ -728,7 +748,13 @@ impl UndonePress {
 fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
     match op {
         Op::Advance(ms) => h.advance(ms),
-        Op::Around(what) => happen(h, what),
+        Op::Around(what) => {
+            let after_command = |ms| h.now < ms + PRESS_UNDONE_MS;
+            if reached.command_ms.is_some_and(after_command) {
+                reached.note_press(h, what);
+            }
+            happen(h, what);
+        }
         Op::Command {
             command,
             reply_lost,
@@ -760,16 +786,10 @@ fn apply(h: &mut ChargerHarness, op: Op, reached: &mut Reached) {
                 reached.pause |= matches!(during, Around::Pause);
                 reached.shed |= h.grid.is_some() && matches!(during, Around::House(12_000));
             }
-            let wakes = matches!(during, Around::Press) && h.ctl.state == 0xFE;
-            if wakes && h.user_pause_truth().is_some() {
-                reached.undone_press = Some(UndonePress {
-                    transitions: h.ctl.transitions.len(),
-                    pauses: h.pauses.len(),
-                    resumes: h.resumes.len(),
-                });
-            }
+            reached.note_press(h, during);
             happen(h, during);
             h.pump();
+            reached.command_ms = Some(h.now);
         }
         Op::Restart { start_ms, during } => {
             let from = h.sent.len();
@@ -816,6 +836,41 @@ struct Seen {
     pause: u32,
     shed: u32,
     start: u32,
+}
+
+/// Change `m5-unseen-wake-keeps-pause`: right after a command, a press at the charger ends no pause.
+/// The next one does, and so does a first press once Nova has read the state again.
+#[test]
+fn scenario_press_right_after_an_installer_command() {
+    for (reply_lost, wait_ms, undone) in [
+        (false, 1_000, true),
+        (true, 3_000, true),
+        (false, PRESS_UNDONE_MS, false),
+        (true, PRESS_UNDONE_MS, false),
+    ] {
+        let mut h = idle(false);
+        let mut reached = Reached::default();
+        happen(&mut h, Around::Pause);
+        h.advance(30_000);
+        let command = InstallerCommand::SetServiceLevel(ServiceLevel::L1);
+        let op = Op::Command {
+            command,
+            reply_lost,
+            frames: 0,
+            during: Around::Nothing,
+        };
+        apply(&mut h, op, &mut reached);
+        h.advance(wait_ms);
+        happen(&mut h, Around::Press);
+        h.advance(12_000);
+        assert_eq!(h.status() == BY_USER, undone, "{reply_lost} {wait_ms}");
+        if undone {
+            assert_eq!(h.ctl.state, 0xFE);
+            happen(&mut h, Around::Press);
+            h.advance(12_000);
+            assert_ne!(h.status(), BY_USER);
+        }
+    }
 }
 
 fn run(boot_lock: bool, shed: bool, ops: Vec<Op>, seen: &mut Seen) -> Result<(), TestCaseError> {
