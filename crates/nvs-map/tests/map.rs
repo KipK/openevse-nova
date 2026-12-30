@@ -2257,7 +2257,7 @@ fn scenario_off_stored_on_a_trial_image_is_read_after_a_rollback() {
     );
     let mut settings = config.boot_settings();
     settings.mode = Mode::Off;
-    config.observe_user(0, &settings, None);
+    config.observe_user(0, &settings, None, false);
     let Some(Step::Run(op)) = config.poll_write(0) else {
         panic!("the Off is written at once");
     };
@@ -2844,7 +2844,7 @@ fn scenario_storage_that_was_not_converted() {
         mode: Mode::Off,
         ..config.boot_settings()
     };
-    config.observe_user(0, &off, None);
+    config.observe_user(0, &off, None, false);
     let mut failed = 0;
     for now in (0..5_000).step_by(100) {
         while let Some(Step::Run(op)) = config.poll_write(now) {

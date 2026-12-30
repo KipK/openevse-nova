@@ -252,6 +252,7 @@ fn user_record(i: u32, pattern: Pattern) -> Vec<u8> {
         settings: user,
         limit,
         schedule,
+        start_given: false,
     }))
     .expect("a valid user record")
     .to_vec()

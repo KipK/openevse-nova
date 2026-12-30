@@ -38,8 +38,8 @@ use crate::shared::{
     APPLIER, CONSOLE_DONE, CONSOLE_REQ, CORE1_ALIVE, CORE1_WAKE, DOORBELL, ENERGY_READ, EVENTS,
     EnergyStep, GRID_SETTINGS, MQTT_READINGS, PUBLISH_REQ, REPLY_WAKE, SCREEN, SLOTS,
     SNAPSHOT_TO_CONFIG, STATUS_READING, STATUS_REQ, STATUS_WATCH_MS, SUBMIT_WAKE, StatusReading,
-    WAKE_OPTIONS, WALL_CLOCK, publish_rfid, publish_state, store_grid_settings, store_schedule,
-    take_rfid, take_schedule,
+    UserExtra, WAKE_OPTIONS, WALL_CLOCK, publish_rfid, publish_state, store_grid_settings,
+    store_schedule, take_rfid, take_schedule,
 };
 
 static CHARGER: StaticCell<Charger> = StaticCell::new();
@@ -61,8 +61,9 @@ fn now_ms() -> u64 {
 /// from one `ConfigManager` state, so the applier's idea of the running maximum is the charger's.
 /// Call once (a second call panics in `StaticCell::init`, a boot-time invariant).
 ///
-/// `hint`: the previous run's hand-over, given with the creation time on this task's clock
-/// (change `m2-pause-across-restart`, design D6).
+/// `hint`: what the previous run or the reset cause left (`handover_note::judge`), given with the
+/// time of this creation on this task's clock (change `m2-pause-across-restart`, design D6;
+/// `m5-manual-start` D11), after the restores, which it needs.
 ///
 /// Never inlined: the `Charger` is built on the stack, see `config_task::load`.
 #[inline(never)]
@@ -70,14 +71,12 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     let mut charger_config = config.charger_config();
     let [a, b, c] = crate::storage::device_id();
     charger_config.schedule_seed = u32::from_be_bytes([0, a, b, c]);
-    let mut charger = Charger::new(charger_config, config.boot_settings());
-    if let Some(hint) = hint {
-        charger = charger.with_start_hint(hint, now_ms());
-    }
-    let charger = CHARGER.init(charger);
+    let charger = CHARGER.init(Charger::new(charger_config, config.boot_settings()));
     // In place, on the static: a builder would move the `Charger` through this frame
     // (`m2-session-limits` D9).
     charger.restore_session(&config.boot_session(), config.boot_session_limit());
+    // Before the wake options: the option must find the start already there (`m5-manual-start`).
+    charger.restore_start(config.boot_start_given());
     // The very first controller reading may be a switch-off interrupted by a restart.
     charger.set_wake_options(config.system().wake);
     // Before the first turn, so before any frame (`m4-rfid` D4): the charger and the cell from one
@@ -86,6 +85,9 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     let rfid = config.rfid_policy();
     charger.restore_rfid(rfid);
     publish_rfid(rfid, 0);
+    if let Some(hint) = hint {
+        charger.set_start_hint(hint, now_ms());
+    }
     let applier = api::installer::Applier::new(
         config.accepted_installer_max_ma(),
         config.installer_phases(),
@@ -521,7 +523,10 @@ impl Turn {
         let runs = SLOTS.runs();
         let shedding = SheddingView::read(self.charger);
         let solar = SolarView::read(self.charger);
-        let session_limit = self.charger.session_limit();
+        let user = UserExtra {
+            session_limit: self.charger.session_limit(),
+            start_given: self.charger.start_given(),
+        };
         let schedule = ScheduleView::read(self.charger);
         let vehicle = VehicleView::read(self.charger, self.configured, now);
         let access = self.charger.rfid_access(now);
@@ -529,7 +534,7 @@ impl Turn {
             Snapshot::read(self.charger, now),
             shedding,
             solar,
-            session_limit,
+            user,
             schedule,
             vehicle,
             access,

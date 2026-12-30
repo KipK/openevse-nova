@@ -4,7 +4,7 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 - [ ] 0.1 Probe, `web-ui-dev`: the texts, the switch, the Start action and the cuts of D9 without the reserve in a throwaway tree, then the UI build. Check: `tools/ui-size.sh origin/main` gives the real figure; if it is over the budget, the reserve is taken and D9 is corrected. The figure goes to `m5-overrun-signal` too [L1]
 - [x] 0.2 Probe, `rust-dev`: the longest user record with entry 3, in a throwaway test on `config/tests/records.rs` ("Every optional entry at its longest"). Check: the length is written in the design, at most 560 B [L1]
-- [ ] 0.3 Probe, `esp-firmware-dev`: the reset cause logged by the `test` image when the emulator process is started again beside a controller that keeps running. Check: the code is written in F31; if it is neither 1 nor 15, the L2 case of D11 needs a test hook [L2]
+- [x] 0.3 Probe, `esp-firmware-dev`: the reset cause logged by the `test` image when the emulator process is started again beside a controller that keeps running. Check: the code is written in F31; if it is neither 1 nor 15, the L2 case of D11 needs a test hook [L2]. Result (2026-12-30): 1, also after `en low` then `en high`; no hook needed
 - [x] 0.4 Owner's answers to Q1 and Q2 (design, 8) written in D5 and in the requirement "Normal chosen with a car connected". Result (2026-12-30): yes to both
 - [x] 0.5 Design review by the `architect` and safety gate by the `safety-reviewer`. Check: no open high or medium finding. Result (2026-12-30): GO with the last corrections N1 to N3 applied (what "car seen" means, a stored start without the 60 s, the exceptions named). The probes 0.1 to 0.3 were not run yet: a result that changes D9 or D11 is reviewed again
 
@@ -37,9 +37,9 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 ## 4. Firmware (`esp-firmware-dev`)
 
-- [ ] 4.1 `control.rs`, `shared.rs`, `config_task.rs`, `schedule_path.rs`, and the caller in `api/src/reset.rs`: the start travels with the session limit in both directions; restored before the options and the first input. Check: `cargo clippy -D warnings` for `esp32` and `esp32s3`, firmware `cargo fmt`; no new task or `.await` before an input call
-- [ ] 4.2 The hint of D11 from the reset cause, in `control::build` after the restores. Check: a host test of the decision (cause, option, badges, stored start): only causes 1 and 15 give it [L1]. Boot stack not higher than before (`stack` line of the log) [L2]
-- [ ] 4.3 Size of `release esp32`. Check: under the gate of 1,422,864 B, the difference reported
+- [x] 4.1 `control.rs`, `shared.rs`, `config_task.rs`, `schedule_path.rs`, and the caller in `api/src/reset.rs`: the start travels with the session limit in both directions; restored before the options and the first input. Check: `cargo clippy -D warnings` for `esp32` and `esp32s3`, firmware `cargo fmt`; no new task or `.await` before an input call
+- [x] 4.2 The hint of D11 from the reset cause, in `control::build` after the restores. Check: a host test of the decision (cause, option, badges, stored start): only causes 1 and 15 give it [L1]. Boot stack not higher than before (`stack` line of the log) [L2]. Result (2026-12-30): the decision is `api::handover::boot_hint`, the host test in that crate; boot main stack 18268 B before and after (L2, `test esp32s3`)
+- [x] 4.3 Size of `release esp32`. Check: under the gate of 1,422,864 B, the difference reported. Result (2026-12-30): 1,402,800 B, 3,744 B more than `main` at 01ebae94, 20,064 B under the gate
 
 ## 5. Web page and guides (`web-ui-dev`)
 

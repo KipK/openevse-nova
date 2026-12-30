@@ -38,11 +38,11 @@ Read in the source at 7fb017c6 unless another evidence is given. `mod.rs` is `cr
 | F28 | A change of mode has a floor of 10 s after the last write of a mode that charges, other changes wait 30 s | `config/src/manager.rs:769` |
 | F29 | Flag 0x1000 follows the setting "delay timer enabled", inside its window or not | `J1772EvseController.h:114`, `main.cpp:2261`, `:2382` |
 | F30 | A badge shown before the plug-in gives a permission that ends after 60 s if no vehicle is seen, and that is bound to the vehicle once seen | `charger/rfid.rs:11` `GRANT_MS`, `follow`, `expires_at_ms` |
-| F31 | Reset cause 1 is a power-on, 15 a brown-out, on esp32 and esp32s3; 1 can also be a brown-out on esp32s3 | esp-hal 1.3.0 `rtc_cntl/rtc/esp32.rs:19`, `:50`, `esp32s3.rs` |
+| F31 | Reset cause 1 is a power-on, 15 a brown-out, on esp32 and esp32s3; 1 can also be a brown-out on esp32s3. On esp-emu a new emulator process beside a controller that keeps running, and `en low` then `en high`, both give 1 | esp-hal 1.3.0 `rtc_cntl/rtc/esp32.rs:19`, `:50`, `esp32s3.rs`; task 0.3 (L2, esp32s3, esp-emu 1.5.0) |
 
 Measured (task 0.2): the longest user record, every entry at its longest with `start_given`, is 167 B of 560 (163 B before; 166 B with a limit of the car).
 
-Unverified: the exact UI size after the change (estimated with zlib on the built `app.js`, not with the zopfli of the build: task 0.1), and the reset cause that a dip of the supply gives on the board, or a new process of the emulator (tasks 0.3 and 8.4).
+Unverified: the exact UI size after the change (estimated with zlib on the built `app.js`, not with the zopfli of the build: task 0.1), and the reset cause that a dip of the supply gives on the board (task 8.4).
 
 ## 2. Decisions
 

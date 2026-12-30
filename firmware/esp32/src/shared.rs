@@ -81,10 +81,22 @@ static SHEDDING_VIEW: Mutex<CS, Cell<SheddingView>> = Mutex::new(Cell::new(Shedd
 /// What solar charging does, of the same publish (`m2-solar-divert` D10), as `SHEDDING_VIEW`.
 static SOLAR_VIEW: Mutex<CS, Cell<SolarView>> = Mutex::new(Cell::new(SolarView::EMPTY));
 
-/// The session limit of the same publish (`m2-session-limits` D6), as `SHEDDING_VIEW`. It is
-/// stored with the snapshot's user settings, so whoever observes those takes it with them
-/// ([`published_user`]): settings read without it would say "limit removed".
-static SESSION_LIMIT_VIEW: Mutex<CS, Cell<Option<SessionLimitView>>> = Mutex::new(Cell::new(None));
+/// What is stored with the snapshot's user settings and is not in the snapshot, so whoever
+/// observes those takes it with them ([`published_user`]): settings read without it would say
+/// "removed".
+#[derive(Clone, Copy)]
+pub struct UserExtra {
+    /// `m2-session-limits` D6.
+    pub session_limit: Option<SessionLimitView>,
+    /// The start given to the connected car (`m5-manual-start` D7).
+    pub start_given: bool,
+}
+
+/// The [`UserExtra`] of the same publish, as `SHEDDING_VIEW`.
+static USER_EXTRA: Mutex<CS, Cell<UserExtra>> = Mutex::new(Cell::new(UserExtra {
+    session_limit: None,
+    start_given: false,
+}));
 
 /// What the schedule and the Boost do, of the same publish (`m2-schedule-boost` D9), as
 /// `SHEDDING_VIEW`.
@@ -101,7 +113,7 @@ pub fn publish_state(
     snapshot: Snapshot,
     shedding: SheddingView,
     solar: SolarView,
-    session_limit: Option<SessionLimitView>,
+    user: UserExtra,
     schedule: ScheduleView,
     vehicle: VehicleView,
     access: RfidAccess,
@@ -110,7 +122,7 @@ pub fn publish_state(
         s.set(Some(snapshot));
         SHEDDING_VIEW.lock(|v| v.set(shedding));
         SOLAR_VIEW.lock(|v| v.set(solar));
-        SESSION_LIMIT_VIEW.lock(|v| v.set(session_limit));
+        USER_EXTRA.lock(|v| v.set(user));
         SCHEDULE_VIEW.lock(|v| v.set(schedule));
         VEHICLE_VIEW.lock(|v| v.set(vehicle));
         ACCESS_VIEW.lock(|v| v.set(access));
@@ -136,7 +148,7 @@ pub fn published_state() -> Option<Published> {
             snapshot,
             shedding: SHEDDING_VIEW.lock(Cell::get),
             solar: SOLAR_VIEW.lock(Cell::get),
-            session_limit: SESSION_LIMIT_VIEW.lock(Cell::get),
+            session_limit: USER_EXTRA.lock(Cell::get).session_limit,
             schedule: SCHEDULE_VIEW.lock(Cell::get),
             vehicle: VEHICLE_VIEW.lock(Cell::get),
             access: ACCESS_VIEW.lock(Cell::get),
@@ -166,20 +178,21 @@ pub fn published_facts() -> Option<(Facts, ScheduleView, RfidAccess, u64)> {
 /// holds it for the copy only.
 pub static SCREEN: Mutex<CS, Cell<Option<(Screen, u64)>>> = Mutex::new(Cell::new(None));
 
-/// Core 0: the latest snapshot with the session limit of the same publish, for the observers of
+/// Core 0: the latest snapshot with the [`UserExtra`] of the same publish, for the observers of
 /// the user settings (the `config` task and the restart wait); `None` before the first publish.
-pub fn published_user() -> Option<(Snapshot, Option<SessionLimitView>)> {
+pub fn published_user() -> Option<(Snapshot, UserExtra)> {
     SNAPSHOT.lock(|s| {
         let snapshot = s.get()?;
-        Some((snapshot, SESSION_LIMIT_VIEW.lock(Cell::get)))
+        Some((snapshot, USER_EXTRA.lock(Cell::get)))
     })
 }
 
 /// Core 0: the kind of the session limit in the latest publish, for a command that removes only a
 /// limit of its own kind (`m3-mqtt-discovery` D4).
 pub fn published_session_limit() -> Option<LimitValue> {
-    SESSION_LIMIT_VIEW
+    USER_EXTRA
         .lock(Cell::get)
+        .session_limit
         .map(|view| view.limit.value)
 }
 

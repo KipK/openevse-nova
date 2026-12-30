@@ -292,7 +292,7 @@ fn record_energy(config: &ConfigManager, completion: &Completion) {
 // One caller: out of line for the image size only (change `shared-locks`).
 #[inline(never)]
 fn observe() {
-    let Some((snapshot, limit)) = published_user() else {
+    let Some((snapshot, user)) = published_user() else {
         return;
     };
     // Truncated to the atomic's width; the restart wait compares with wrapping arithmetic.
@@ -302,7 +302,8 @@ fn observe() {
     let utc_s = crate::sntp::unix_s().and_then(|s| u32::try_from(s).ok());
     let observation = with_config(|c| {
         let now = now_ms();
-        c.observe_user(now, &snapshot.state.settings, limit.map(|view| view.limit));
+        let limit = user.session_limit.map(|view| view.limit);
+        c.observe_user(now, &snapshot.state.settings, limit, user.start_given);
         // Core 1's counters (m2-phases-energy-meter D1): a snapshot not later than the last
         // one is ignored by the meter, so observing one twice is harmless here too.
         c.observe_energy(now, snapshot.read_at_ms, &snapshot.state.energy, utc_s)

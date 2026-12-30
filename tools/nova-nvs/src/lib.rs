@@ -405,6 +405,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
             settings: user,
             limit: spec.session_limit,
             schedule,
+            start_given: false,
         }));
     }
     if let Some(s) = &spec.system {

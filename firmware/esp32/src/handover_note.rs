@@ -21,7 +21,7 @@
 //! `compare_exchange`): on the classic ESP32 those compile to the `s32c1i` compare-and-swap loop,
 //! which is only known to work on internal SRAM.
 
-use api::handover::{NoteRead, boot_note_read, note_stores, note_to_keep};
+use api::handover::{boot_hint, boot_note_read, note_stores, note_to_keep};
 use evse_core::charger::{Charger, StartHint};
 use log::info;
 use portable_atomic::{AtomicU32, Ordering};
@@ -131,7 +131,7 @@ impl Taken {
 }
 
 /// Boot, once `storage::boot` gave `own_entry` and before the `Charger` and the RAPI UART exist:
-/// the hint for a valid note. Also keeps `own_entry` for [`keep`].
+/// the hint for a valid note, or for a loss of supply. Also keeps `own_entry` for [`keep`].
 pub fn judge(taken: Taken, own_entry: Option<u32>) -> Option<StartHint> {
     if IGNORED {
         return None;
@@ -139,5 +139,5 @@ pub fn judge(taken: Taken, own_entry: Option<u32>) -> Option<StartHint> {
     OWN_ENTRY.store(own_entry.unwrap_or(0), Ordering::Relaxed);
     let read = boot_note_read(taken.words, taken.reset_cause, own_entry);
     info!("boot: hand-over note {}", read.as_str());
-    (read == NoteRead::Valid).then_some(StartHint::OwnPause)
+    boot_hint(read, taken.reset_cause)
 }

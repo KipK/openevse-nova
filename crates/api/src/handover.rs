@@ -15,6 +15,8 @@
 //!
 //! [`Slots::with_note_view`]: crate::queue::Slots::with_note_view
 
+use evse_core::charger::StartHint;
+
 use crate::queue::NoteView;
 
 /// Word 0 of a note. Distinct from the words of probe 0.1 (`0x4e4f54xx`), so leftovers of a probe
@@ -86,6 +88,17 @@ impl NoteRead {
 /// as if the entry were unknown: it is a filter for resets Nova does not make, not a proof.
 pub fn boot_note_read(words: [u32; 3], reset_cause: u8, own: Option<u32>) -> NoteRead {
     note_read(words, own.filter(|_| matches!(reset_cause, 3 | 7)))
+}
+
+/// What this boot tells the charger of the sleeping controller it may find: a valid note, or else a
+/// loss of Nova's supply (`m5-manual-start` D11), power-on (1) or brown-out (15) on esp32 and
+/// esp32s3. The charger judges the rest: the option, the badges, the stored start, the reading.
+pub fn boot_hint(note: NoteRead, reset_cause: u8) -> Option<StartHint> {
+    if note == NoteRead::Valid {
+        Some(StartHint::OwnPause)
+    } else {
+        matches!(reset_cause, 1 | 15).then_some(StartHint::SupplyDip)
+    }
 }
 
 /// Valid only for the magic, a matching check word, a number that is not 0 and is `own`.

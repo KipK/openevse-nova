@@ -46,17 +46,14 @@ pub fn put(
         return Err(ApiError::Busy);
     }
     // The mode that judges the body is the last one published (D8, A12).
-    let (snapshot, limit) = published_user().ok_or(ApiError::Busy)?;
+    let (snapshot, user) = published_user().ok_or(ApiError::Busy)?;
     let new = api::schedule::put(body, snapshot.state.settings.mode)?;
     with_config(|c| {
         let now_ms = Instant::now().as_millis();
         // The manager judges the mode too, by what it last observed, which a store in progress
         // holds back: it takes this publish first.
-        c.observe_user(
-            now_ms,
-            &snapshot.state.settings,
-            limit.map(|view| view.limit),
-        );
+        let limit = user.session_limit.map(|view| view.limit);
+        c.observe_user(now_ms, &snapshot.state.settings, limit, user.start_given);
         c.set_schedule(now_ms, &new)?;
         store_schedule(c);
         Ok(())

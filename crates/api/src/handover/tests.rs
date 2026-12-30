@@ -392,3 +392,19 @@ fn model_every_order_of_submit_clear_queue_apply_and_keep() {
         "{wrong:?}"
     );
 }
+
+/// `m5-manual-start` D11: without a valid note, only a loss of supply gives a hint. The option, the
+/// badges and the stored start are the charger's to judge (`evse-core`, `charger_manual_start`).
+#[test]
+fn boot_hint_is_a_dip_only_after_power_on_or_brown_out() {
+    for cause in 0..=u8::MAX {
+        let dip = matches!(cause, 1 | 15).then_some(StartHint::SupplyDip);
+        assert_eq!(boot_hint(NoteRead::None, cause), dip, "cause {cause}");
+        assert_eq!(boot_hint(NoteRead::Stale, cause), dip, "cause {cause}");
+        assert_eq!(
+            boot_hint(NoteRead::Valid, cause),
+            Some(StartHint::OwnPause),
+            "cause {cause}"
+        );
+    }
+}
