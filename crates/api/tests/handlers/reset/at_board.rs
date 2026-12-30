@@ -288,6 +288,24 @@ fn a_reset_cut_after_any_step_is_completed_by_a_new_gesture() {
     assert!(steps > 5, "{steps} steps");
 }
 
+/// Nova restarts alone, after a cut in Off or a reset that ended there: the controller sleeps, and no
+/// `$FS` went out in this run. The gesture still gets its proof.
+#[test]
+fn a_controller_found_asleep_is_reset_too() {
+    let mut ctl = FakeController::idle_v9();
+    ctl.at_events = true;
+    ctl.ev_flag = true;
+    ctl.state = 0xFE;
+    let mut h = ChargerHarness::started(ctl, 16_000);
+    h.advance(1_000);
+    assert_eq!(h.ctl.state, 0xFE);
+    let slots = Slots::new();
+    let mut unit = Unit::on(h, &slots);
+    let flow = unit.begun();
+    assert_eq!(unit.run(flow), Ok(()));
+    assert_eq!(slots.latch(), Latch::Erasing);
+}
+
 // ---- refused at the gesture ----------------------------------------------------------------------
 
 /// Whatever is not an unplugged charger at rest, by a current reading, on a link that is up: no Off,

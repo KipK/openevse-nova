@@ -208,8 +208,10 @@ impl<'a> BoardReset<'a> {
     }
 }
 
-/// A unit whose installer credentials cannot be read keeps to the USB recovery (`m1-config` D4). A
-/// choice of its own, that nothing else here depends on.
+/// A unit whose installer credentials cannot be read keeps to the USB recovery (`m1-config` D4).
+/// Two things rest on it: the erase order takes the credentials last, so that a cut leaves the unit
+/// claimed, which fails when they are missing already; and the glue says `RecoveryRequired` when
+/// there is no `ConfigManager` to erase anything.
 fn credentials_readable(pin: PinStatus) -> Result<(), Refusal> {
     match pin {
         PinStatus::RecoveryRequired => Err(Refusal::RecoveryRequired),

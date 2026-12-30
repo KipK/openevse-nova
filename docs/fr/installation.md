@@ -90,7 +90,7 @@ Si vous sautez l’étape 4, la version plus ancienne perd tous vos réglages MQ
 
 ## Repartir de zéro
 
-Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware**, efface tous les réglages, mots de passe, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration), puis appuyez sur **Reprendre** avant la première charge.
+Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware**, efface tous les réglages, mots de passe, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration). Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre**.
 
 ## Mot de passe installateur perdu
 
@@ -125,7 +125,7 @@ Cela efface définitivement tous les réglages, mots de passe, badges, totaux d�
 3. Le voyant fait **trois éclats**. Dans les 10 secondes, tenez de nouveau le bouton 3 secondes, puis relâchez-le. Pour annuler, ne faites rien.
 4. Ne touchez plus au bouton jusqu’au redémarrage de la borne.
 5. Refaites **tout de suite** [la première configuration](#première-configuration) : d’ici là, le Wi-Fi de la borne a son mot de passe d’usine, `openevse`, et toute personne proche peut choisir le mot de passe installateur.
-6. Avant la première charge, appuyez sur **Reprendre** sur l’écran **Charge** : la borne reste en pause jusque-là.
+6. Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre** avant la première charge.
 
 Si la borne n’a pas redémarré au bout de 2 minutes, coupez puis remettez son alimentation au disjoncteur. Si elle demande alors la première configuration, elle a été effacée. Sinon, elle a refusé : une voiture était branchée, un défaut était affiché ou une mise à jour était en cours. Elle peut alors être en mode **Arrêt** : choisissez de nouveau le mode, puis recommencez sans voiture.
 
