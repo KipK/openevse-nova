@@ -464,13 +464,12 @@ fn scenario_command_not_carried() {
     assert!(!h.bodies().iter().any(|b| b.starts_with("SY 165")));
 }
 
-/// "Version 8 controller that reads the cable", "without it", and versions Nova does not know.
+/// "Version 8 controller that reads the cable", "without it", and an unreadable version.
 #[test]
 fn scenario_version_8_controllers() {
     for (version, shown) in [
         ("8.2.3.T2", Some(true)),
         ("8.2.3.EU", Some(false)),
-        ("10.0.0", Some(false)),
         ("garbage", None),
     ] {
         let mut h = idle_with(false, |c| c.version = version);
@@ -483,6 +482,17 @@ fn scenario_version_8_controllers() {
             );
         }
         assert_eq!(writes(&h), 0);
+    }
+}
+
+#[test]
+fn scenario_cable_detection_on_newer_controllers() {
+    for version in ["9.4.3.core.lcd", "10.0.0"] {
+        let mut h = idle_with(false, |c| c.version = version);
+        assert_eq!(h.link.snapshot().cable_detection(), Some(false));
+        assert_eq!(submit(&mut h, ON), Ok(()), "{version}");
+        assert_eq!(outcome(&h), Some(Applied), "{version}");
+        assert_eq!(h.link.snapshot().cable_detection(), Some(true));
     }
 }
 

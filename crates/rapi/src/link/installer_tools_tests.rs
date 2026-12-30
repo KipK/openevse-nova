@@ -300,10 +300,10 @@ fn scenario_boot_lock_feature_on_v8_2() {
             assert!(!not_offered("8.2.3.T2", SetSafetyCheck(check, on)));
         }
     }
-    // `$FC` on generation 9 only (D6).
+    // `$FC` from generation 9 on (D6).
     for (version, refused) in [
         ("8.2.3.T2", true),
-        ("10.0.0", true),
+        ("10.0.0", false),
         ("garbage", true),
         ("9.0.0.core", false),
         ("9.1.2", false),

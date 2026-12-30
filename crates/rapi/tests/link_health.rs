@@ -260,6 +260,16 @@ fn scenario_all_checks_on() {
     }
 }
 
+/// `9.4.3.core.lcd` seen on the owner's charger (2026-12-30).
+#[test]
+fn scenario_newer_version_or_build() {
+    let ground = [(SafetyCheck::Ground, CheckState::Off)];
+    for version in ["9.4.3.core.lcd", "D9.4.3.core.lcd", "9.0.0.weird", "10.0.0"] {
+        assert_eq!(checks(version, 0), [CheckState::On; 8], "{version}");
+        assert_eq!(checks(version, 0x0008), all_but(CheckState::On, &ground));
+    }
+}
+
 #[test]
 fn each_check_is_read_from_its_own_flag() {
     for (check, flag) in [
@@ -322,8 +332,7 @@ fn scenario_build_without_a_boot_lock() {
 #[test]
 fn scenario_untested_version() {
     let ground = [(SafetyCheck::Ground, CheckState::Off)];
-    // Unreadable, untested generation, and a build that Nova does not know.
-    for version in ["banana", "10.0.0", "7.1.3", "9.0.0.weird"] {
+    for version in ["banana", "9.4", "core.9.4.3"] {
         assert_eq!(
             checks(version, 0x0008),
             all_but(CheckState::NotReported, &ground),

@@ -141,8 +141,8 @@ impl SafetyCheck {
 pub enum CheckState {
     On,
     Off,
-    /// Not read yet, absent from this build, or not shown disabled by a build that Nova does not
-    /// know: it may not have the check.
+    /// Not read yet, absent from this build, or not shown disabled by a version that does not
+    /// parse: it may not have the check.
     NotReported,
 }
 
@@ -283,7 +283,7 @@ pub fn disabled_safety_checks(
 }
 
 /// The state of `check` by `$GE` flags. A flag that says disabled is certain; its absence shows a
-/// check only on a build known to have it.
+/// check only on a build that has it.
 pub fn check_state(variant: &Variant, flags: u16, check: SafetyCheck) -> CheckState {
     match feature_enabled(Family::of(variant), flags, check.feature()) {
         Some(false) => CheckState::Off,
@@ -292,16 +292,18 @@ pub fn check_state(variant: &Variant, flags: u16, check: SafetyCheck) -> CheckSt
     }
 }
 
-/// The build is one that Nova knows, and `check` is compiled in if its generation has it. Only
-/// `.noWIFI` leaves one out: `-UBOOTLOCK` (v9 `targets/m328p/platformio.ini` `[env:m328p_noWiFi]`).
+/// `check` is compiled in this build if its generation has it. The version number decides, not the
+/// suffix: the controller renames its builds between versions (`.legacy`, then `.core.lcd` in 9.4.3)
+/// without touching the flags. Only `.noWIFI` leaves a check out: `-UBOOTLOCK` (v9
+/// `targets/m328p/platformio.ini` `[env:m328p_noWiFi]`).
 fn built_with(variant: &Variant, check: SafetyCheck) -> bool {
-    let Variant::Known { suffix, tested, .. } = variant else {
-        return false;
-    };
-    match suffix {
-        Suffix::Other => false,
-        Suffix::NoWifi => *tested && check != SafetyCheck::BootLock,
-        _ => *tested,
+    match variant {
+        Variant::Unknown => false,
+        Variant::Known {
+            suffix: Suffix::NoWifi,
+            ..
+        } => check != SafetyCheck::BootLock,
+        Variant::Known { .. } => true,
     }
 }
 

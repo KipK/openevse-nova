@@ -188,9 +188,15 @@ impl InstallerCommand {
     /// changeable, or not, by the same answer.
     pub fn offered_by(self, snapshot: &Snapshot) -> bool {
         let variant = snapshot.variant();
-        let v9 = matches!(variant, Variant::Known { generation: 9, .. });
+        let v9 = matches!(
+            variant,
+            Variant::Known {
+                generation: 9..,
+                ..
+            }
+        );
         match self {
-            // `P` exists on 9.0 only; bit 0x0040 is another setting on 8.2.
+            // `P` exists from 9.0 on; bit 0x0040 is another setting on 8.2.
             InstallerCommand::SetCableDetection(_) => v9,
             InstallerCommand::ResetFaultCounters => v9,
             InstallerCommand::SetSafetyCheck(check, _) => {

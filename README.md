@@ -180,7 +180,7 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | Network | Wi-Fi (station, with access-point fallback). No Ethernet |
 | Display | 16×2 character LCD driven by the controller (TFT: post-v1) |
 | Badge reader (optional) | PN532 on I2C (address 0x24, SDA GPIO21, SCL GPIO22), for 13.56 MHz ISO 14443-A badges such as MIFARE. No other reader model ([guide](docs/en/badges.md)) |
-| Controller firmware | **8.2.3 or later**: v8.2.3 and v9.0 (RAPI 5.2.1 / 6.0.0) |
+| Controller firmware | **8.2.3 or later**: v8.2.3 and v9.x (RAPI 5.2.1 / 6.0.0) |
 | Flash layout | Same partition tables as the upstream WiFi firmware, so you can switch firmware over the air in both directions |
 
 **Update the controller first if its firmware is older than 8.2.3.** Nova is not tested with older versions.
