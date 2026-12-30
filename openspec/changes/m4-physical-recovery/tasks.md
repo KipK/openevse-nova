@@ -4,29 +4,29 @@
 
 - [x] 0.1 Identify GPIO0 wiring, polarity, pull and USB interactions from board documents. (Design, Context. Classic ESP32 `openevse_wifi_v1` boards only; every other build leaves the input unused. Upstream notes report no auto-reset wiring on the module's USB. What only a board can show is in 4.1.)
 - [x] 0.2 Architect review of the design and deltas against the merged code; blocking findings corrected in the text. (2026-12-30: poll age, LED tick, radio task, restore moved out, `local-api` delta.)
-- [ ] 0.3 Safety review of D3 and the reset requirements before their implementation; close blocking findings.
+- [x] 0.3 Safety review of D3 and the reset requirements before their implementation. (2026-12-30: nothing blocking; hidden hard fault, deadline order, console option, silent refusal and end of window during an upload corrected in the text.)
 
 ## 1. Gesture and feedback
 
 - [ ] 1.1 [L1] `BoardButton` (D1). Test every threshold on both sides, bounce, gaps, startup held, stuck input, late confirmation, backwards time. Property-test I1 on arbitrary traces.
 - [ ] 1.2 [L1] Stages in `StatusLed` and `ScreenMaker` (D4), both languages: transitions, 16 characters, rest, zero brightness, end of the gesture, I5 with faults and badge events.
-- [ ] 1.3 [L2] `button` task, `cfg(button_driver)` and the `/debug/button` hook. Check the stages in the log, and that the release build has no hook.
+- [ ] 1.3 [L2] `button` task, `cfg(button_driver)` and the `/debug/button` hook, behind `hooks::installer_gate` like the others. Check the stages in the log, and that the release build has no hook.
 
 ## 2. Temporary access
 
-- [ ] 2.1 [L1] Window in `WifiPolicy` (D2): repeat, expiry with and without a station, reconnection inside the window, setup join and its restart, fallback, no stored network, refused radio.
+- [ ] 2.1 [L1] Window in `WifiPolicy` (D2): repeat, expiry with and without a station, reconnection inside the window, end during an upload, setup join and its restart, fallback, no stored network, refused radio.
 - [ ] 2.2 [L2] Request with a connected station: access point up, password, station back, expiry, no restart; during a scan and during an upload. Record the time to open and the lowest free heap.
 
 ## 3. Physical reset
 
-- [ ] 3.1 [L1] `submit_exclusive_at_board`, `unplugged_at_rest` and `BoardReset` (D3, I3): each refusal, both orders of the races with HTTP reset, upload, restart and installer command, stale or reordered answers, relay, plug-in, full queue, timeout, link lost, Off kept. The HTTP reset still needs its PIN.
+- [ ] 3.1 [L1] `submit_exclusive_at_board`, `unplugged_at_rest` and `BoardReset` (D3, I3): each refusal, both orders of the races with HTTP reset, upload, restart and installer command, stale or reordered answers, relay, plug-in, full queue, timeout (a late turn included), link lost, Off kept; 0xFE with the hard-fault flag refused at `begin` and at `settle`; a unit cut after the installer record was erased takes the gesture again and completes. The HTTP reset still needs its PIN.
 - [ ] 3.2 [L2] A complete reset by the button, then first setup: old credentials and input token refused, badges, energy and history cleared, no charge asked before commissioning.
 - [ ] 3.3 [L2] Refusals on the firmware: connected car, link down, upload. No erase, and no later action.
 
 ## 4. Documentation, integration, hardware
 
 - [ ] 4.1 [L3] Owner: position of the button with the enclosure closed or open, levels, normal start after a release, and whether a button held during a software restart stops the start.
-- [ ] 4.2 Guides, English and French: the two gestures, the light and the screen, who may open the enclosure, access-point password and open pages, "You lost the installer password", what is erased, no restart within 30 s means nothing erased, USB fallback, claiming the unit again.
+- [ ] 4.2 Guides, English and French: the two gestures, the light and the screen, who may open the enclosure, access-point password and open pages, "You lost the installer password", what is erased, what to do without a restart after 2 minutes, USB fallback, claiming the unit again.
 - [ ] 4.3 `tools/check.sh` on the merged tree; image sizes of `release esp32` and `test esp32s3`; one code review per group, safety review of group 3. Map I1 to I5 to their tests.
 - [ ] 4.4 [L3] Owner, test charger without a vehicle: light and screen stages, a cancelled reset changes nothing, access point from a phone, its end and the station back.
 - [ ] 4.5 [L3] Owner, on a unit with a controller whose settings may be lost: full reset and first setup. The dev boards have no controller, so the reset is refused there by design.

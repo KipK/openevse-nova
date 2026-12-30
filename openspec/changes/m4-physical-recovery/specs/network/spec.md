@@ -37,7 +37,7 @@ A physical request SHALL bring up the access point, with the password in force, 
 - **THEN** the access point stays up as before
 
 ### Requirement: Temporary access ends by itself
-The temporary access SHALL end 300 s after its latest request was applied. The access point SHALL then stop if the station is connected, else once it connects. Opening and closing MAY interrupt the station, which SHALL reconnect by itself.
+The temporary access SHALL end 300 s after its latest request was applied. The access point SHALL then stop if the station is connected, else once it connects. An end that falls during a firmware update or a factory reset SHALL wait for it. Opening and closing MAY interrupt the station, which SHALL reconnect by itself.
 
 #### Scenario: Expiry with a healthy station
 - **WHEN** another request is applied 250 s after the first and the station stays connected without a setup join
