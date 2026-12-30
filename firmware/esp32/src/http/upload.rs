@@ -170,6 +170,7 @@ pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
         .with_headers(assets::Headers::Api {
             retry_after_s: reply.retry_after_s,
             ui: false,
+            close: true,
         });
     // Inside the bound below: `finalize` drains a body that was not read (a refusal before the
     // body) until the request deadline.

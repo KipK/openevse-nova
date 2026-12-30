@@ -726,6 +726,7 @@ impl PathRouterService for Api {
                 assets::Headers::Api {
                     retry_after_s: reply.retry_after_s,
                     ui: ui.is_some(),
+                    close,
                 },
             ),
         };

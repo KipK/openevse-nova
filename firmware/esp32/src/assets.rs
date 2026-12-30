@@ -52,10 +52,12 @@ pub fn serve(asset: &'static Asset, if_none_match: Option<&[u8]>) -> Served {
 #[derive(Clone, Copy)]
 pub enum Headers {
     /// An API answer (`no-store`), with the UI's CSP when the request named a UI path (spec
-    /// `http-server`: every UI response carries it, errors included).
+    /// `http-server`: every UI response carries it, errors included). `close`: the connection is
+    /// reset after this answer, which says so; else a client may send its next request on it.
     Api {
         retry_after_s: Option<u32>,
         ui: bool,
+        close: bool,
     },
     /// A 200 for an asset.
     Asset(&'static Asset),
@@ -69,8 +71,15 @@ impl HeadersIter for Headers {
     fn for_each_header<F: ForEachHeader>(&self, mut f: F) -> Result<F::Output, F::Error> {
         let csp = |f: &mut F| f.call("Content-Security-Policy", CONTENT_SECURITY_POLICY);
         match *self {
-            Headers::Api { retry_after_s, ui } => {
+            Headers::Api {
+                retry_after_s,
+                ui,
+                close,
+            } => {
                 f.call("Cache-Control", "no-store")?;
+                if close {
+                    f.call("Connection", "close")?;
+                }
                 if let Some(s) = retry_after_s {
                     f.call("Retry-After", s)?;
                 }
