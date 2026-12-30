@@ -31,7 +31,7 @@ and remaining budget visible. A negative remaining budget fails the job.
 Every byte of the UI ships in the firmware image, and the size gate is hard. For every change of the UI:
 
 - **Reuse the shared pieces before writing new ones**: `InstallerForm` and its `saveButton` snippet for a settings form,
-  the class `credentials` of `tokens.css` for a PIN or password form, `formatNumber` (up to three decimals) and
+  the class `credentials` of `tokens.css` for a PIN or password form, `formatNumber` (one decimal at most) and
   `formatTime` of `lib/i18n.svelte.ts`. Create an `Intl` formatter only for another precision or style.
 - **Styles**: what two components share goes to `tokens.css` or `InstallerForm`, once. Write plain `<style>` blocks:
   the build packs, minifies and scopes them. Never go back to `css: 'injected'` or `?inline`.

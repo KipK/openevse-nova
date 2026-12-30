@@ -265,7 +265,7 @@ def test_scenario_reports_until_a_requested_restart(unit):
     them the reports go on, all accepted, and the charge stays at the cap of a dynamic limit of 8000 W. After the restart every reading is
     empty and the configured 9000 W apply; then 8000 W from the report that says so."""
     relay, plant = unit["relay"], unit["plant"]
-    lowered = (8000 - HOUSE_W) * 1000 // VOLTS  # 7 A
+    lowered = (8000 - HOUSE_W) // VOLTS * 1000  # 7 A
     _live(unit, HOUSE_W)
     unit["pub"].send(test_shedding.LIMIT, 8000)
     wait_for(unit, lambda s: cap_of(s) == lowered and s["limits"]["permitted_ma"] == lowered, "the lowered limit", 30)

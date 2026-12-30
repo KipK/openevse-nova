@@ -72,15 +72,14 @@ Pendant la charge, ce bloc se remplit comme une jauge : selon la batterie de vot
 
 | À l’écran | Signification |
 |---|---|
-| **Puissance** | la vitesse de la charge, en kW |
+| **Puissance** | la vitesse de la charge, en kW, et le courant que la voiture prend, en ampères |
 | **Maximum autorisé** | le courant le plus fort que la voiture peut prendre en ce moment |
 | **Limite choisie** | le courant maximal que vous avez réglé |
-| **Courant mesuré** | ce que la voiture prend maintenant |
-| **Batterie** ou **Autonomie** | la valeur de votre voiture, à la place du courant mesuré, si [Nova la reçoit](vehicle.md) |
+| **Batterie** ou **Autonomie** | la valeur de votre voiture, si [Nova la reçoit](vehicle.md) |
 | **Énergie fournie** | l’énergie donnée depuis le branchement |
 | **Durée de charge** | le temps passé à charger depuis le branchement |
 
-**Détails** montre toutes les limites et ce qui bloque la charge. Une valeur grisée est ancienne.
+**Détails** montre toutes les limites et ce qui bloque la charge. Une valeur grisée est ancienne. Le contrôleur ne donne le calibre d’un câble amovible que s’il est plus faible que son propre maximum ; sinon Nova affiche par exemple **32 A ou plus**.
 
 ## Le voyant de la borne
 

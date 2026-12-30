@@ -162,7 +162,7 @@ After a restart of the charger or a save of its settings, a value comes back at 
 
 ## What you see
 
-While a car is plugged in, the **Charging** screen shows its battery level, or else its range, in place of the measured current. **Details** shows every value and when it arrived.
+While a car is plugged in, the **Charging** screen shows its battery level, or else its range. **Details** shows every value and when it arrived.
 
 A greyed value is more than an hour old, or of unknown age. After 24 hours without news, Nova stops showing it. Unplugging does not erase the values.
 

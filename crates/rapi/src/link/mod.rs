@@ -789,6 +789,7 @@ impl Link {
     fn reset_boot(&mut self) {
         self.boot = BootState::default();
         self.snapshot.heartbeat_available = false;
+        self.snapshot.cable_at_least_a = None;
     }
 
     fn set_heartbeat_available(&mut self, available: bool) {

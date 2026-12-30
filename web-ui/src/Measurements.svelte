@@ -7,7 +7,7 @@
   import Source from './Source.svelte';
   import { formatDuration } from './lib/charge';
   import { createEditor } from './lib/editor.svelte';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { formatNumber, t } from './lib/i18n.svelte';
   import { hasSource, hasTopic, placeRows, quantities, savedKey, toTopics, unitKey, type MeasurementsDocument, type Quantity } from './lib/mqtt';
   import { neededInputs, type SheddingInput } from './lib/shedding';
   import { solarInputs } from './lib/solar';
@@ -52,11 +52,10 @@
     grid_power: ['measurements.takes', 'measurements.sends'], battery_power: ['measurements.supplies', 'measurements.charging'],
   };
   function value(quantity: Quantity, milli: number) {
-    // A tiny value keeps a decimal: a meter in kW.
+    // A small power keeps its decimal: a meter in kW.
     const power = !!directions[quantity];
     const shown = power ? Math.abs(milli) / 1000 : milli / 1000;
-    const digits = !power ? 3 : shown < 10 ? 1 : 0;
-    const text = t(unitKey[quantity], { value: new Intl.NumberFormat(getLang(), { maximumFractionDigits: digits }).format(shown) });
+    const text = t(unitKey[quantity], { value: formatNumber(power && shown >= 10 ? Math.round(shown) : shown) });
     return power && milli ? t(directions[quantity]![milli > 0 ? 0 : 1], { value: text }) : text;
   }
 

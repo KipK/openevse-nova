@@ -2,7 +2,7 @@
 use super::display::VFLAG_IN_MENU;
 use super::ops::{Op, Poll, Step, ValueReading};
 use super::reconcile::{is_active, is_fault_state};
-use super::snapshot::observed;
+use super::snapshot::{observed, VFLAG_EV_CONNECTED};
 use super::types::RunOutcome;
 use super::variant;
 use super::voltage::Reading;
@@ -511,6 +511,15 @@ impl Link {
 
     fn observe_vflags(&mut self, vflags: u16) {
         self.snapshot.vflags = observed(vflags, self.now_ms);
+        // Asleep the controller still watches the pilot, so the flag vouches for the cable. In any
+        // other state but B and C (switched off, say) the cable may change unseen.
+        let same_cable = match self.observed_state() {
+            Some(STATE_SLEEPING) => vflags & VFLAG_EV_CONNECTED != 0,
+            state => is_plugged(state),
+        };
+        if !same_cable {
+            self.snapshot.cable_at_least_a = None;
+        }
         if vflags & VFLAG_IN_MENU != 0 {
             self.display.drawn_over();
         }
@@ -541,6 +550,8 @@ impl Link {
                     cable = Some(range.max_a);
                 }
             }
+            self.snapshot.cable_at_least_a =
+                (self.snapshot.pp_auto_ampacity_active() && cable.is_none()).then_some(range.max_a);
         } else if state.is_some() {
             self.unplugged_max_a = Some(range.max_a);
         }
@@ -620,6 +631,11 @@ impl Link {
         self.snapshot.status_sent_at_ms = Some(sent_at_ms);
         // One frame in flight at a time: the `$GS` answered is the last one sent.
         self.snapshot.status_reply_to = Some(self.status_sends);
+        if is_plugged(self.observed_state()) && !is_plugged(Some(status.state)) {
+            // The `$AT` of this change was lost: the last `$GC` may be from after it, when the
+            // controller no longer lowers its maximum to the cable.
+            self.snapshot.cable_at_least_a = None;
+        }
         self.observe_state(status.state);
         self.observe_vflags(status.vflags);
         self.switch_status_read(status.state, status.vflags);

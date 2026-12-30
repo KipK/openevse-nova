@@ -56,6 +56,10 @@ pub struct Snapshot {
     /// means "no cable limit reported" at that observation; the outer `None` means never
     /// observed.
     pub cable_cap_a: Option<Observed<Option<u8>>>,
+    /// What the cable plugged in carries at least: the maximum that the controller, which read the
+    /// cable, did not lower. It never gives the rating itself. Not a cap; kept while the
+    /// controller sleeps with the vehicle connected, forgotten when the link is lost.
+    pub cable_at_least_a: Option<u8>,
     pub settings: Option<Observed<Settings>>,
     /// The build that `settings` was read from. Not always the one of `version`: a resync reads
     /// `$GV` first, and the controller may have been updated.

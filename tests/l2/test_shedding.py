@@ -114,7 +114,8 @@ def _put_mqtt(unit, **over) -> None:
 
 
 def _cap(house_w: int, phases: int = 1) -> int:
-    return (LIMIT_W - house_w) * 1000 // (VOLTS * phases)
+    """In whole amperes, as the state gives it."""
+    return (LIMIT_W - house_w) // (VOLTS * phases) * 1000
 
 
 def _run_plant(unit, house_w: int, phases: int = 1) -> Plant:
@@ -228,7 +229,7 @@ def test_scenario_settings_are_applied_without_a_restart(unit):
     # The vehicle is still coming down to 6 A when the first readings arrive: the cap then climbs in steps, each one
     # after the readings taken during the previous ramp have left the 10 s EV current range (D4.1).
     at, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active" and s["shedding"]["power_limit_w"] == 4000
-                     and cap_of(s) == 4000 * 1000 // VOLTS, "the dynamic limit", 120)
+                     and cap_of(s) == 4000 // VOLTS * 1000, "the dynamic limit", 120)
     _figures("4.4 limit after a fallback", {"cap_reached_after_s": round(at - sent)})
     assert s["limits"]["binding"] == "load_shedding", brief(s)
     unit["pub"].send(LIMIT, str(LIMIT_W))  # the last valid value is kept: the configured limit again
@@ -490,7 +491,7 @@ def test_scenario_received_limit_and_a_save(unit, page, retain):
     """4000 W received under 9000 W configured, then a save. The limit is forgotten: sent live, the configured one
     applies until it is sent again; sent retained, it comes back with the subscription, "use retained values" off."""
     pub, plant, relay = unit["pub"], unit["plant"], unit["relay"]
-    received = 4000 * 1000 // VOLTS
+    received = 4000 // VOLTS * 1000
 
     def limited(s):
         return s["shedding"]["power_limit_w"] == 4000 and cap_of(s) == received and s["status"]["kind"] == "charging"
@@ -911,7 +912,7 @@ def test_scenario_retained_dynamic_limit_with_the_option_off(unit):
     mark = relay.ms(time.monotonic())
     _reset_with(unit, lambda: pub.broker.publish(LIMIT, "4000", retain=True))
     _wait_replay(unit, "grid_power_limit", 4_000_000)
-    _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active" and cap_of(s) == 4000 * 1000 // VOLTS,
+    _, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active" and cap_of(s) == 4000 // VOLTS * 1000,
                     "the cap of the retained limit", 120)
     assert s["shedding"]["power_limit_w"] == 4000, s["shedding"]
     assert _use_retained(unit) is False
@@ -1053,7 +1054,7 @@ def test_scenario_a_whole_charge_at_the_limit(unit):
                 if cap_of(s) is None or cap_of(s) < 6000 or kind == "paused" or (charged and kind != "charging"):
                     low.append((minute, round(time.monotonic() - start, 1), brief(s)))
             time.sleep(1)
-        want = (limit[0] - HOUSE_W) * 1000 // VOLTS
+        want = (limit[0] - HOUSE_W) // VOLTS * 1000
         sc = [b for _, b in relay.commands(mark) if b.startswith("SC ")]
         ends.append({"minute": minute, "cap": cap_of(last), "want": want, "sc": sc[-1] if sc else None,
                      "amps": sim_get(unit, "/api/evse/status")["actual_current"]})

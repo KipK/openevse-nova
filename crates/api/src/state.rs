@@ -303,11 +303,19 @@ pub(crate) struct LimitsDoc {
     pub(crate) permitted_ma: u32,
     pub(crate) binding: &'static str,
     pub(crate) caps: CapsDoc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cable_at_least_ma: Option<u32>,
     /// Not a cap: the controller decides it (`m3-controller-health` D4).
     temperature_ma: Option<u32>,
 }
 
-/// `limits.caps`: the value that entered the minimum, `null` when the cap is absent.
+/// A cap as the controller can be told: `$SC` takes whole amperes, rounded down.
+pub(crate) fn whole_amps(ma: u32) -> u32 {
+    ma / 1000 * 1000
+}
+
+/// `limits.caps`: the value that entered the minimum, in whole amperes, `null` when the cap is
+/// absent.
 #[derive(Serialize)]
 pub(crate) struct CapsDoc {
     comms_loss: Option<u32>,
@@ -325,6 +333,7 @@ impl CapsDoc {
             caps.iter()
                 .find(|c| c.source == source)
                 .and_then(|c| c.state.value_ma())
+                .map(whole_amps)
         };
         CapsDoc {
             comms_loss: ma(CapSource::CommsLoss),
@@ -869,11 +878,13 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
         s.vehicle_wake = None;
         s.controller_capacity_ma = outdated(s.controller_capacity_ma);
         s.temperature_limited_a = None;
+        s.cable_at_least_a = None;
     }
     // The same rule at serve time: the reading behind the flag may age out between the snapshot
     // and now, within the snapshot's own age bound. A flag without a bound is not shown.
     if s.vehicle_fresh_until_ms.is_none_or(|until| now_ms > until) {
         s.vehicle_connected = None;
+        s.cable_at_least_a = None;
     }
     let mut closed_gates = Vec::new();
     for gate in s.closed.iter() {
@@ -902,9 +913,10 @@ pub fn state_doc(snapshot: &Snapshot, now_ms: u64, ctx: &StateContext) -> StateD
             user_limit_ma: s.user_limit_ma,
             installer_max_ma,
             controller_max_ma: s.controller_max_ma.map(|v| v.value),
-            permitted_ma: s.permitted_ma,
+            permitted_ma: whole_amps(s.permitted_ma),
             binding: cap_name(s.binding),
             caps: CapsDoc::of(&s.caps),
+            cable_at_least_ma: s.cable_at_least_a.map(|a| u32::from(a) * 1000),
             temperature_ma: s.temperature_limited_a.map(|a| u32::from(a) * 1000),
         },
         settings_rev: s.settings_rev,

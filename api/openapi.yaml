@@ -8615,7 +8615,8 @@ components:
       required: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
       description: |
         Every current cap, each the value in mA that entered the minimum (a stale reading's safe
-        value included) or `null` when that cap is not active. The minimum of the non-null members
+        value included), rounded down to whole amperes, which is all the controller takes, or `null`
+        when that cap is not active. The minimum of the non-null members
         equals `limits.permitted_ma`, so a client never recomputes caps. Only while `vehicle_wake`
         is `short` may `permitted_ma` be lower: 8000 at most, which is no cap.
       properties:
@@ -8691,7 +8692,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Snapshot of the charger state, up to 3408 bytes when serialised. Compare
+        Snapshot of the charger state, up to 3436 bytes when serialised. Compare
         `requested`, `limits` and `measurements` to see the requested, permitted and
         measured current. Use `energy` for session duration and energy totals.
       required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, rfid, remote_start, requested, measurements, energy, vehicle_connected, vehicle_wake, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
@@ -8744,11 +8745,21 @@ components:
             permitted_ma:
               type: integer
               minimum: 0
-              description: Minimum of every active cap; the value of the binding cap.
+              description: |
+                Minimum of every active cap; the value of the binding cap. In whole amperes, rounded
+                down: the current the controller is told.
             binding:
               $ref: "#/components/schemas/CapSource"
             caps:
               $ref: "#/components/schemas/Caps"
+            cable_at_least_ma:
+              type: integer
+              minimum: 0
+              maximum: 255000
+              description: |
+                Present only while a vehicle is connected, the controller reads the cable and the
+                cable lowers nothing: what it carries at least, in mA. The controller does not give
+                the rating itself. Not a cap: `caps.cable` is then `null`.
             temperature_ma:
               type: [integer, "null"]
               minimum: 0
@@ -11277,6 +11288,7 @@ components:
         permitted_ma:
           type: integer
           minimum: 0
+          description: In whole amperes, as in `State`.
         binding:
           $ref: "#/components/schemas/CapSource"
     EventGates:

@@ -1153,6 +1153,7 @@ impl Charger {
                 observed_at_ms: o.observed_at_ms,
                 stale: stale(o.observed_at_ms, polls.current_range_idle_ms),
             }),
+            cable_at_least_a: snap.cable_at_least_a.filter(|_| vehicle == Some(true)),
             temperature_limited_a: self.temperature_limited_a(status, stale),
             measured_current_ma: snap.meter.map(|o| Value {
                 value: o.value.current_ma,

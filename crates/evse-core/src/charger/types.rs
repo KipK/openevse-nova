@@ -409,6 +409,9 @@ pub struct ChargerState {
     /// The controller's stored maximum from `$GC` (`controller_max_a`), `None` until read. Shown
     /// next to the installer maximum in the foreign-image confirmation (`m1-ota` D2).
     pub controller_max_ma: Option<Value<u32>>,
+    /// The least that the cable plugged in carries, in A, when the controller read it and it limits
+    /// nothing; its rating is then unknown. A display, never a cap.
+    pub cable_at_least_a: Option<u8>,
     /// The current applied, in A, while the controller lowers it because it is hot (warning
     /// `temperature_limited`; change `m3-controller-health`). A display, never a cap: it is not
     /// Nova's decision, so `caps` does not have it.

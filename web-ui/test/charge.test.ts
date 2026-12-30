@@ -311,7 +311,7 @@ describe('D3 Charge health layers', () => {
       expect(screen.getByText('Nova can neither measure nor control charging.')).toBeTruthy();
     }
     // Nova's own session figures stay visible in every layer, without an age.
-    expect(fact('Session energy').textContent).toContain('5.32 kWh');
+    expect(fact('Session energy').textContent).toContain('5.3 kWh');
     expect(fact('Session energy').querySelector('.age')).toBeNull();
   });
 
@@ -334,12 +334,25 @@ describe('D3 Charge health layers', () => {
       Object.assign(snapshot.measurements.current_ma, { stale: true, age_ms: 20000 });
       Object.assign(snapshot.measurements.power_w, { stale: true, age_ms: 20000 });
     });
-    expect(fact('Measured current').classList.contains('old')).toBe(true);
-    expect(fact('Measured current').textContent).toContain('0:20 old');
     expect(fact('Power').classList.contains('old')).toBe(true);
-    expect(fact('Power').textContent).toContain('0:20 old');
+    expect(fact('Power').textContent).toMatch(/15\.8 A.*0:20 old/);
     expect(document.querySelector('.live-charge')).toBeNull();
     expect(fact('Charging time').classList.contains('old')).toBe(false);
+  });
+
+  it('scenario_power_and_energy, one decimal at most and the current with the power', async () => {
+    await start('charging');
+    await send('charging', snapshot => {
+      snapshot.measurements.power_w.value = 7286;
+      snapshot.measurements.current_ma.value = 31680;
+      snapshot.energy.session_wh = 7857;
+      snapshot.limits.permitted_ma = 16000;
+    });
+    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/^\s*7\.3\s*kW\s*31\.7 A\s*$/);
+    expect(fact('Session energy').textContent).toContain('7.9 kWh');
+    expect(document.querySelector('.maximum strong')?.textContent).toBe('16 A');
+    await send('charging', snapshot => { snapshot.measurements.current_ma = null; });
+    expect(fact('Power').querySelector('small')).toBeNull();
   });
 
   it('scenario_three_phase_charge shows the power of the meter, not current times voltage', async () => {
@@ -349,8 +362,8 @@ describe('D3 Charge health layers', () => {
       snapshot.measurements.voltage_mv.value = 230000;
       snapshot.measurements.power_w.value = 11040;
     });
-    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/11\.04\s*kW/);
-    expect(document.body.textContent).not.toMatch(/3\.68\s*kW/);
+    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/^\s*11\s*kW\s*16 A/);
+    expect(document.body.textContent).not.toMatch(/3\.7\s*kW/);
   });
 
   it('scenario_after_unplug keeps the session figures until the next plug-in', async () => {
@@ -375,7 +388,7 @@ describe('D3 Charge health layers', () => {
     await send('charging');
     expect(main()?.disabled).toBe(false);
     expect(fact('Charging time').classList.contains('old')).toBe(false);
-    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/3\.65\s*kW/);
+    expect(fact('Power').querySelector('dd')?.textContent).toMatch(/3\.7\s*kW/);
   });
 
   it('shows browser loss, retry time and last data, then resyncs', async () => {
@@ -904,6 +917,16 @@ describe('6.4 Charge details', () => {
     expect(panel.getByText('Fault')).toBeTruthy();
   });
 
+  it('scenario_cable_that_limits_nothing, and the link in order', async () => {
+    await start('charging');
+    await send('charging', snapshot => { snapshot.limits.caps.cable = null; snapshot.limits.cable_at_least_ma = 32000; });
+    const panel = await details();
+    expect(row(panel.getByText('Controller communication')).textContent).toContain('OK');
+    expect(row(panel.getByText('Cable')).textContent).toContain('32 A or more');
+    await send('charging', snapshot => { snapshot.limits.caps.cable = null; delete snapshot.limits.cable_at_least_ma; });
+    expect(row(panel.getByText('Cable')).textContent).toContain('—');
+  });
+
   it('scenario_details_during_a_link_loss', async () => {
     await start('link_down');
     const panel = await details();
@@ -912,7 +935,7 @@ describe('6.4 Charge details', () => {
       expect(row(panel.getByText(label)).textContent?.trim()).toBe(label);
     }
     expect(row(panel.getByText('Allowed maximum')).textContent).toContain('—');
-    expect(row(panel.getByText('Session energy')).textContent).toContain('5.32 kWh');
+    expect(row(panel.getByText('Session energy')).textContent).toContain('5.3 kWh');
     expect(document.body.textContent).not.toMatch(/\d\s*A\b/);
   });
 

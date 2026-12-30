@@ -471,7 +471,7 @@ describe('the token on Access', () => {
     fake.http.on('POST', tokenPath, apiError(401, 'wrong_pin'));
     await access(status(true));
     await click('token.revoke');
-    await click('token.cancel');
+    await click('installer.cancel');
     expect(fake.http.sent('POST', tokenPath)).toHaveLength(0);
     await click('token.revoke');
     await confirm('wrong12');

@@ -222,7 +222,7 @@
     {#if !same(schedule.stored, emptySchedule)}
       {#if asked === 'clear'}
         <p data-notice role="status">{t('schedule.clear_question')}</p>
-        <button id="schedule-cancel" type="button" onclick={cancel}>{t('schedule.cancel')}</button>
+        <button id="schedule-cancel" type="button" onclick={cancel}>{t('installer.cancel')}</button>
         <button type="button" {disabled} onclick={clear}>{t('schedule.clear_confirm')}</button>
       {:else}
         <button id="schedule-clear" type="button" {disabled} onclick={ask}>{t('schedule.clear')}</button>

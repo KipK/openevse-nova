@@ -162,7 +162,7 @@ Après un redémarrage de la borne ou un enregistrement de ses réglages, une va
 
 ## Ce que vous voyez
 
-Quand une voiture est branchée, l’écran **Charge** affiche son niveau de batterie, ou à défaut son autonomie, à la place du courant mesuré. **Détails** montre toutes les valeurs et quand elles sont arrivées.
+Quand une voiture est branchée, l’écran **Charge** affiche son niveau de batterie, ou à défaut son autonomie. **Détails** montre toutes les valeurs et quand elles sont arrivées.
 
 Une valeur grisée date de plus d’une heure, ou son âge est inconnu. Après 24 heures sans nouvelles, Nova ne l’affiche plus. Débrancher la voiture n’efface pas les valeurs.
 

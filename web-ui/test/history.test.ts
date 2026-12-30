@@ -60,7 +60,7 @@ const rows = () => main().queryAllByRole('listitem').map(row => row.textContent!
 it('lists the sessions of the contract, newest first, under the note', async () => {
   fake.http.on('GET', path, json(200, answerFixture(path)));
   await show();
-  expect(rows()).toEqual([expect.stringMatching(/^Unknown date ?0\.12 kWh Charging time ?1:15$/), expect.stringMatching(/12\.4 kWh Charging time ?2:05:10$/)]);
+  expect(rows()).toEqual([expect.stringMatching(/^Unknown date ?0\.1 kWh Charging time ?1:15$/), expect.stringMatching(/12\.4 kWh Charging time ?2:05:10$/)]);
   expect(main().getByText('Charges under 0.1 kWh are left out. Time without the pauses.')).toBeTruthy();
   expect(main().queryByText('No charge yet')).toBeNull();
   expect(main().queryByRole('button')).toBeNull();

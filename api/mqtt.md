@@ -86,7 +86,7 @@ The values of the vehicle are those that its own messages or HTTP reports brough
 | `current_limit_ma` | mA | permanent current limit | always | value | yes |
 | `temporary_limit_ma` | mA | temporary limit; `0`: none | always | value | yes |
 | `temporary_limit_left_s` | s | `0`: none; `None`: the clock is not set | always | remaining time | yes |
-| `permitted_ma` | mA | current permitted now | always | value | |
+| `permitted_ma` | mA | current permitted now, in whole amperes | always | value | |
 | `limited_by` | | code: `components.schemas.CapSource` | always | value | |
 | `installer_max_ma` | mA | installer maximum; `0` before commissioning | always | value | |
 | `boost` | | `ON`, `OFF` | always | value | yes |
@@ -100,12 +100,12 @@ The values of the vehicle are those that its own messages or HTTP reports brough
 | `solar_state` | | code: `components.schemas.Solar`, `state` | solar charging | value | |
 | `solar_reason` | | code: `components.schemas.Solar`, `reason`; `none` | solar charging | value | |
 | `solar_hold_left_s` | s | time left of the hold | solar charging | remaining time | |
-| `solar_current_ma` | mA | current the sun allows; `None` while the sun does not decide | solar charging | value | |
+| `solar_current_ma` | mA | current the sun allows, in whole amperes; `None` while the sun does not decide | solar charging | value | |
 | `solar_power_w` | W | solar power for the car | solar charging | value | |
 | `battery_power_w` | W | positive: the battery supplies the house | solar charging | value | |
 | `shedding_state` | | code: `components.schemas.Shedding`, `state` | load shedding | value | |
 | `shedding_reason` | | code: `components.schemas.Shedding`, `reason`; `none` | load shedding | value | |
-| `shedding_current_ma` | mA | current that load shedding allows | load shedding | value | |
+| `shedding_current_ma` | mA | current that load shedding allows, in whole amperes | load shedding | value | |
 | `shedding_power_limit_w` | W | power limit in force; `None`: none set | load shedding | value | |
 | `grid_power_w` | W | positive: import from the grid | solar charging or load shedding | value | |
 | `schedule_in_slot` | | `ON`, `OFF`; `OFF` during the random delay of a start; `None` while the time is unknown | schedule | value | |

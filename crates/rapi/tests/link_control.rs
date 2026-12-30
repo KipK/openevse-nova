@@ -420,6 +420,100 @@ fn scenario_cable_cap_attribution() {
     assert_eq!(s.cable_cap_a.unwrap().value, None);
 }
 
+/// The controller lowers its maximum to a weaker cable only: what it leaves, the cable carries.
+#[test]
+fn a_cable_that_lowers_nothing_carries_at_least_the_maximum() {
+    let mut ctl = pp_controller();
+    ctl.pp_cable_a = Some(32);
+    let mut h = Harness::started(ctl, None);
+    h.advance(31_000);
+    assert_eq!(h.link.snapshot().cable_at_least_a, None, "no cable");
+    h.ctl.state = 0x02;
+    h.inject(&line("AT 02 01 20 0100"));
+    assert_eq!(h.link.snapshot().cable_at_least_a, Some(32));
+    assert_eq!(h.link.snapshot().cable_cap_a.unwrap().value, None);
+    // Asleep with the vehicle connected: the same cable.
+    h.ctl.state = 0xFE;
+    h.inject(&line("AT fe 02 20 0100"));
+    assert_eq!(h.link.snapshot().cable_at_least_a, Some(32));
+    // Unplugged asleep: the next cable is not known yet.
+    h.inject(&line("AT fe 02 20 0000"));
+    assert_eq!(h.link.snapshot().cable_at_least_a, None);
+    // A weaker cable is a cap, and no lower bound.
+    h.ctl.pp_cable_a = Some(20);
+    h.ctl.state = 0x01;
+    h.inject(&line("AT 01 01 32 0000"));
+    h.ctl.state = 0x02;
+    h.inject(&line("AT 02 01 20 0100"));
+    assert_eq!(h.link.snapshot().cable_at_least_a, None);
+    assert_eq!(h.link.snapshot().cable_cap_a.unwrap().value, Some(20));
+}
+
+/// Asleep, `$GC` gives the maximum of the controller again: after a pause that Nova did not see
+/// begin, it says nothing of the 20 A cable.
+#[test]
+fn a_pause_seen_late_never_vouches_for_a_weaker_cable() {
+    for link_lost in [false, true] {
+        let mut h = Harness::started(pp_controller(), None);
+        h.advance(31_000);
+        h.ctl.state = 0x02;
+        h.ctl.awake_state = 0x02;
+        h.inject(&line("AT 02 02 20 0100"));
+        assert_eq!(h.link.snapshot().cable_cap_a.unwrap().value, Some(20));
+        // The `$AT` of the pause is lost, alone or with the link.
+        h.ctl.state = 0xFE;
+        if link_lost {
+            h.ctl.mute = true;
+            h.advance(60_000);
+            h.ctl.mute = false;
+        }
+        let mut unlowered = false;
+        for _ in 0..1_200 {
+            h.advance(50);
+            let s = h.link.snapshot();
+            unlowered |= s.current_range.unwrap().value.max_a == 32;
+            if s.state.unwrap().value == 0xFE {
+                assert_eq!(s.cable_at_least_a, None, "link lost: {link_lost}");
+            }
+        }
+        assert!(unlowered, "a `$GC` was read asleep");
+        assert_eq!(h.link.snapshot().state.unwrap().value, 0xFE);
+    }
+}
+
+/// Unseen, the cable may change: while the link is down, and while the controller is switched off
+/// (0xFF), whose vehicle flag does not move.
+#[test]
+fn a_cable_is_forgotten_when_it_may_change_unseen() {
+    let plugged = || {
+        let mut ctl = pp_controller();
+        ctl.pp_cable_a = Some(32);
+        let mut h = Harness::started(ctl, None);
+        h.advance(31_000);
+        h.ctl.state = 0x02;
+        h.ctl.awake_state = 0x02;
+        h.inject(&line("AT 02 02 20 0100"));
+        h.ctl.state = 0xFE;
+        h.inject(&line("AT fe 02 20 0100"));
+        assert_eq!(h.link.snapshot().cable_at_least_a, Some(32));
+        h
+    };
+    let mut h = plugged();
+    h.ctl.mute = true;
+    h.advance(60_000);
+    h.ctl.pp_cable_a = Some(20);
+    h.ctl.mute = false;
+    h.advance(60_000);
+    assert_eq!(h.link.snapshot().state.unwrap().value, 0xFE);
+    assert_eq!(h.link.snapshot().cable_at_least_a, None, "link lost");
+
+    let mut h = plugged();
+    h.inject(&line("AT ff 02 20 0100"));
+    assert_eq!(h.link.snapshot().cable_at_least_a, None, "switched off");
+    h.inject(&line("AT fe 02 20 0100"));
+    assert_eq!(h.link.snapshot().cable_at_least_a, None, "asleep again");
+}
+
 #[test]
 fn cable_cap_not_attributed_without_pp() {
     let mut ctl = pp_controller();

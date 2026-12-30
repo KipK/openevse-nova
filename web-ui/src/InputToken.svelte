@@ -111,7 +111,7 @@
         <button class="primary" type="submit" disabled={disabled || !!remaining}>
           {t(saving ? 'auth.busy' : action === 'revoke' ? 'token.revoke' : configured ? 'token.replace' : 'token.create')}
         </button>
-        <button type="button" disabled={saving} onclick={() => ask()}>{t('token.cancel')}</button>
+        <button type="button" disabled={saving} onclick={() => ask()}>{t('installer.cancel')}</button>
       </div>
     {:else if configured !== undefined}
       <div class="buttons">

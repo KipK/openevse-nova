@@ -10,7 +10,7 @@
   import { accessKey, countedLimit, faultText, formatDuration, hoursMinutes, isFault, limitKind, limitTarget, limitTexts, mainAction, needsBadge, progress, scene, stateTone, warningSymbol } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
   import type { ControlState, createCommandRunner } from './lib/commands.svelte';
-  import { getLang, t, formatNumber } from './lib/i18n.svelte';
+  import { t, formatNumber } from './lib/i18n.svelte';
   import { energyView, measurementView, type MeasurementView } from './lib/health';
   import { createSchedule, scheduleBanner } from './lib/schedule.svelte';
   import { gateKey, sheddingBanner } from './lib/shedding';
@@ -71,11 +71,10 @@
     ? Math.floor(elapsedMs / 1000) : 0);
   const resumeMs = $derived(snapshot?.mode !== 'off' && action?.command?.kind === 'stay-paused'
     ? snapshot?.resume_in_ms ?? null : null);
-  const number = $derived(new Intl.NumberFormat(getLang(), { maximumFractionDigits: 2 }));
   const missing = $derived(t('charge.missing'));
 
   // The power is Nova's (`measurements.power_w`, over every phase); the UI never computes it from current and voltage.
-  const power = $derived(powerView.show === 'none' ? null : number.format(powerView.value / 1000));
+  const power = $derived(powerView.show === 'none' ? null : formatNumber(powerView.value / 1000));
   const chosenMa = $derived(health.currentHidden ? null : snapshot?.limits.user_limit_ma ?? null);
   const noFigures = $derived(health.layer === 'controller' || health.layer === 'nova' || health.layer === 'syncing');
   const gauge = $derived(health.layer === 'charger' && chosenMa && health.allowedMaxMa !== null
@@ -102,8 +101,7 @@
 
   const counted = $derived(countedLimit(snapshot?.session_limit));
   const limit = $derived(counted ? limitTexts(counted) : null);
-  // The car's battery, or else its range, takes the tile of the measured current while a car is connected; a limit on one
-  // of them takes it in any case.
+  // The car's battery, or else its range, has a tile while a car is connected; a limit on one of them has it in any case.
   const carLimit = $derived.by(() => {
     const kind = limitKind(snapshot?.session_limit);
     return kind && isCarKind(kind) ? { kind, target: limitTarget(snapshot!.session_limit, kind)! } : null;
@@ -261,6 +259,7 @@
           {:else}
             {missing}
           {/if}
+          {#if current.show !== 'none'}<small>{amps(current.value)}</small>{/if}
         </dd>
         {#if powerView.show === 'greyed' && health.layer !== 'browser'}
           <dd class="age">{t('charge.age', { duration: formatDuration((powerView.ageMs + connection.elapsed(now)) / 1000) })}</dd>
@@ -296,7 +295,7 @@
         why, time: holdLeft, when: scheduled?.when ?? '', value: scheduled ? goal : shownTarget })}</strong>
       {#if otherCount}
         <span class="banner-count">
-          <span aria-hidden="true">{t('charge.more', { count: number.format(otherCount) })}</span>
+          <span aria-hidden="true">{t('charge.more', { count: formatNumber(otherCount) })}</span>
           <span class="sr-only">{t('charge.more_aria', { count: otherCount })}</span>
         </span>
       {/if}
@@ -309,14 +308,12 @@
       {@render fact(t(isRange(car.kind) ? 'limit.range' : 'limit.soc'),
         !carLimit ? carText(car.kind, car.value!) : car.value === null ? '–' : formatNumber(car.value), { show: 'none' },
         carLimit ? `/ ${shownTarget}` : undefined, car.old)}
-    {:else}
-      {@render fact(t('charge.current'), amps(current.show === 'none' ? null : current.value), current)}
     {/if}
     <!-- A session limit takes the place of the figure it counts, so that the screen keeps its height. -->
     {#if limit && !limit.time}
       {@render fact(t('charge.limit.left', { left: limit.left }), limit.used, energy, t('charge.limit.of', { target: limit.target }))}
     {:else}
-      {@render fact(t('charge.energy'), energy.show === 'none' ? missing : t('unit.energy', { value: number.format(energy.value / 1000) }), energy)}
+      {@render fact(t('charge.energy'), energy.show === 'none' ? missing : kwh(energy.value), energy)}
     {/if}
     {#if limit?.time}
       {@render fact(t('charge.limit.left', { left: limit.left }), limit.used, time, t('charge.limit.of', { target: limit.target }))}
@@ -473,7 +470,8 @@
   .facts {
     margin: 9px 0;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 1px;
     border: 1px solid var(--line);
     background: var(--line);
@@ -489,10 +487,13 @@
   .live-charge .power { display: flex; flex-direction: column-reverse; gap: 3px; }
   .live-charge .power dd { font-size: clamp(2.8rem, 6vw, 4.55rem); font-weight: 880; letter-spacing: -.065em; }
   .power-unit { font-size: .8em; letter-spacing: -.02em; }
-  .live-charge .power-unit { font-size: .43em; }
+  .power small { margin-inline-start: .4em; }
+  .live-charge :is(.power-unit, .power small) { font-size: .43em; }
+  /* Beside the power on the shortest screens, which it would make scroll. */
+  @media (min-height: 661px) { .live-charge .power small { display: block; margin: 0; line-height: 1.2; } }
   dd { margin: 1px 0 0; font-size: clamp(1.2rem, 3vw, 2rem); font-weight: 780; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
   /* A limit's figure is longer: the columns follow their content. */
-  .facts:has(small) { grid-template-columns: repeat(3, auto); }
+  .facts:has(small) { grid-auto-columns: auto; }
   .facts:has(small) .tile { min-width: auto; }
   .facts:has(small) dd:not(.age) { white-space: nowrap; }
   dd small { font-size: .65em; font-weight: 600; letter-spacing: normal; }

@@ -49,8 +49,8 @@ fn heap_ok() -> Heap {
     Heap {
         free_bytes: 105_000,
         work_block_bytes: 5_544,
-        reserve_full_bytes: 57_440,
-        reserve_held_bytes: 45_152,
+        reserve_full_bytes: 57_496,
+        reserve_held_bytes: 45_208,
     }
 }
 
@@ -2060,14 +2060,14 @@ mod update_hold {
     #[test]
     fn the_heap_rule_uses_the_held_or_the_full_reserve() {
         let h = heap_ok();
-        assert_eq!(h.reserve_bytes(true), 45_152);
-        assert_eq!(h.reserve_bytes(false), 57_440);
+        assert_eq!(h.reserve_bytes(true), 45_208);
+        assert_eq!(h.reserve_bytes(false), 57_496);
         let tight = |free_bytes| Heap { free_bytes, ..h };
-        assert!(tight(50_696).allows(true));
-        assert!(!tight(50_695).allows(true));
-        assert!(!tight(50_696).allows(false));
-        assert!(tight(62_984).allows(false));
-        assert!(!tight(62_983).allows(false));
+        assert!(tight(50_752).allows(true));
+        assert!(!tight(50_751).allows(true));
+        assert!(!tight(50_752).allows(false));
+        assert!(tight(63_040).allows(false));
+        assert!(!tight(63_039).allows(false));
     }
 
     #[test]

@@ -59,6 +59,8 @@ export interface State extends HealthState {
     controller_max_ma: number | null;
     binding: CapSource;
     caps: Record<CapSource, number | null>;
+    /** What a cable that lowers nothing carries at least, when the controller read it. */
+    cable_at_least_ma?: number;
     temporary: { limit_ma: number; until_unix_s: number } | null;
     /** The current a hot controller applies, else null. Not a cap. */
     temperature_ma: number | null;

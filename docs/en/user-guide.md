@@ -72,15 +72,14 @@ During a charge, this block fills like a gauge: with your car’s battery, or el
 
 | On screen | What it means |
 |---|---|
-| **Power** | how fast the car is charging, in kW |
+| **Power** | how fast the car is charging, in kW, and the current it takes, in amps |
 | **Allowed maximum** | the most current the car may take right now |
 | **Chosen limit** | the limit you chose |
-| **Measured current** | what the car takes now |
-| **Battery** or **Range** | your car’s value, in place of the measured current, if [Nova receives it](vehicle.md) |
+| **Battery** or **Range** | your car’s value, if [Nova receives it](vehicle.md) |
 | **Session energy** | energy given since the car was plugged in |
 | **Charging time** | time spent charging since the car was plugged in |
 
-**Details** shows every limit and what blocks charging. A greyed value is old.
+**Details** shows every limit and what blocks charging. A greyed value is old. The controller gives the rating of a detachable cable only when it is lower than its own maximum; otherwise Nova shows for example **32 A or more**.
 
 ## The light on the charger
 

@@ -593,8 +593,8 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
         .expect("fits")
         .expect("a state");
     assert!(len <= FRAME_BUF);
-    // `m3-disable-while-paused` D8: 3,408 B of state and its envelope.
-    assert_eq!((render::STATE_BUF, FRAME_BUF), (3408, 3488));
+    // `m5-round-figures` D5: 3,436 B of state and its envelope.
+    assert_eq!((render::STATE_BUF, FRAME_BUF), (3436, 3516));
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
@@ -724,6 +724,22 @@ fn every_event_kind_renders_within_320_bytes_and_is_written_as_a_contract_sample
         let body = std::str::from_utf8(&buf[..len]).expect("UTF-8");
         write("WsEvent", case, &ex(body));
     }
+}
+
+#[test]
+fn scenario_cap_between_two_amperes() {
+    let ev = Event {
+        seq: 1,
+        at_ms: 0,
+        kind: EventKind::Limit {
+            permitted_ma: 19_921,
+            binding: CapSource::LoadShedding,
+        },
+    };
+    let mut buf = [0u8; 384];
+    let len = render_event(&ev, 0, &mut buf).expect("fits");
+    let body = std::str::from_utf8(&buf[..len]).expect("UTF-8");
+    assert!(body.contains(r#""permitted_ma":19000"#), "{body}");
 }
 
 #[derive(Debug, Clone)]

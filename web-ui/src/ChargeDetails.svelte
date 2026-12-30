@@ -26,6 +26,14 @@
       : t('details.voltage_measured_hours', { hours: Math.floor(seconds / 3600) });
   });
   const missing = $derived(t('charge.missing'));
+  function capText(cap: typeof capSources[number]) {
+    const { caps, cable_at_least_ma: least } = state!.limits;
+    if (caps[cap] == null) {
+      if (cap === 'comms_loss') return 'OK';
+      if (cap === 'cable' && least) return t('details.at_least', { current: amps(least) });
+    }
+    return amps(caps[cap] ?? null);
+  }
   const measurements = [
     { field: 'current_ma', label: 'charge.current', format: (value: number) => amps(value) },
     { field: 'voltage_mv', label: 'details.voltage', format: (value: number) => t('unit.voltage', { value: Math.round(value / 1000) }) },
@@ -77,7 +85,7 @@
     <div class:binding={health.layer === 'charger' && cap === state?.limits.binding}>
       <dt>{t(cap === 'load_shedding' && state && pausedByShedding(state) ? 'shedding.room_left' : `details.cap.${cap}`)}</dt>
       {#if hasCurrent}
-        <dd>{amps(state?.limits.caps[cap] ?? null)}</dd>
+        <dd>{state ? capText(cap) : missing}</dd>
       {:else}
         <dd aria-hidden="true"></dd>
       {/if}
@@ -131,11 +139,11 @@
     </div>
   {/each}
   <div class:historical={health.layer === 'browser'}>
-    <dt>{t('details.vehicle')}</dt>
+    <dt>{t('charge.status.connected')}</dt>
     <dd>{state?.vehicle_connected == null ? missing : t(state.vehicle_connected ? 'details.yes' : 'details.no')}</dd>
   </div>
   <div class:historical={health.layer === 'browser'}>
-    <dt>{t('details.fault')}</dt>
+    <dt>{t('charge.level.fault')}</dt>
     <dd>{state?.status.fault_state == null ? missing : faultText(state.status.fault_state)}</dd>
   </div>
 </dl>

@@ -284,6 +284,7 @@ pub fn full_state() -> ChargerState {
         requested: ControllerTarget::Run { current_a: 255 },
         controller_capacity_ma: Some(value(u32::MAX, 0)),
         controller_max_ma: Some(value(u32::MAX, 0)),
+        cable_at_least_a: Some(u8::MAX),
         temperature_limited_a: Some(u8::MAX),
         measured_current_ma: Some(value(i32::MIN, 0)),
         voltage: EffectiveVoltage {
@@ -462,9 +463,9 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
     )
     .expect("fits");
     assert!(reply.len <= STATE_BUF, "{} bytes", reply.len);
-    // The fixture is the true worst case (3,407 B with `vehicle_wake`): a shrinking one would hide
+    // The fixture is the true worst case (3,434 B with `cable_at_least_ma`): a shrinking one would hide
     // growth.
-    assert!(reply.len >= 3407, "{} bytes", reply.len);
+    assert!(reply.len >= 3434, "{} bytes", reply.len);
     let body = std::str::from_utf8(&buf[..reply.len]).unwrap();
     assert!(body.contains(r#""temperature_ma":255000"#), "{body}");
     assert!(body.contains(r#""vehicle_wake":"no_answer""#), "{body}");
@@ -983,8 +984,43 @@ fn scenario_cable_below_the_user_limit() {
     h.inject(&at);
     h.advance(10_000);
     let doc = get_shedding(&h, h.now, "cable_below_user");
+    assert!(!doc.contains("cable_at_least_ma"), "{doc}");
     let caps = r#""permitted_ma":13000,"binding":"cable","caps":{"comms_loss":null,"cable":13000,"controller_max":32000,"installer":32000,"user":16000,"load_shedding":null,"solar":null}"#;
     assert!(doc.contains(caps), "{doc}");
+}
+
+#[test]
+fn scenario_cable_that_limits_nothing() {
+    let mut ctl = FakeController::charging_v9();
+    ctl.pp_cable_a = Some(32);
+    ctl.ge_flags |= 0x0040; // PP auto-ampacity active
+    ctl.awake_state = 0x03;
+    ctl.ev_flag = true;
+    let mut h = shedding_charger(16_000, Settings::DISABLED, ctl);
+    h.advance(10_000);
+    let doc = get_shedding(&h, h.now, "cable_limits_nothing");
+    assert!(
+        doc.contains(r#""solar":null},"cable_at_least_ma":32000,"#),
+        "{doc}"
+    );
+    assert_eq!(number(&doc, "cable"), None, "{doc}");
+    // Paused with the vehicle connected, the cable is still the same.
+    h.ctl.state = 0xFE;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    let doc = get_shedding(&h, h.now, "cable_limits_nothing_paused");
+    assert!(doc.contains(r#""cable_at_least_ma":32000,"#), "{doc}");
+    // Unplugged.
+    h.ctl.ev_flag = false;
+    let at = h.ctl.at_line();
+    h.inject(&at);
+    let doc = get_shedding(&h, h.now, "cable_unplugged_asleep");
+    assert!(!doc.contains("cable_at_least_ma"), "{doc}");
+    // The controller does not read the cable: nothing is known.
+    let mut h = shedding_charger(16_000, Settings::DISABLED, FakeController::charging_v9());
+    h.advance(10_000);
+    let doc = get_shedding(&h, h.now, "cable_not_read");
+    assert!(!doc.contains("cable_at_least_ma"), "{doc}");
 }
 
 #[test]
@@ -998,11 +1034,28 @@ fn scenario_load_shedding_binds() {
     assert!(doc.contains(r#""binding":"load_shedding""#), "{doc}");
 }
 
+/// The controller takes whole amperes: the state says what it is told.
+#[test]
+fn scenario_cap_between_two_amperes() {
+    let mut h = shedding_charger(32_000, shedding(0, 19_921), FakeController::charging_v9());
+    feed(&mut h, &[(Quantity::GridCurrentL1, 0)], 20_000);
+    let state = h.ch.state(h.now);
+    assert_eq!(state.permitted_ma, 19_921);
+    assert_eq!(state.requested, ControllerTarget::Run { current_a: 19 });
+    let doc = get_shedding(&h, h.now, "cap_between_two_amperes");
+    assert_eq!(number(&doc, "load_shedding"), Some(19_000), "{doc}");
+    assert_eq!(number(&doc, "permitted_ma"), Some(19_000), "{doc}");
+    assert!(
+        doc.contains(r#""requested":{"kind":"run","current_ma":19000}"#),
+        "{doc}"
+    );
+}
+
 #[test]
 fn scenario_caps_agree_with_the_permitted_current() {
     for cable in [None, Some(13), Some(32)] {
         for user in [6_000, 16_000, 32_000] {
-            for limit_ma in [None, Some(0), Some(8_000), Some(50_000)] {
+            for limit_ma in [None, Some(0), Some(8_000), Some(12_345), Some(50_000)] {
                 let mut ctl = FakeController::charging_v9();
                 if cable.is_some() {
                     ctl.pp_cable_a = cable;
@@ -1330,7 +1383,7 @@ fn scenario_contract_carries_the_new_names() {
     for name in [
         r#""mode":"solar""#,
         r#""binding":"solar""#,
-        r#""solar":4294967295}"#,
+        r#""solar":4294967000}"#,
         r#""solar_rev":4294967295"#,
         r#""state":"no_data","reason":"waiting_readings""#,
         r#""solar_power_w":-2147483"#,

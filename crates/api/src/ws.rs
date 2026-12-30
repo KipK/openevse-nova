@@ -43,8 +43,9 @@ use crate::json;
 use crate::render::{gate_name, BufferFull, GATE_COUNT, STATE_BUF};
 use crate::revision::Digest;
 use crate::state::{
-    cap_name, link_name, mode_name, state_doc, status, EnergyView, FirmwareProgress, InfoDoc,
-    Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, VehicleView, SNAPSHOT_MAX_AGE_MS,
+    cap_name, link_name, mode_name, state_doc, status, whole_amps, EnergyView, FirmwareProgress,
+    InfoDoc, Snapshot, StateContext, StateDoc, StatusDoc, TemporaryDoc, VehicleView,
+    SNAPSHOT_MAX_AGE_MS,
 };
 
 /// The glue polls each session at least this often (see the module documentation).
@@ -897,7 +898,7 @@ fn event_doc(kind: EventKind) -> EventDoc {
             permitted_ma,
             binding,
         } => EventDoc::Limit {
-            permitted_ma,
+            permitted_ma: whole_amps(permitted_ma),
             binding: cap_name(binding),
         },
         EventKind::Gates(g) => EventDoc::Gates {

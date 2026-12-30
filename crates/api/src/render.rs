@@ -42,7 +42,8 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// `temperature_limited` and `safety_check_disabled`.
 /// 3,380 B since `m4-rfid` (D6): `rfid` and `remote_start`.
 /// 3,408 B since `m3-disable-while-paused` (D8): 3,407 B with `vehicle_wake`.
-pub const STATE_BUF: usize = 3408;
+/// 3,436 B since `m5-round-figures` (D5): 3,434 B with `limits.cable_at_least_ma`.
+pub const STATE_BUF: usize = 3436;
 /// Enough for every error envelope (a test renders them all into it); 208 B before the ninth gate.
 pub const ERROR_BUF: usize = 224;
 

@@ -89,13 +89,13 @@
       <p>{t('energy.new_total')} <strong>{kwh(meter.import_wh!)}</strong></p>
       <p>{t('energy.import_note')}</p>
       <button class="primary" type="button" {disabled} onclick={() => send('import')}>{t(retryable ? 'energy.retry' : 'energy.import_confirm')}</button>
-      <button type="button" {disabled} onclick={() => { confirming = undefined; notice = failure = ''; retryable = false; }}>{t('energy.cancel')}</button>
+      <button type="button" {disabled} onclick={() => { confirming = undefined; notice = failure = ''; retryable = false; }}>{t('installer.cancel')}</button>
       </div>
     {:else if confirming === 'reset'}
       <div class="panel" role="group" aria-label={t('energy.reset')} tabindex="-1" {@attach focusPanel}>
       <p data-warning>{t('energy.reset_warning')}</p>
       <button class="danger" type="button" {disabled} onclick={() => send('reset')}>{t(retryable ? 'energy.retry' : 'energy.reset_confirm')}</button>
-      <button type="button" {disabled} onclick={() => { confirming = undefined; notice = failure = ''; retryable = false; }}>{t('energy.cancel')}</button>
+      <button type="button" {disabled} onclick={() => { confirming = undefined; notice = failure = ''; retryable = false; }}>{t('installer.cancel')}</button>
       </div>
     {:else}
       {#if !meter.import_allowed}

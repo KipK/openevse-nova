@@ -108,7 +108,7 @@ describe('language choice', () => {
   it('updates the shared decimal and clock formatters when the language changes', () => {
     for (const lang of ['en', 'fr', 'en'] as const) {
       setLang(lang);
-      expect(formatNumber(12.3456)).toBe(lang === 'fr' ? '12,346' : '12.346');
+      expect(formatNumber(12.3456)).toBe(lang === 'fr' ? '12,3' : '12.3');
       const clock = new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
       expect(formatTime(123456)).toBe(clock.format(123456));
     }

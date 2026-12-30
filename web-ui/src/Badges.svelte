@@ -72,7 +72,7 @@
           <p data-notice role="alert">{t('badge.warning')}</p>
           <div class="buttons">
             <button class="primary" type="button" disabled={editor.disabled} onclick={() => flags(true, true)}>{t('badge.allow')}</button>
-            <button type="button" onclick={() => asking = false}>{t('energy.cancel')}</button>
+            <button type="button" onclick={() => asking = false}>{t('installer.cancel')}</button>
           </div>
         {/if}
         <ul>
@@ -83,7 +83,7 @@
         </ul>
         {#if doc.scan.waiting}
           <p data-notice role="timer">{t('badge.present', { left: doc.scan.left_s ?? 0 })}</p>
-          <button type="button" disabled={editor.disabled} onclick={() => editor.send('POST', `${path}/cancel`, {})}>{t('energy.cancel')}</button>
+          <button type="button" disabled={editor.disabled} onclick={() => editor.send('POST', `${path}/cancel`, {})}>{t('installer.cancel')}</button>
         {:else}
           <label for="badge-name">{t('badge.name')}</label>
           <input id="badge-name" required maxlength="20" autocomplete="off" disabled={editor.disabled} bind:value={name} />

@@ -69,7 +69,7 @@ describe('the Charge screen', () => {
     await start(state(car()));
     expect(carTile('Battery')!.textContent).toContain('62%');
     expect(carTile('Battery')!.classList.contains('old')).toBe(false);
-    expect(carTile('Measured current')).toBeUndefined();
+    expect(document.querySelector('.power')!.textContent).toContain('15.8 A');
     const text = await details();
     expect(text).toContain('Battery62%');
     expect(text).toContain('Measuredcurrent15.8A');
@@ -100,13 +100,12 @@ describe('the Charge screen', () => {
   it('scenario_car_unplugged', async () => {
     await start({ ...stateFixture('status_disconnected'), vehicle: car() });
     expect(carTile('Battery')).toBeUndefined();
-    expect(carTile('Measured current')).toBeTruthy();
     expect(await details()).toContain('Battery62%');
   });
 
   it('scenario_no_vehicle_topic', async () => {
     await start(state(null));
-    expect(carTile('Measured current')).toBeTruthy();
+    expect(document.querySelectorAll('.facts .tile')).toHaveLength(2);
     const text = await details();
     expect(text).not.toContain('Battery6');
     expect(text).not.toContain('Updated');
