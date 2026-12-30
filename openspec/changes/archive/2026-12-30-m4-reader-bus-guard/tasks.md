@@ -16,4 +16,4 @@
 ## 3. Hardware
 
 - [x] 3.1 Test charger: this version installed by an update, 5 restarts of Nova, 10 logins; the reader answers after each one [L3]. The fault is rare, so this shows that nothing broke, not that the cause is found (owner, 2026-12-29: no long series on real hardware). Done 2026-12-30 with `c26d611` (1,367,552 B, headroom 55,312 B): two updates, both made by a corrected image, 5 restarts and 10 logins; the reader answers after each one
-- [ ] 3.2 The owner's badge at the new pace on the test charger: held about one second it starts, away three seconds and back it stops, left on the reader it counts once [L3]
+- [x] 3.2 The owner's badge at the new pace on the test charger: held about one second it starts, away three seconds and back it stops, left on the reader it counts once [L3]. Done 2026-12-30 by the owner: all three
