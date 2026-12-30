@@ -27,7 +27,7 @@ use serde::Serialize;
 
 use crate::error::ApiError;
 use crate::installer::{resetting, stage_error};
-use crate::mqtt::dispatch::ReadingCells;
+use crate::mqtt::dispatch::{http_bits, ReadingCells};
 use crate::mqtt::reconnect::ErrorKind;
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
@@ -127,6 +127,7 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
         PayloadError::TooLong => "too_long",
         PayloadError::NotANumber => "not_a_number",
         PayloadError::OutOfRange => "out_of_range",
+        PayloadError::Unavailable => "unavailable",
     }
 }
 
@@ -150,7 +151,7 @@ pub(crate) fn reading_name(quantity: Quantity) -> &'static str {
 
 /// The `http_inputs` of a record as its document lists them. `first`: the quantity of its bit 0.
 fn http_input_names(http_inputs: u8, first: Quantity) -> heapless::Vec<&'static str, 8> {
-    let set = u16::from(http_inputs) << first.index();
+    let set = http_bits(http_inputs, first);
     let selected = |q: &Quantity| set & (1 << q.index()) != 0;
     let quantities = Quantity::ALL.into_iter().filter(selected);
     quantities.map(reading_name).collect()

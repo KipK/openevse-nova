@@ -19,7 +19,8 @@
 //! 8. **Handler**: `answer`, one arm for each `Call`. Test images (`test-hooks`, task 5.2) answer
 //!    `/debug/...` from `hooks.rs` instead, behind the same guard.
 //! 9. **Upgrade** of an admitted event stream: `events.rs` runs the session in this connection task.
-//! 10. **The rest of the body** is drained, and the connection closed after a body that was not read.
+//! 10. **The rest of the body** is drained, and the connection closed after a body that was not read
+//!     and after a report.
 //! 11. **The answer** is written: `Content-Type: application/json`, `Cache-Control: no-store` and,
 //!     for 429, `Retry-After`; an error on the path of an asset has the UI's CSP header too.
 //! 12. **The token** of a restart or a factory reset is dropped, which acts (below).
@@ -68,6 +69,7 @@ use api::captive::{self, CaptiveAnswer};
 use api::command::render_outcome;
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
+use api::mqtt::dispatch::Revisions;
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
 use api::state::{
@@ -94,9 +96,9 @@ use crate::controller_info::{self, ControllerStrings};
 use crate::http_socket::{Conn, GuardedSocket, RESPONSE_WRITE};
 use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
-use crate::shared::{APPLIER, Published, UNKNOWN_BADGE_AT, published_state};
+use crate::shared::{APPLIER, MQTT_READINGS, Published, UNKNOWN_BADGE_AT, published_state};
 use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
-use crate::{ota, schedule_path, sntp, storage, token_path, wifi};
+use crate::{ota, report_path, schedule_path, sntp, storage, token_path, wifi};
 use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
 
@@ -524,6 +526,8 @@ impl PathRouterService for Api {
         // The arrival of the request, before its body is read, on the clock of core 1: an installer
         // command has its time to leave from here (`controller_path`).
         let arrived_ms = Instant::now().as_millis();
+        // Before the body too: a report is refused if settings that it depends on are stored meanwhile.
+        let admitted = MQTT_READINGS.revisions();
         // 1. Firmware upload (module doc), before any buffer of this handler is taken.
         let upload = parts.path().encoded().as_bytes() == api::firmware_update::PATH;
         let (mut body_connection, mut response_writer) = if upload {
@@ -590,7 +594,10 @@ impl PathRouterService for Api {
         };
         // A body that cannot be read, cannot be trusted or is over the limit (unread, so the bytes
         // after it are not the next request) ends the connection after its answer.
-        let close = body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
+        // So does any answer on the path of a report.
+        let path = parts.path().encoded().as_bytes();
+        let close = path.starts_with(api::input_report::PATHS)
+            || body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
         // A restart or reset token, dropped once the answer is written (module doc); every early
         // return below drops it too, which is what the design asks for a failed write.
         let mut held = Held::none();
@@ -652,7 +659,7 @@ impl PathRouterService for Api {
                     let answered = match debug_answer {
                         Some(answered) => answered,
                         None => {
-                            self.answer(routed, request.authorization, arrived_ms, buf)
+                            self.answer(routed, request.authorization, arrived_ms, admitted, buf)
                                 .await
                         }
                     };
@@ -729,8 +736,8 @@ impl PathRouterService for Api {
             .await;
         // 12. The token: the answer is written and flushed, or abandoned; either way it acts now
         // (design D12). Unlike the upload route, a token answer never closes the connection (`close`
-        // is set only for a body refused before any handler runs), so an error here is a real failed
-        // write.
+        // is set only for a report, and for a body refused before any handler runs), so an error here
+        // is a real failed write.
         if sent.is_err() && held.is_token() {
             warn!("http: a reset or restart answer could not be written, acting on it anyway");
         }
@@ -782,6 +789,7 @@ impl Api {
         routed: Result<Call<'_>, ApiError>,
         authorization: Option<&[u8]>,
         arrived_ms: u64,
+        admitted: Revisions,
         buf: &mut [u8],
     ) -> Result<(Reply, Held), ApiError> {
         let reply = match routed? {
@@ -790,6 +798,7 @@ impl Api {
             Call::GetHistory => history(buf),
             Call::GetSchedule => schedule_path::get(buf),
             Call::PutSchedule(gated) => schedule_path::put(gated, authorization, buf),
+            Call::InputReport(report) => report_path::accept(report, authorization, admitted, buf),
             // Waits for core 1 (≤ `REPLY_TIMEOUT_MS`), rendered from its `Outcome` only (design D5).
             Call::Command(command) => {
                 let outcome = command_path::submit(command).await;

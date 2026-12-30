@@ -1,8 +1,9 @@
-//! Structural check for spec "Only the MQTT hand-off builds grid readings" (change
-//! `m2-grid-voltage`, task 2.2, D5, invariant S1).
+//! Structural check for spec "Only the shared input hand-off builds grid readings" (change
+//! `m2-grid-voltage`, task 2.2, D5, invariant S1; HTTP reports since `m3-http-inputs`, whose one
+//! entrance to it is checked in `mqtt_never_acts.rs`).
 //!
 //! A grid reading is built, re-timed or marked retained only in `crates/api/src/mqtt/dispatch.rs`
-//! (the MQTT hand-off) and `crates/evse-core/src/measurement.rs` (the type itself). Every other
+//! (the MQTT and HTTP hand-off) and `crates/evse-core/src/measurement.rs` (the type itself). Every other
 //! `.rs` file under `crates/*/src/` and `firmware/esp32/src/` must not contain, once comments are
 //! stripped:
 //! - the path segments `::live` and `::retained` (so `use ...::RawReading as R; R::live(..)` and

@@ -21,6 +21,12 @@
 //!    socket and the jitter source. `http::state_context`, which HTTP uses too, reads the settings
 //!    through a shared reference.
 //!
+//! 5. **A report over HTTP** (`m3-http-inputs`) goes the same way: rules 1 and 2 hold for its decoder,
+//!    `crates/api/src/input_report.rs`, and for `firmware/esp32/src/report_path.rs`, whose `crate::` paths
+//!    are in [`REPORT_ALLOWED`]. Neither has an `async` or an `.await`, so what the checks of a report
+//!    found still holds when its readings are stored; `commit_report` has one call, [`COMMIT`], in no
+//!    other file; and the answer is rendered before it, so that nothing can fail after.
+//!
 //! In 1, an [`EXACT`] name must match a whole identifier; a [`WORDS`] name also matches a word of one
 //! (split on `_` and on a lower-to-upper case change): `RapiLink`, `command_queue` fail, `rapid` and
 //! `unqueued` do not.
@@ -47,6 +53,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // `PUT installer/mqtt` and `installer/measurements` ask `installer::resetting(config, slots)`
     // whether a reset is in progress: it only reads.
     ("resource.rs", "use crate::queue::Slots;"),
+    // So does a report.
+    ("input_report.rs", "use crate::queue::Slots;"),
     // The refusal of a command above the rate, the one of a full queue: `busy`.
     ("command.rs", "self.refuse(sent, Some(Outcome::QueueFull));"),
     ("mod.rs", "pub mod command;"),
@@ -100,6 +108,15 @@ const FIRMWARE_ALLOWED: &[&str] = &[
 /// `api::route` is not one: it makes a `Command` from an HTTP request.
 const API_ALLOWED: &[&str] = &["error::ApiError", "mqtt"];
 const EVSE_CORE_ALLOWED: &[&str] = &["measurement::Quantity"];
+
+/// `crate::` paths `firmware/esp32/src/report_path.rs` may name.
+const REPORT_ALLOWED: &[&str] = &[
+    "config_task::read_config",
+    "shared::MQTT_READINGS",
+    "shared::SLOTS",
+];
+/// The only call that stores a report.
+const COMMIT: &str = "if !cells.commit_report(&token, report.group, admitted, &list, now_ms) {";
 
 fn forbidden(file: &str, ident: &str) -> bool {
     EXACT.contains(&ident)
@@ -213,6 +230,67 @@ fn takes_its_slot_before_any_await(src: &str) -> bool {
         && !code[body..slot].contains(".await")
 }
 
+/// Rule 5 on the sources of `input_report.rs` and `report_path.rs`.
+fn a_report_is_stored_as_it_was_checked(decoder: &str, glue: &str) -> Result<(), String> {
+    for (file, src) in [("input_report.rs", decoder), ("report_path.rs", glue)] {
+        let found = violations(file, src);
+        if !found.is_empty() {
+            return Err(format!("{file}: {found:?}"));
+        }
+        let code = strip_comments(src);
+        let mut idents = code.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        if let Some(word) = idents.find(|w| ["async", "await", "block_on"].contains(w)) {
+            return Err(format!("{file}: {word}"));
+        }
+    }
+    let code = strip_comments(decoder);
+    let commits = code.lines().filter(|l| l.contains("commit_report"));
+    if !commits.map(str::trim).eq([COMMIT]) {
+        return Err(format!("not once the line {COMMIT}"));
+    }
+    let outside: Vec<String> = (crate_paths(glue).into_iter())
+        .filter(|path| !is_allowed(REPORT_ALLOWED, path))
+        .collect();
+    if !outside.is_empty() {
+        return Err(format!("out of reach: {outside:?}"));
+    }
+    let code = strip_comments(glue);
+    match (code.find("render_accepted("), code.find("::accept(")) {
+        (Some(render), Some(accept)) if render < accept => Ok(()),
+        found => Err(format!("not rendered before it is stored: {found:?}")),
+    }
+}
+
+fn decoder() -> String {
+    fs::read_to_string(root().join("crates/api/src/input_report.rs")).unwrap()
+}
+
+fn glue() -> String {
+    fs::read_to_string(root().join("firmware/esp32/src/report_path.rs")).unwrap()
+}
+
+/// Every `.rs` file of the sources of the crates and of the firmware that names `commit_report`.
+fn files_that_commit() -> Vec<String> {
+    let mut folders = vec![root().join("firmware/esp32/src")];
+    let crates = fs::read_dir(root().join("crates")).unwrap();
+    folders.extend(crates.map(|entry| entry.unwrap().path().join("src")));
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && strip_comments(&fs::read_to_string(&path).unwrap()).contains("commit_report")
+            {
+                files.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
 fn command_path() -> String {
     fs::read_to_string(root().join("firmware/esp32/src/command_path.rs")).unwrap()
 }
@@ -268,6 +346,14 @@ fn the_mqtt_task_reaches_only_allowed_items() {
     let src = source("mqtt.rs");
     assert!(crate_paths(&src).len() >= 10 && paths_under(&src, "api::").len() >= 10);
     assert_eq!(out_of_reach(&src), Vec::<String>::new());
+}
+
+/// `m3-http-inputs` I2 and I5.
+#[test]
+fn a_report_over_http_only_stores_its_readings() {
+    let checked = a_report_is_stored_as_it_was_checked(&decoder(), &glue());
+    assert_eq!(checked, Ok(()));
+    assert_eq!(files_that_commit(), ["dispatch.rs", "input_report.rs"]);
 }
 
 /// The state document is read for the MQTT task as for HTTP: nothing in it can store a setting.
@@ -390,6 +476,45 @@ fn planted_faults_are_caught() {
          inbox.announce = !msg.retained() && msg.payload() == b\"online\";\n        return;\n    }\n",
     );
     assert!(!caught(&src));
+}
+
+/// Rule 5: each fault planted in the real sources.
+#[test]
+fn faults_planted_in_the_reports_are_caught() {
+    let (decoder, glue) = (decoder(), glue());
+    let caught =
+        |decoder: &str, glue: &str| a_report_is_stored_as_it_was_checked(decoder, glue).is_err();
+    for planted in [
+        "slots.submit(Command::Pause, now_ms);",
+        "slots.run(&queued, now_ms, apply);",
+        "crate::queue::take();",
+        "crate::rapi::send();",
+        "with_config(|c| c.stage_input_token_revocation());",
+        "yield_now().await;",
+        "cells.commit_report(&token, group, admitted, &list, now_ms);",
+    ] {
+        let src = plant(&decoder, "    if !admitted.same_for(", planted);
+        assert!(caught(&src, &glue), "{planted}");
+    }
+    let src = decoder.replace("pub fn accept(", "pub async fn accept(");
+    assert!(src != decoder && caught(&src, &glue));
+    for planted in [
+        "SLOTS.submit(command, now);",
+        "with_config(|c| c.done());",
+        "crate::command_path::latch();",
+        "crate::restart::request();",
+        "crate::shared::CORE1_WAKE.signal(());",
+        "super::ota::begin();",
+        "embassy_futures::block_on(yield_now());",
+    ] {
+        let src = plant(&glue, "    let cells = &MQTT_READINGS;", planted);
+        assert!(caught(&decoder, &src), "{planted}");
+    }
+    // The answer rendered once the readings are stored.
+    let render =
+        "    let reply = input_report::render_accepted(buf).map_err(|_| ApiError::Busy)?;\n";
+    let late = plant(&glue.replace(render, ""), "    Ok(reply)", render);
+    assert!(caught(&decoder, &late));
 }
 
 #[test]

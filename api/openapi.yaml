@@ -12,7 +12,8 @@ info:
     ## Conventions (D5)
     - Names are snake_case. Numbers are integers in base units, with the unit as a name suffix:
       `_ma` (milliampere), `_mv` (millivolt), `_w` (watt), `_wh` (watt-hour), `_s` (second),
-      `_ms` (millisecond), `_ddegc` (tenth of a degree Celsius). There are no floats.
+      `_ms` (millisecond), `_ddegc` (tenth of a degree Celsius). There are no floats. Only an input
+      report (`POST /api/v1/inputs/...`) takes decimals, in the units of MQTT.
     - Monotonic times are reported as an age (`age_ms`, `_age_s`); wall-clock times as `_unix_s`.
     - Enums are lowercase strings. A value Nova does not know is `null`.
     - Requests are strict: an unknown field, a missing field or a wrong JSON type is refused with
@@ -49,7 +50,7 @@ info:
       first PIN while a claim is pending), then 401 (bad or missing token, `Authorization` over
       its bound), then 429 `locked_out` (lockout, a verification running, or a PIN write
       pending), and only then 400/422. A request without a valid session therefore never
-      learns whether its body was well-formed;
+      learns whether its body was well-formed. An input report has its own order, on its route;
     - any input, however malformed, gets a status and, for an error, a body matching `Error`
       (scenario "Arbitrary request").
 
@@ -89,22 +90,26 @@ info:
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
       no CORS headers, so cross-site writes fail.
     - Installer authorization is `Authorization: Bearer <token>`, never a cookie. User routes and
-      those of an open page ignore the Authorization header.
+      those of an open page ignore the Authorization header. An input report shows the input token the
+      same way.
 
     ## Limits (D8)
     - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Origin` ≤ 128. `Host`: the raw
       header ≤ 70 bytes and the name without its port ≤ 64 bytes. A header over its bound
       answers 403.
-    - `Authorization` ≤ 80 bytes on installer and auth routes (over: 401). User routes and those of
+    - `Authorization` ≤ 80 bytes on installer, auth and input routes (over: 401). User routes and those of
       an open page drop the header unread, whatever its length.
     - At least 3 HTTP connections beside at most 4 long-lived clients (WebSocket or firmware
-      upload); requests must arrive within 5 s.
+      upload); requests must arrive within 5 s. Nova closes the connection after its answer to an
+      input report.
     - Relay cycling is bounded by the charger itself, not by an API rate limit: no resume within
       30000 ms of a pause, whatever the path (`too_soon`).
 
     ## Access levels (D10–D12)
     - User level (state, info, events, the ten commands, and reading the schedule) is open on the
       LAN.
+    - The input reports need the input token (`POST /api/v1/installer/input-token`), and nothing else
+      opens them: no session, no open page.
     - Every other route needs a session from `POST /api/v1/auth/login`, unless one of its pages is
       open. The installer chooses the open pages (`PUT /api/v1/installer/access`), `open_pages` of
       `info` tells them, and only `schedule` is open until then. On a route of an open page the
@@ -155,6 +160,8 @@ tags:
     description: Installer PIN and sessions.
   - name: installer
     description: Installer resources. One resource is one stored record and one atomic write.
+  - name: inputs
+    description: Readings that a meter or a home automation sends, for the inputs whose source is HTTP.
 security: []
 paths:
   /api/v1/state:
@@ -1782,6 +1789,116 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/inputs/measurements:
+    post:
+      tags: [inputs]
+      operationId: postInputMeasurements
+      summary: Send readings of the meter, the battery or the panels
+      description: |
+        One or more values, for the inputs listed in `http_inputs` of `installer/measurements`. Each is a
+        JSON number in the unit of the MQTT topic of the same quantity, with or without decimals (kept
+        in thousandths, the rest dropped; at most 32 characters, no exponent), or `null` for a value that
+        the sender lost. A value left out keeps its reading and its age.
+
+        All the values are taken together with one receive time, or none is. The 200 tells that they are
+        in memory, not that they changed the charge. They are never written to flash, so a restart loses
+        them. They are judged like those of MQTT: send each needed input more often than the refresh delay.
+
+        The order of the refusals: 403, 404, 405, 413, 415, then 401, 503, 409, 400, 422. The connection
+        closes after every answer.
+      security:
+        - inputToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InputMeasurements"
+            examples:
+              export:
+                summary: "Scenario: An independent feed"
+                value:
+                  grid_power_w: -2300
+              decimals:
+                summary: "Scenario: Units in diagnostics"
+                value:
+                  grid_current_l2_a: -12.5
+                  grid_voltage_v: 231.4
+                  battery_power_w: -800
+              lost:
+                summary: "Scenario: Lost grid feed"
+                value:
+                  grid_power_w: null
+      responses:
+        "200":
+          $ref: "#/components/responses/InputAccepted"
+        "400":
+          $ref: "#/components/responses/InputMalformed"
+        "401":
+          $ref: "#/components/responses/InputUnauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/InputsChanged"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/InputRefused"
+        "503":
+          $ref: "#/components/responses/InputBusy"
+  /api/v1/inputs/vehicle:
+    post:
+      tags: [inputs]
+      operationId: postInputVehicle
+      summary: Send values of the vehicle
+      description: |
+        As `POST /api/v1/inputs/measurements`, for the inputs listed in `http_inputs` of
+        `installer/vehicle`. The range goes in `range_km` or `range_mi`, the one of the unit that is set:
+        Nova converts none. Both together are 400.
+      security:
+        - inputToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InputVehicle"
+            examples:
+              two_values:
+                summary: "Scenario: Two values in one report"
+                value:
+                  soc_pct: 62
+                  range_km: 285
+              display:
+                summary: "Scenario: Display limit"
+                value:
+                  charge_limit_pct: 85
+                  charge_time_left_s: 3600
+              lost:
+                summary: "Scenario: An HTTP sender loses SOC"
+                value:
+                  soc_pct: null
+      responses:
+        "200":
+          $ref: "#/components/responses/InputAccepted"
+        "400":
+          $ref: "#/components/responses/InputMalformed"
+        "401":
+          $ref: "#/components/responses/InputUnauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/InputsChanged"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/InputRefused"
+        "503":
+          $ref: "#/components/responses/InputBusy"
   /api/v1/installer/limits:
     get:
       tags: [installer]
@@ -5959,6 +6076,14 @@ components:
         `Authorization: Bearer <token>`. Never a cookie. Plain HTTP in v1: a token sniffed on the
         LAN is valid for at most 3600 s and cannot change the PIN or factory-reset without the
         current PIN.
+    inputToken:
+      type: http
+      scheme: bearer
+      bearerFormat: 64 lowercase hex digits (256 random bits)
+      description: |
+        Input token from `POST /api/v1/installer/input-token`, sent as `Authorization: Bearer <token>`.
+        It sends readings and opens nothing else. It lasts until it is replaced or revoked: a
+        token read on the network, which is plain HTTP, has to be replaced.
   headers:
     WWW-Authenticate:
       description: Always `Bearer`.
@@ -5984,6 +6109,98 @@ components:
               summary: Empty object
               value: {}
   responses:
+    InputAccepted:
+      description: Every value of the report is in memory, with one receive time.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/InputAccepted"
+          examples:
+            accepted:
+              summary: "Scenarios: An independent feed; Two values in one report"
+              value:
+                accepted: true
+    InputMalformed:
+      description: |
+        No reading changed. Not a JSON object, an empty one, an unknown or repeated member, a value
+        that is neither a number nor `null`, an exponent, a number over 32 characters, or both
+        members of the range.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorInvalidBody"
+          examples:
+            timestamp:
+              summary: "Scenario: No freshness extension"
+              value:
+                error:
+                  code: invalid_body
+    InputUnauthorized:
+      description: |
+        No reading changed. No input token, another one, one replaced or revoked before the end of the
+        request, an installer session, or a unit without a password.
+      headers:
+        WWW-Authenticate:
+          $ref: "#/components/headers/WWW-Authenticate"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorUnauthorized"
+          examples:
+            replaced:
+              summary: "Scenario: No stale authorization"
+              value:
+                error:
+                  code: unauthorized
+    InputsChanged:
+      description: |
+        No reading changed. The settings that this report depends on were stored while it arrived: those of
+        its own resource or of MQTT, and for the vehicle those of the measurements too. Send the
+        values again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorInputsChanged"
+          examples:
+            source_switch:
+              summary: "Scenario: Source switch"
+              value:
+                error:
+                  code: inputs_changed
+    InputRefused:
+      description: |
+        No reading changed. `field` is the first member, in the order of the schema, that is out of its
+        bounds, or whose input has another source than HTTP (for `null` too), or that is the range
+        in the unit that is not set.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorInvalidField"
+          examples:
+            milliamperes:
+              summary: "Scenario: Milliamperes by mistake"
+              value:
+                error:
+                  code: invalid_field
+                  field: grid_current_l1_a
+            wrong_unit:
+              summary: "Scenario: Wrong unit"
+              value:
+                error:
+                  code: invalid_field
+                  field: range_km
+    InputBusy:
+      description: No reading changed. A factory reset is running, or there is no memory for the request.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBusy"
+          examples:
+            reset:
+              summary: Factory reset running
+              value:
+                error:
+                  code: busy
     CommandAccepted:
       description: |
         Accepted: the intent is recorded and applied to the charger target. The controller state
@@ -8048,7 +8265,7 @@ components:
       additionalProperties: false
       minProperties: 1
       description: |
-        One member per topic set; a member whose topic is not set is absent. A value is `null` when
+        One member per value that has a source, MQTT or HTTP; the others are absent. A value is `null` when
         not available: nothing received since the start or since a store of the MQTT, measurement
         or vehicle settings, the latest message not a number in range, or older than 86400 s.
         Values are whole numbers rounded down. `range_km` or `range_mi` follows the stored
@@ -8567,8 +8784,8 @@ components:
             - type: "null"
         vehicle:
           description: |
-            The values of the car read over MQTT (`GET /api/v1/installer/vehicle`), `null` while no
-            vehicle topic is set. On the event stream, a value or `null` that changes is sent like a
+            The values of the car read over MQTT or HTTP (`GET /api/v1/installer/vehicle`), `null` while
+            none has a source. On the event stream, a value or `null` that changes is sent like a
             change of mode, and so is an age that becomes or stops being `null`. An age that grows and
             a remaining charge time that elapses send nothing by themselves; the end of the remaining
             time, or a message that moves its expected end, does.
@@ -8768,8 +8985,8 @@ components:
           type: [string, "null"]
           enum: [no_source, input_missing, input_stale, input_error, waiting_readings, settings_unreadable, null]
           description: |
-            Why the fallback applies, null otherwise. Each limit that is set needs its topics:
-            `no_source` when none of them is configured or MQTT is off, `input_missing` when only
+            Why the fallback applies, null otherwise. Each limit that is set needs its inputs:
+            `no_source` when none of them has a source (a topic has none while MQTT is off), `input_missing` when only
             some are. With several causes, the first of
             `settings_unreadable`, `no_source`, `input_missing`, `input_error`, `input_stale`,
             `waiting_readings`.
@@ -8800,7 +9017,7 @@ components:
           type: string
           enum: [missing, waiting, live, stale, error]
           description: |
-            `missing`: its topic is not configured. `waiting`: not yet two live readings 5000 ms
+            `missing`: it has no source. `waiting`: not yet two live readings 5000 ms
             apart. `stale`: older than the refresh delay. `error`: the latest payload was refused
             or implausible.
         value_milli:
@@ -9558,6 +9775,93 @@ components:
         configured:
           type: boolean
           description: A token is stored.
+    InputMeasurements:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: The bounds are inclusive, and those of the value cut to three decimals.
+      properties:
+        grid_power_w:
+          type: [number, "null"]
+          minimum: -500000
+          maximum: 500000
+          description: Positive when power comes from the grid, negative when it goes to it.
+        grid_current_l1_a:
+          type: [number, "null"]
+          minimum: -1000
+          maximum: 1000
+          description: Current of phase 1, in A, not mA.
+        grid_current_l2_a:
+          type: [number, "null"]
+          minimum: -1000
+          maximum: 1000
+          description: Current of phase 2, in A, not mA.
+        grid_current_l3_a:
+          type: [number, "null"]
+          minimum: -1000
+          maximum: 1000
+          description: Current of phase 3, in A, not mA.
+        grid_voltage_v:
+          type: [number, "null"]
+          minimum: 80
+          maximum: 480
+          description: Line to neutral.
+        grid_power_limit_w:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 500000
+          description: The dynamic power limit. It stays in force until another value, a store of the MQTT or measurement settings, or a restart; then the configured limit applies.
+        battery_power_w:
+          type: [number, "null"]
+          minimum: -500000
+          maximum: 500000
+          description: Positive when the battery gives power, negative when it charges.
+        solar_power_w:
+          type: [number, "null"]
+          minimum: -500000
+          maximum: 500000
+          description: The solar power for the car.
+    InputVehicle:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      not:
+        required: [range_km, range_mi]
+        properties: { range_km: true, range_mi: true }
+      description: As `InputMeasurements`.
+      properties:
+        soc_pct:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 100
+          description: State of charge.
+        range_km:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 2000
+          description: Only while the unit that is set is km.
+        range_mi:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 2000
+          description: Only while the unit that is set is miles.
+        charge_time_left_s:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 604800
+          description: Time left of the charge.
+        charge_limit_pct:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 100
+          description: The limit that is set in the car, only shown.
+    InputAccepted:
+      type: object
+      additionalProperties: false
+      required: [accepted]
+      properties:
+        accepted:
+          const: true
     InstallerShedding:
       type: object
       additionalProperties: false
@@ -9899,7 +10203,7 @@ components:
       additionalProperties: false
       required: [age_ms, retained]
       description: |
-        The latest message of one quantity: `value_milli` when its payload was a number, else
+        The latest message or HTTP report of one quantity: `value_milli` when its payload was a number, else
         `error`, never both. A payload that is not a number replaces the earlier value, so a stale
         number is never shown as the latest.
       properties:
@@ -9912,10 +10216,11 @@ components:
             export), milliamperes, or millivolts (line to neutral).
         error:
           type: string
-          enum: [too_long, not_a_number, out_of_range]
+          enum: [too_long, not_a_number, out_of_range, unavailable]
           description: |
             `too_long`: more than 32 bytes. `not_a_number`: outside the grammar (`unavailable`, an
             empty payload, JSON, an exponent). `out_of_range`: beyond a 32-bit value in thousandths.
+            `unavailable`: an HTTP report told `null`.
         age_ms:
           type: integer
           minimum: 0
@@ -9927,7 +10232,7 @@ components:
           type: boolean
           description: |
             The message carried the retain flag (the broker's replay, accepted by
-            `use_retained`). A later live message replaces it and clears the mark.
+            `use_retained`), never so over HTTP. A later live message replaces it and clears the mark.
     MqttState:
       type: string
       enum: [disabled, waiting_network, connecting, connected, backoff, yielded]
@@ -11153,6 +11458,20 @@ components:
         - $ref: "#/components/schemas/ErrorListFull"
         - $ref: "#/components/schemas/ErrorScanRunning"
         - $ref: "#/components/schemas/ErrorSettingsUnreadable"
+        - $ref: "#/components/schemas/ErrorInputsChanged"
+    ErrorInputsChanged:
+      description: 409. Settings that an input report depends on were stored while it arrived.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              const: inputs_changed
     ErrorReaderUnavailable:
       description: 409. The badge reader does not work.
       type: object

@@ -123,7 +123,7 @@ impl Unit {
 
     /// Which topics of the car are set, in the order of [`Quantity::VEHICLE`], and the unit.
     pub fn vehicle(&mut self, topics: [bool; 4], unit: RangeUnit) {
-        self.ctx.vehicle.topics = Quantity::VEHICLE
+        self.ctx.vehicle.sources = Quantity::VEHICLE
             .into_iter()
             .zip(topics)
             .filter(|(_, set)| *set)

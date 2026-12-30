@@ -4,6 +4,8 @@
 //! only. An escape in a field name is not decoded, so such a name is unknown. Total: any bytes give a
 //! value or `None`. Nesting follows the type that is read, never the body.
 
+use evse_core::measurement::{parse_raw, PayloadError};
+
 /// Something a JSON value is read into. After a `None` it may hold a part of the value: only
 /// [`crate::route::parse`] gives a value out, and only when the whole body is good.
 pub(crate) trait Read {
@@ -79,6 +81,18 @@ impl<'b> Reader<'b> {
         })
     }
 
+    /// The text of a number, for [`parse_raw`], which checks all but the leading zero that JSON
+    /// refuses. An exponent is left to the caller, which expects the end of the value.
+    fn number(&mut self) -> Option<&'b [u8]> {
+        self.peek();
+        let is_part = |b: &&u8| matches!(b, b'0'..=b'9' | b'-' | b'.');
+        let len = self.rest.iter().take_while(is_part).count();
+        let (text, rest) = self.rest.split_at_checked(len)?;
+        self.rest = rest;
+        let digits = text.strip_prefix(b"-").unwrap_or(text);
+        (!matches!(digits, [b'0', b'0'..=b'9', ..])).then_some(text)
+    }
+
     /// The items between `open` and `close`, separated by commas.
     pub fn items(
         &mut self,
@@ -143,6 +157,23 @@ impl Read for i32 {
     }
 }
 
+/// A sensor value in thousandths, read as [`parse_raw`] reads an MQTT payload; `None` beyond what it
+/// can hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub(crate) struct Milli(pub Option<i32>);
+
+impl Read for Milli {
+    fn read(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        self.0 = match parse_raw(r.number()?) {
+            Ok(value) => Some(value),
+            Err(PayloadError::OutOfRange) => None,
+            Err(_) => return None,
+        };
+        Some(())
+    }
+}
+
 impl Read for bool {
     fn read(&mut self, r: &mut Reader<'_>) -> Option<()> {
         *self = r.take(b"true");
@@ -190,14 +221,14 @@ impl<T: Read + Default, const N: usize> Read for heapless::Vec<T, N> {
 macro_rules! body {
     ($(
         $(#[$meta:meta])*
-        pub struct $name:ident {
+        $vis:vis struct $name:ident {
             $($(#[$field_meta:meta])* pub $field:ident: $type:ty $(= $absent:ident)?,)*
         }
     )*) => {$(
         $(#[$meta])*
         #[derive(Debug, Default)]
         #[cfg_attr(test, derive(serde::Serialize))]
-        pub struct $name {
+        $vis struct $name {
             $($(#[$field_meta])* pub $field: $type,)*
         }
 

@@ -5,10 +5,12 @@ mod discovery_rig;
 
 use api::mqtt::announce::{Announced, Pass, Step, PASS_INTERVAL_MS};
 use api::mqtt::discovery::{Component, ENTITIES};
+use api::mqtt::dispatch::ReadingCells;
 use api::mqtt::publish::{Scheduler, Topic};
+use config::VehicleSettings;
 use discovery_rig::{device, drain, Unit, MAC, PASS_STEPS};
-use evse_core::charger::{ChargeStatus, RfidAccess};
-use evse_core::measurement::RangeUnit;
+use evse_core::charger::{ChargeStatus, RfidAccess, VehicleValue};
+use evse_core::measurement::{Quantity, RangeUnit};
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -434,6 +436,75 @@ fn last_of_the_range(sent: Vec<(u64, Sent)>) -> BTreeMap<String, String> {
             _ => None,
         })
         .collect()
+}
+
+/// The values of the car that have a source under `settings`, as core 1 publishes them.
+fn follow(unit: &mut Unit, settings: &VehicleSettings) {
+    let cells = ReadingCells::new();
+    cells.vehicle_stored(settings);
+    unit.ctx.vehicle.sources = cells.snapshot().configured & Quantity::VEHICLE_BITS;
+}
+
+fn soc_from(topic: &str, http_inputs: u8) -> VehicleSettings {
+    VehicleSettings {
+        soc_topic: topic.try_into().unwrap(),
+        http_inputs,
+        ..VehicleSettings::default()
+    }
+}
+
+/// The last announcement of each entity of the car, by its key.
+fn last_of_the_car(sent: &[(u64, Sent)]) -> BTreeMap<&'static str, &str> {
+    sent.iter()
+        .filter_map(|(_, s)| match s {
+            Sent::Config(step, payload) if !payload.is_empty() => Some((step.row().key, payload)),
+            _ => None,
+        })
+        .filter(|(key, _)| key.starts_with("vehicle_soc") || *key == "session_limit_soc")
+        .map(|(key, payload)| (key, payload.as_str()))
+        .collect()
+}
+
+/// The SOC goes from a topic to HTTP: the same entities, whose value is unknown until a report. Then
+/// no source at all: they are removed.
+#[test]
+fn scenario_the_source_changes() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    follow(&mut unit, &soc_from("car/soc", 0));
+    let before = Session::new(true, true).run_for(&mut announced, &mut unit, 0, 20_000);
+    let entities = last_of_the_car(&before);
+    assert!(entities.keys().eq(&["session_limit_soc", "vehicle_soc"]));
+
+    follow(&mut unit, &soc_from("", 1));
+    let after = Session::new(true, true).run_for(&mut announced, &mut unit, 20_000, 40_000);
+    assert_eq!(last_of_the_car(&after), entities);
+    assert_eq!(state_of(&after, Topic::VehicleSocPct)[0].1, "None");
+    assert_eq!(state_of(&after, Topic::SessionLimitSocPct)[0].1, "0");
+
+    follow(&mut unit, &VehicleSettings::default());
+    let none = Session::new(true, true).run_for(&mut announced, &mut unit, 40_000, 60_000);
+    let removed = |(_, s): &&(u64, Sent)| matches!(s, Sent::Config(step, payload) if payload.is_empty() && step.row().key == "vehicle_soc");
+    assert_eq!(none.iter().filter(removed).count(), 1);
+    assert!(last_of_the_car(&none).is_empty());
+    assert!(state_of(&none, Topic::VehicleSocPct).is_empty());
+}
+
+/// Spec `mqtt`: the SOC comes over HTTP, and Nova publishes it as one that came over MQTT.
+#[test]
+fn scenario_an_http_value_is_published() {
+    let mut unit = Unit::new(32_000);
+    let mut announced = Announced::new();
+    follow(&mut unit, &soc_from("", 1));
+    let mut session = Session::new(false, false);
+    session.run_for(&mut announced, &mut unit, 0, 20_000);
+    unit.ctx.vehicle.status.soc_pct = Some(VehicleValue {
+        value: 62,
+        received_at_ms: Some(20_000),
+    });
+    let sent = session.run_for(&mut announced, &mut unit, 20_000, 30_000);
+    let told = state_of(&sent, Topic::VehicleSocPct);
+    assert_eq!(told[0].1, "62");
 }
 
 /// The first pass of the new session may still read the view that core 1 published before the

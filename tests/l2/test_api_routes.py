@@ -9,6 +9,7 @@ image booted in esp-emu alone: no controller, so the commands and the console an
   answers differ from each other, so that two handlers exchanged in the firmware are seen: a read has a field that no other
   document has, a write is told by its answer or by what it changed. Which user command each command route stands for is L1
   (`crates/api/tests/handlers/commands.rs`): pause, stop-boost and clear-temporary-limit answer the same here.
+- `test_a_report_takes_the_input_token_and_no_other`: the two routes of the readings.
 - `test_an_upgrade_is_taken_on_the_event_stream_only`, then a logout.
 - The pages that may be open (change `m3-settings-by-subject`, task 3.3): the `test_scenario_*` tests. Which pages open
   a route is read from `crates/api/src/route/access_tests.rs`.
@@ -147,6 +148,8 @@ WRITES = [
     ("POST", "auth/pin", {"new_pin": "135790", "current_pin": WRONG_PIN}, 401, {"code": "wrong_pin"}),
     ("POST", FIRMWARE, None, 401, {"code": "pin_required"}),
 ]
+# The reports of the readings (`m3-http-inputs`), which only the input token opens: a good value of each.
+REPORTS = {"inputs/measurements": {"grid_power_w": -2300.5}, "inputs/vehicle": {"soc_pct": 62}}
 # The last two tests.
 LAST = [("POST", "auth/logout", {}), ("POST", "installer/restart", {})]
 
@@ -252,7 +255,8 @@ def restart(unit, token: str | None, host: str = STATION) -> None:
 def test_the_tables_name_every_route(chip):  # noqa: F811 (skipped with the others on the classic chip)
     source = (REPO / "crates" / "api" / "tests" / "http_routes.rs").read_text()
     routes = set(re.findall(r'^    \("([A-Z]+)", "/api/v1/([^"]+)",', source, re.M))
-    ours = {("GET", path) for path in READS} | {(m, p) for m, p, *_ in WRITES + LAST} | {("GET", "events")}
+    ours = ({("GET", path) for path in READS} | {(m, p) for m, p, *_ in WRITES + LAST} | {("GET", "events")}
+            | {("POST", path) for path in REPORTS})
     assert ours == routes
     # The page matrix is read from another file: it names every route behind a session, and the schedule write.
     assert {(m, p) for m, p, _ in gated_routes()} == {
@@ -319,6 +323,33 @@ def test_every_write_reaches_its_handler(unit, token):
     assert unit.log.read_text(errors="replace").count("reset: PIN check started") == 1
 
 
+def test_a_report_takes_the_input_token_and_no_other(unit, token):
+    """With every page open too. The writes before left both inputs without a source: 422 names the value."""
+    issue = {"action": "issue", "current_pin": TEST_PIN}
+    input_token = send(unit, "POST", "installer/input-token", issue, token)[1]["token"]
+    set_pages(unit, token, PAGES)
+    wrong = []
+    for path, body in REPORTS.items():
+        for bearer in (None, token, "0" * 64):
+            answer = send(unit, "POST", path, body, bearer)
+            if code(answer) != NO_SESSION:
+                wrong.append((path, bearer is not None, answer))
+        for sent, expected in ((b"garbage", (400, "invalid_body")), (body, (422, "invalid_field"))):
+            answer = send(unit, "POST", path, sent, input_token)
+            if code(answer) != expected:
+                wrong.append((path, sent, answer))
+    assert not wrong
+
+    assert send(unit, "PUT", "installer/measurements",
+                {**MEASUREMENTS, "grid_power_topic": "", "http_inputs": ["grid_power"]}, token)[0] == 200
+    assert send(unit, "PUT", "installer/vehicle", {**VEHICLE, "soc_topic": "", "http_inputs": ["soc"]}, token)[0] == 200
+    for path, body in REPORTS.items():
+        assert send(unit, "POST", path, body, input_token) == (200, {"accepted": True})
+    readings = send(unit, "GET", "installer/measurements", token=token)[1]["readings"]
+    assert readings["grid_power"]["value_milli"] == -2_300_500
+    assert send(unit, "GET", "installer/vehicle", token=token)[1]["readings"]["soc"]["value_milli"] == 62_000
+
+
 def test_an_upgrade_is_taken_on_the_event_stream_only(unit, token):
     """A request that asks for an upgrade is routed like any other, and only `events` is upgraded."""
     upgrade = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
@@ -369,7 +400,7 @@ def test_scenario_no_route_answers_a_preflight(unit):
     wrong = []
     preflight = {"Origin": f"http://{STATION}", "Access-Control-Request-Method": "PUT",
                  "Access-Control-Request-Headers": "content-type"}
-    for path in sorted({p for p in READS} | {p for _, p, *_ in WRITES + LAST} | {"events"}):
+    for path in sorted({p for p in READS} | {p for _, p, *_ in WRITES + LAST} | set(REPORTS) | {"events"}):
         answer = send(unit, "OPTIONS", path, **preflight)
         if code(answer) != (405, "method_not_allowed"):
             wrong.append((path, answer))

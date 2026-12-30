@@ -28,7 +28,9 @@ use core::cell::RefCell;
 
 use config::{MqttSettings, VehicleSettings};
 use critical_section::Mutex;
-use evse_core::measurement::{parse_raw, Quantity, RangeUnit, RawReading, Received};
+use evse_core::measurement::{parse_raw, PayloadError, Quantity, RangeUnit, RawReading, Received};
+
+use crate::input_token::InputAuthorized;
 
 /// What became of one received PUBLISH.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,14 +69,39 @@ pub struct Snapshot {
     /// Bumped by every settings change but one of the vehicle settings: for
     /// `Charger::observe_grid`.
     pub meter_rev: u32,
-    /// The measurements Nova subscribes to under `rev` ([`configured_bits`]), and the values of the
-    /// car whose topic is set, with MQTT disabled too ([`vehicle_bits`]).
+    /// The measurements that have a source under `rev` ([`configured_bits`]), and the values of the car
+    /// that have one, a topic with MQTT disabled included.
     pub configured: u16,
     /// The unit of [`Quantity::VehicleRange`].
     pub range_unit: RangeUnit,
     /// By [`Quantity::index`]; every value of the car was received under `rev`, every other reading
     /// under `meter_rev`.
     pub readings: [Option<RawReading>; Quantity::COUNT],
+}
+
+/// The inputs that one HTTP report may hold, with the settings that it depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputGroup {
+    Measurements,
+    Vehicle,
+}
+
+/// Both revs at one moment. A request takes them before its body, to be refused if settings that its
+/// report depends on are stored meanwhile (`m3-http-inputs` D4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revisions {
+    rev: u32,
+    meter_rev: u32,
+}
+
+impl Revisions {
+    /// A store of the vehicle settings leaves the reports of the meter alone (I5).
+    pub(crate) fn same_for(self, group: InputGroup, other: Revisions) -> bool {
+        match group {
+            InputGroup::Measurements => self.meter_rev == other.meter_rev,
+            InputGroup::Vehicle => self.rev == other.rev,
+        }
+    }
 }
 
 /// What a session tells [`dispatch`]: its rev, its settings' option and, per quantity, whether
@@ -109,6 +136,15 @@ struct Inner {
     range_unit: RangeUnit,
     readings: [Option<RawReading>; Quantity::COUNT],
     counters: Counters,
+}
+
+impl Inner {
+    fn revisions(&self) -> Revisions {
+        Revisions {
+            rev: self.rev,
+            meter_rev: self.meter_rev,
+        }
+    }
 }
 
 /// The latest reading per quantity, behind a critical section.
@@ -158,6 +194,11 @@ impl ReadingCells {
         self.with(|i| i.rev)
     }
 
+    /// The revs now, for `commit_report`.
+    pub fn revisions(&self) -> Revisions {
+        self.with(|i| i.revisions())
+    }
+
     /// The unit of the range for a session started under `session_rev`; `None` once settings were
     /// stored since. In one critical section: the unit is never that of another session.
     pub(super) fn range_unit_under(&self, session_rev: u32) -> Option<RangeUnit> {
@@ -165,7 +206,7 @@ impl ReadingCells {
     }
 
     /// New MQTT or measurement settings were stored: clear every reading, keep the bits of every
-    /// topic ([`configured_bits`] and [`vehicle_bits`]) and bump both revs, atomically. Returns the
+    /// source ([`configured_bits`] and [`vehicle_bits`]) and bump both revs, atomically. Returns the
     /// new rev. Called by the applier whatever the task is doing, `yielded` included.
     pub fn settings_changed(&self, configured: u16) -> u32 {
         self.with(|i| {
@@ -195,7 +236,7 @@ impl ReadingCells {
     }
 
     /// The MQTT record was stored, or read at the start: [`ReadingCells::settings_changed`] with the
-    /// topics of both records.
+    /// sources of both records.
     pub fn mqtt_stored(&self, mqtt: &MqttSettings, vehicle: &VehicleSettings) -> u32 {
         self.settings_changed(configured_bits(mqtt) | stored_vehicle_bits(vehicle))
     }
@@ -254,21 +295,54 @@ impl ReadingCells {
         })
     }
 
+    /// Stores a whole HTTP report in one critical section, `None` for a `null`; false, with nothing
+    /// stored, once settings of its `group` were stored since `admitted`. Every value gets the same
+    /// receive time, which never goes below that of a reading it replaces (I5). [`Counters`] are of
+    /// MQTT alone. Called once, by [`crate::input_report::accept`] (`tests/mqtt_never_acts.rs`).
+    pub(crate) fn commit_report(
+        &self,
+        _token: &InputAuthorized<'_>,
+        group: InputGroup,
+        admitted: Revisions,
+        values: &[(Quantity, Option<i32>)],
+        now_ms: u64,
+    ) -> bool {
+        self.with(|i| {
+            if !admitted.same_for(group, i.revisions()) {
+                return false;
+            }
+            let replaced = |(quantity, _): &(Quantity, _)| i.readings[quantity.index()];
+            let times = values.iter().filter_map(replaced).map(|r| time_of(&r));
+            let at_ms = times.fold(now_ms, u64::max);
+            for (quantity, value) in values {
+                let value = value.ok_or(PayloadError::Unavailable);
+                i.readings[quantity.index()] = Some(RawReading::live(value, at_ms));
+            }
+            true
+        })
+    }
+
     fn count(&self, bump: impl FnOnce(&mut Counters)) {
         self.with(|i| bump(&mut i.counters));
     }
 }
 
-/// One bit per measurement (`1 << Quantity::index`) that Nova subscribes to under `settings`; 0
-/// while MQTT is disabled, which covers an unconfigured or unreadable record.
+/// One bit per measurement (`1 << Quantity::index`) that has a source under `settings`: HTTP, or a
+/// topic, which counts only while MQTT is enabled. 0 for an unconfigured or unreadable record.
 pub fn configured_bits(settings: &MqttSettings) -> u16 {
     // `topics()` is in `Quantity` order: the same pairing as the subscribe list.
     let topics = settings.topics().into_iter().map(|(_, topic)| topic);
-    if settings.enabled {
+    let subscribed = if settings.enabled {
         bits_of(topics.zip(Quantity::ALL))
     } else {
         0
-    }
+    };
+    subscribed | http_bits(settings.measurements.http_inputs, Quantity::GridPower)
+}
+
+/// The `http_inputs` of a record, one bit per [`Quantity::index`]. `first`: the quantity of its bit 0.
+pub(crate) fn http_bits(http_inputs: u8, first: Quantity) -> u16 {
+    u16::from(http_inputs) << first.index()
 }
 
 /// One bit per vehicle topic that is set, in [`Quantity::VEHICLE`] order, whether MQTT is enabled
@@ -277,8 +351,10 @@ pub fn vehicle_bits(topics: [&str; Quantity::VEHICLE.len()]) -> u16 {
     bits_of(topics.into_iter().zip(Quantity::VEHICLE))
 }
 
+/// One bit per value of the car that has a source, MQTT or HTTP.
 fn stored_vehicle_bits(vehicle: &VehicleSettings) -> u16 {
     vehicle_bits(vehicle.topics().map(|(_, topic)| topic))
+        | http_bits(vehicle.http_inputs, Quantity::VehicleSoc)
 }
 
 fn bits_of<'a>(topics: impl Iterator<Item = (&'a str, Quantity)>) -> u16 {
@@ -330,9 +406,12 @@ pub fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_token::authorize;
     use crate::mqtt::reconnect::Reconnect;
-    use evse_core::measurement::PayloadError;
+    use config::{encode, ConfigManager, Credentials, InputVerifier, Pages, PinRecord, Record};
     use proptest::prelude::*;
+    use sha2::{Digest, Sha256};
+    use std::format;
 
     const TOPICS: [(&str, Quantity); 4] = [
         ("meter/power", Quantity::GridPower),
@@ -374,6 +453,46 @@ mod tests {
         let p = payload.as_bytes();
         dispatch(&cells, &mut rx, &topics, "meter/solar", p, false, 10);
         reading(&cells, quantity)
+    }
+
+    /// `accept` compares the revisions first: this is the check in the critical section of the commit.
+    #[test]
+    fn a_report_is_not_stored_once_settings_it_depends_on_changed() {
+        let token = [0x11; 32];
+        let records = [
+            Record::Credentials(Credentials {
+                installer_pin: PinRecord {
+                    alg: 1,
+                    salt: [0; 16],
+                    iterations: 10_000,
+                    hash: [0; 32],
+                },
+                open_pages: Pages::DEFAULT,
+            }),
+            Record::InputToken(InputVerifier {
+                digest: Sha256::digest(token).into(),
+            }),
+        ]
+        .map(|record| (record.key(), encode(&record).unwrap()));
+        let stored = records.each_ref().map(|(key, bytes)| (*key, &bytes[..]));
+        let config = ConfigManager::load(&stored, [1, 2, 3]);
+        let header = format!("Bearer {}", "11".repeat(32));
+        let witness = authorize(&config, Some(header.as_bytes())).unwrap();
+        let power = [(Quantity::GridPower, Some(1_000))];
+        let soc = [(Quantity::VehicleSoc, Some(62_000))];
+
+        let cells = ReadingCells::new();
+        let admitted = cells.revisions();
+        cells.vehicle_changed(Quantity::VEHICLE_BITS, RangeUnit::Km);
+        let before = cells.snapshot();
+        assert!(!cells.commit_report(&witness, InputGroup::Vehicle, admitted, &soc, 5));
+        assert_eq!(cells.snapshot(), before);
+        assert!(cells.commit_report(&witness, InputGroup::Measurements, admitted, &power, 5));
+
+        cells.settings_changed(Quantity::VEHICLE_BITS);
+        let before = cells.snapshot();
+        assert!(!cells.commit_report(&witness, InputGroup::Measurements, admitted, &power, 6));
+        assert_eq!(cells.snapshot(), before);
     }
 
     #[test]

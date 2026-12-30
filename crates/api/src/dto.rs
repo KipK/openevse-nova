@@ -11,7 +11,7 @@ use heapless::{String, Vec};
 
 use evse_core::measurement::Quantity;
 
-use crate::json::{body, Read, Reader};
+use crate::json::{body, Milli, Read, Reader};
 use crate::mqtt::resource::reading_name;
 
 body! {
@@ -331,6 +331,28 @@ body! {
         /// Wider than its range, so that any integer is a 422 and not a 400.
         pub random_start_min: u32,
         pub time_zone: Option<TimeZoneUpdate>,
+    }
+
+    /// `POST inputs/measurements`, each value in the unit of its MQTT topic. Absent is `None`, `null`
+    /// is `Some(None)`.
+    pub(crate) struct MeasurementsReport {
+        pub grid_power_w: Option<Option<Milli>> = optional,
+        pub grid_current_l1_a: Option<Option<Milli>> = optional,
+        pub grid_current_l2_a: Option<Option<Milli>> = optional,
+        pub grid_current_l3_a: Option<Option<Milli>> = optional,
+        pub grid_voltage_v: Option<Option<Milli>> = optional,
+        pub grid_power_limit_w: Option<Option<Milli>> = optional,
+        pub battery_power_w: Option<Option<Milli>> = optional,
+        pub solar_power_w: Option<Option<Milli>> = optional,
+    }
+
+    /// `POST inputs/vehicle`, as [`MeasurementsReport`].
+    pub(crate) struct VehicleReport {
+        pub soc_pct: Option<Option<Milli>> = optional,
+        pub range_km: Option<Option<Milli>> = optional,
+        pub range_mi: Option<Option<Milli>> = optional,
+        pub charge_time_left_s: Option<Option<Milli>> = optional,
+        pub charge_limit_pct: Option<Option<Milli>> = optional,
     }
 
     pub struct LoginRequest {

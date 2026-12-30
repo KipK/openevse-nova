@@ -135,7 +135,7 @@ fn state(full: bool) -> (Snapshot, StateContext) {
         ctx.schedule.status.now_minute = Some(u16::MAX);
         ctx.schedule.boost = Some(BoostView { until_ms: None });
         ctx.vehicle = VehicleView {
-            topics: Quantity::VEHICLE_BITS,
+            sources: Quantity::VEHICLE_BITS,
             status: VehicleStatus {
                 range_unit: RangeUnit::Mi,
                 soc_pct: Some(VehicleValue {

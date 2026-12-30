@@ -34,7 +34,7 @@ pub const INPUTS: usize = 4;
 pub enum Reason {
     /// Enabled without any limit: what an unreadable record gives ([`Settings::UNREADABLE`]).
     SettingsUnreadable,
-    /// No topic for the limits that are set, or MQTT is off.
+    /// No source for the limits that are set: no topic, or MQTT is off, and no HTTP input.
     NoSource,
     InputMissing,
     InputError,
@@ -440,7 +440,7 @@ impl Shedder {
 
     /// The inputs that the limits set need (D3), in the order of [`Shedder::inputs`]. One without
     /// a topic is missing, not optional: a limit that cannot be checked is not ignored (owner,
-    /// F1). None at all when no topic of any of them is configured: there is no source.
+    /// F1). None at all when none of them has a source.
     fn needed(&self, phases: u8) -> [Option<&GridInput>; INPUTS] {
         let by_power = self.settings.power_limit_w > 0;
         let by_current = self.settings.current_limit_ma > 0;

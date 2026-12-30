@@ -96,8 +96,8 @@ impl RangeUnit {
     }
 }
 
-/// Why a payload is not a number (D4). Codes `too_long`, `not_a_number` and `out_of_range` on
-/// the API.
+/// Why a reading has no value (D4). Codes `too_long`, `not_a_number`, `out_of_range` and
+/// `unavailable` on the API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadError {
     /// More than [`MAX_PAYLOAD_LEN`] bytes.
@@ -106,6 +106,8 @@ pub enum PayloadError {
     NotANumber,
     /// A number beyond the `i32` range once in thousandths.
     OutOfRange,
+    /// A `null` in an HTTP report: the sender says that it has no value (`m3-http-inputs` D1).
+    Unavailable,
 }
 
 /// How a reading was received (D4, D11). The time is the monotonic Embassy time at which the
@@ -168,6 +170,7 @@ impl RawReading {
             Err(PayloadError::TooLong) => (0, 1),
             Err(PayloadError::NotANumber) => (0, 2),
             Err(PayloadError::OutOfRange) => (0, 3),
+            Err(PayloadError::Unavailable) => (0, 4),
         };
         RawReading {
             value_milli,
@@ -183,7 +186,8 @@ impl RawReading {
             0 => Ok(self.value_milli),
             1 => Err(PayloadError::TooLong),
             2 => Err(PayloadError::NotANumber),
-            // Only `new` builds one, with 0 to 3: the last arm is OutOfRange.
+            4 => Err(PayloadError::Unavailable),
+            // Only `new` builds one, with 0 to 4: the last arm is OutOfRange.
             _ => Err(PayloadError::OutOfRange),
         }
     }
@@ -306,6 +310,7 @@ mod tests {
             Err(PayloadError::TooLong),
             Err(PayloadError::NotANumber),
             Err(PayloadError::OutOfRange),
+            Err(PayloadError::Unavailable),
         ] {
             let l = RawReading::live(v, 7);
             assert_eq!(

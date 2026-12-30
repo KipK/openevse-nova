@@ -42,6 +42,7 @@ fn gates(list: &[Gate]) -> Gates {
 fn every_error() -> Vec<(&'static str, ApiError)> {
     vec![
         ("invalid_body", ApiError::InvalidBody),
+        ("inputs_changed", ApiError::InputsChanged),
         ("not_found", ApiError::NotFound),
         ("method_not_allowed", ApiError::MethodNotAllowed),
         ("body_too_large", ApiError::BodyTooLarge),
@@ -939,6 +940,11 @@ fn scenario_response_matches_the_contract_for_every_route() {
     ] {
         let ex = exchange(|b| api::rfid::render(&access, b));
         done(method, path, "InstallerRfid", "route_rfid", &ex);
+    }
+
+    for path in ["/api/v1/inputs/measurements", "/api/v1/inputs/vehicle"] {
+        let ex = exchange(api::input_report::render_accepted);
+        done("POST", path, "InputAccepted", "route_report", &ex);
     }
 
     // The event stream answers with an upgrade (101), not a JSON body.

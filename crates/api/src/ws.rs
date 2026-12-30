@@ -364,7 +364,7 @@ fn shown_views(ctx: &StateContext, now_ms: u64) -> u32 {
 
 /// The part of [`shown_views`] for the values of the car.
 fn digest_vehicle(view: &VehicleView, d: &mut Digest) {
-    d.write_u32(view.topics.into());
+    d.write_u32(view.sources.into());
     // Destructured without `..`, as above.
     let VehicleStatus {
         range_unit,

@@ -50,7 +50,9 @@ use crate::dto::{
 use crate::error::ApiError;
 use crate::firmware_update;
 use crate::guard::{self, HostPolicy};
+use crate::input_report::InputReport;
 use crate::json;
+use crate::mqtt::dispatch::InputGroup;
 
 /// Plain values taken from one HTTP request by the server glue. `path` has no scheme or host;
 /// a query string is allowed and ignored. `websocket_upgrade` is true when the request carries
@@ -141,6 +143,8 @@ pub enum Call<'a> {
     SetAccess(Gated<'a, AccessUpdate, Authorized>),
     /// Issue or revoke the token of the HTTP reports; `InstallerAuth::begin_token_change` takes it.
     ChangeInputToken(Gated<'a, InputTokenRequest, Authorized>),
+    /// Readings sent over HTTP; [`crate::input_report::accept`] takes it.
+    InputReport(InputReport<'a>),
     /// With the access of its row, for the one check that `answer` makes.
     Installer(InstallerCall<'a>, Access),
     WifiJoin(Gated<'a, WifiJoin, Authorized>),
@@ -220,7 +224,7 @@ impl<'a> Routed<'a> for InstallerCall<'a> {
 /// The event stream: the glue takes no reply buffer for its upgrade.
 pub const EVENTS_PATH: &[u8] = b"/api/v1/events";
 
-/// Anyone may call the route, or its handler has its own rule (the login).
+/// Anyone may call the route, or its handler has its own rule (the login, the input reports).
 const OPEN: Option<Access> = None;
 /// Always an installer session: the settings of Access, Electrical installation and Safety.
 const SESSION: Option<Access> = Some(Access::SESSION);
@@ -231,7 +235,8 @@ const fn needs(pages: Pages) -> Option<Access> {
 }
 
 /// Every method and path of the API, with who may call it: the only place they are named, but for
-/// two that the glue looks for itself, [`EVENTS_PATH`] and [`firmware_update::PATH`].
+/// what the glue looks for itself: [`EVENTS_PATH`], [`firmware_update::PATH`] and
+/// [`crate::input_report::PATHS`].
 const ENDPOINTS: &[Endpoint] = &[
     // Open on the LAN: no constructor. The write of the schedule is not (its page can be closed).
     get(b"/api/v1/state", OPEN, |_, _| Ok(Call::GetState)),
@@ -304,6 +309,13 @@ const ENDPOINTS: &[Endpoint] = &[
             parse::<InputTokenRequest>,
             Call::ChangeInputToken,
         )
+    }),
+    // Of the input token alone, which `input_report::accept` checks: neither a session nor an open page.
+    post(b"/api/v1/inputs/measurements", OPEN, |r, _| {
+        input_report(r, InputGroup::Measurements)
+    }),
+    post(b"/api/v1/inputs/vehicle", OPEN, |r, _| {
+        input_report(r, InputGroup::Vehicle)
     }),
     // The installer.
     get(b"/api/v1/installer/limits", SESSION, |r, access| {
@@ -637,6 +649,12 @@ fn before_session<'a, T>(
 ) -> Result<Call<'a>, ApiError> {
     guard::check_authorization_len(req.authorization)?;
     Ok(call(gated(req, Access::SESSION, parse)))
+}
+
+/// The input token, and only it, whatever the unit and its open pages.
+fn input_report<'a>(req: &Request<'a>, group: InputGroup) -> Result<Call<'a>, ApiError> {
+    guard::check_authorization_len(req.authorization)?;
+    Ok(Call::InputReport(InputReport::new(group, req.body)))
 }
 
 /// The body, closed until the handler presents the witness `W`. Only these routes look at

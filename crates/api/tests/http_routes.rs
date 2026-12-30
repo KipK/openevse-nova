@@ -55,7 +55,7 @@ type Row = (
     &'static str,
 );
 
-/// The login and the PIN bound `Authorization` here. Any other route with access control has neither
+/// The login, the PIN and the input reports bound `Authorization` here. Any other route with access control has neither
 /// check: its handler looks at the open pages, then at the header, then at the body.
 const TOKEN: Option<Fault> = Some(LongToken);
 const BODY: Option<Fault> = Some(MalformedBody);
@@ -86,6 +86,9 @@ const ROUTES: &[Row] = &[
     ("PUT", "/api/v1/installer/access", "{}", None, "SetAccess"),
     ("GET", "/api/v1/installer/input-token", "", None, "GetInputToken"),
     ("POST", "/api/v1/installer/input-token", "{}", None, "ChangeInputToken"),
+
+    ("POST", "/api/v1/inputs/measurements", "{}", TOKEN, "InputReport(Measurements, <withheld>)"),
+    ("POST", "/api/v1/inputs/vehicle", "{}", TOKEN, "InputReport(Vehicle, <withheld>)"),
 
     ("GET", "/api/v1/installer/limits", "", None, "GetLimits"),
     ("PUT", "/api/v1/installer/limits", "{}", None, "PutLimits"),

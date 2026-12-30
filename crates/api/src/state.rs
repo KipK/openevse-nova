@@ -154,16 +154,15 @@ impl ScheduleView {
 /// filled by core 1 when it publishes and held in its own cross-core cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VehicleView {
-    /// The vehicle topics that are set, one bit per [`Quantity::index`], and the values received on
-    /// them.
-    pub topics: u16,
+    /// The values of the car that have a source, MQTT or HTTP, one bit per [`Quantity::index`].
+    pub sources: u16,
     pub status: VehicleStatus,
 }
 
 impl VehicleView {
-    /// Nothing published: no vehicle topic is set.
+    /// Nothing published: no value of the car has a source.
     pub const EMPTY: VehicleView = VehicleView {
-        topics: 0,
+        sources: 0,
         status: VehicleStatus {
             range_unit: RangeUnit::Km,
             soc_pct: None,
@@ -178,7 +177,7 @@ impl VehicleView {
     /// ([`crate::mqtt::dispatch::Snapshot::configured`]).
     pub fn read(charger: &Charger, configured: u16, now_ms: u64) -> VehicleView {
         VehicleView {
-            topics: configured & Quantity::VEHICLE_BITS,
+            sources: configured & Quantity::VEHICLE_BITS,
             status: charger.vehicle_status(now_ms),
         }
     }
@@ -395,11 +394,11 @@ impl SessionLimitDoc {
     }
 }
 
-/// `None`: the member is absent, its topic is not set. `Some(None)`: `null`, no value available.
+/// `None`: the member is absent, its value has no source. `Some(None)`: `null`, no value available.
 type Member = Option<Option<u32>>;
 
-/// The `vehicle` object: the members of the topics that are set. An age is `null` too when it is
-/// not known, for a retained message.
+/// The `vehicle` object: the members of the values that have a source. An age is `null` too when it
+/// is not known, for a retained message.
 #[derive(Serialize)]
 pub(crate) struct VehicleDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -425,15 +424,15 @@ impl VehicleDoc {
     }
 }
 
-/// The `vehicle` object, not inlined, like [`shedding_doc`]; `None` without a vehicle topic.
+/// The `vehicle` object, not inlined, like [`shedding_doc`]; `None` when no value has a source.
 #[inline(never)]
 fn vehicle_doc(view: &VehicleView, now_ms: u64) -> Option<VehicleDoc> {
-    if view.topics == 0 {
+    if view.sources == 0 {
         return None;
     }
     let status = &view.status;
     let member = |quantity: Quantity, value: Option<u32>| {
-        (view.topics & (1 << quantity.index()) != 0).then_some(value)
+        (view.sources & (1 << quantity.index()) != 0).then_some(value)
     };
     let value = |v: Option<VehicleValue>| v.map(|v| v.value);
     let age_s = |v: Option<VehicleValue>| v.and_then(|v| v.age_s(now_ms));

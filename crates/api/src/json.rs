@@ -6,5 +6,5 @@
 mod read;
 mod write;
 
-pub(crate) use read::{body, read, Field, Present, Read, Reader};
+pub(crate) use read::{body, read, Field, Milli, Present, Read, Reader};
 pub(crate) use write::to_slice;

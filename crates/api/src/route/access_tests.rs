@@ -90,6 +90,9 @@ const WHO: &[(&str, &str, Who)] = &[
     ("POST", "/api/v1/installer/rfid/remove", Some(&[])),
     ("POST", "/api/v1/installer/rfid/scan", Some(&[])),
     ("POST", "/api/v1/installer/rfid/cancel", Some(&[])),
+    // Of the input token alone, whatever the pages.
+    ("POST", "/api/v1/inputs/measurements", None),
+    ("POST", "/api/v1/inputs/vehicle", None),
     ("POST", "/api/v1/auth/login", None),
     ("POST", "/api/v1/auth/logout", Some(&[])),
     ("POST", "/api/v1/auth/pin", Some(&[])),
@@ -99,6 +102,7 @@ const WHO: &[(&str, &str, Who)] = &[
 ];
 
 const LOGIN: &str = "/api/v1/auth/login";
+const REPORTS: [&str; 2] = ["/api/v1/inputs/measurements", "/api/v1/inputs/vehicle"];
 const PIN_CHANGE: &str = "/api/v1/auth/pin";
 const UPLOAD: &str = "/api/v1/installer/firmware";
 
@@ -176,6 +180,7 @@ fn answer(rig: &mut Rig, call: Call<'_>, authorization: Option<&[u8]>) -> Result
             assert_eq!(body, GARBAGE);
             Ok(())
         }
+        Call::InputReport(report) => rig.report(report, authorization),
         Call::Login(gated) => auth.begin_login(gated, now_ms).map(drop),
         Call::Logout(gated) => auth.open(gated, authorization, now_ms),
         Call::SetPin(gated) => auth
@@ -251,6 +256,9 @@ fn expected(path: &str, who: Who, unit: Unit, open: &[&str], header: Header) -> 
     if path == LOGIN {
         let too_long = (header == Header::TooLong).then_some(ApiError::Unauthorized);
         return too_long.or(without_password);
+    }
+    if REPORTS.contains(&path) {
+        return Some(ApiError::Unauthorized); // a session is not the input token
     }
     let pages = who?;
     if pages.iter().any(|page| open.contains(page)) {
@@ -369,6 +377,7 @@ fn only_reads(call: &Call<'_>) -> bool {
         },
         Call::PutSchedule(_)
         | Call::Command(_)
+        | Call::InputReport(_)
         | Call::Login(_)
         | Call::Logout(_)
         | Call::SetPin(_)
@@ -467,8 +476,8 @@ fn a_body_is_closed_exactly_where_access_is_checked() {
             continue;
         }
         let call = format!("{:?}", dispatch(&POLICY, &request(method, path, None)));
-        let closed = call.contains("Gated(<withheld>)");
-        let checked = endpoint.access.is_some() || path == LOGIN;
+        let closed = call.contains("<withheld>)");
+        let checked = endpoint.access.is_some() || path == LOGIN || REPORTS.contains(&path);
         assert_eq!(closed, checked, "{method} {path}: {call}");
     }
 }

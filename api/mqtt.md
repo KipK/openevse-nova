@@ -24,7 +24,7 @@ Each value has its own topic under `<base>/`. The payload is raw text, never JSO
 - A **charging time** is published once every 60 seconds, when the charge starts or stops, and when
   its count goes down.
 - A topic of an option is published only while that option is on, and a topic about the vehicle only
-  while the topic that brings its value is set (column "Published while").
+  while its value has a source, MQTT or HTTP (column "Published while").
 - When Nova connects, `status` is the first of the values.
 
 ### Formats
@@ -58,8 +58,8 @@ While `status` is `unknown`, `charge_enabled`, `pause_reason`, `resume_in_s`, `v
 `solar_power_w` and `battery_power_w` when Nova's charger data is out of date. The settings, the
 energy and the times counted keep their value.
 
-The values of the vehicle are those that its own messages brought to Nova. One is `None` until it
-arrives, when it is not a valid number, and 24 hours after its last message.
+The values of the vehicle are those that its own messages or HTTP reports brought to Nova. One is
+`None` until it arrives, when it is not a valid number, and 24 hours after the last one.
 
 ### List
 
@@ -115,12 +115,12 @@ arrives, when it is not a valid number, and 24 hours after its last message.
 | `schedule_slots` | | schedule slots, see "Formats" | schedule | value | |
 | `rfid` | | code: `components.schemas.State`, `rfid`; see "Formats" | badge required | value | |
 | `remote_start` | | `ON`, `OFF`: the installer allows a start without a badge | badge required | value | |
-| `vehicle_soc_pct` | % | state of charge of the vehicle | state of charge topic set | value | |
-| `vehicle_range` | km or mi | range of the vehicle | range topic set | value | |
-| `vehicle_charge_time_left_s` | s | charge time left that the vehicle tells; `None`: not known, or over | charge time left topic set | remaining time | |
-| `vehicle_charge_limit_pct` | % | charge limit set in the vehicle, only shown | charge limit topic set | value | |
-| `session_limit_soc_pct` | % | session limit by state of charge; `0`: none | state of charge topic set | value | yes |
-| `session_limit_range` | km or mi | session limit by range; `0`: none; `None`: a limit in the other unit | range topic set | value | yes |
+| `vehicle_soc_pct` | % | state of charge of the vehicle | state of charge source set | value | |
+| `vehicle_range` | km or mi | range of the vehicle | range source set | value | |
+| `vehicle_charge_time_left_s` | s | charge time left that the vehicle tells; `None`: not known, or over | charge time left source set | remaining time | |
+| `vehicle_charge_limit_pct` | % | charge limit set in the vehicle, only shown | charge limit source set | value | |
+| `session_limit_soc_pct` | % | session limit by state of charge; `0`: none | state of charge source set | value | yes |
+| `session_limit_range` | km or mi | session limit by range; `0`: none; `None`: a limit in the other unit | range source set | value | yes |
 
 ## Commands
 
@@ -295,12 +295,12 @@ schedule is on; the mode in force is always offered.
 | `schedule_slots` | Schedule slots | sensor | `schedule_slots` | |  | |  | |  | schedule |
 | `rfid` | Badge access | sensor | `rfid` | |  | |  | |  | badge required |
 | `remote_start` | Start without badge allowed | binary sensor | `remote_start` | |  | |  | |  | badge required |
-| `vehicle_soc` | Vehicle battery | sensor | `vehicle_soc_pct` | % | | `battery` | `measurement` | |  | state of charge topic set |
-| `vehicle_range` | Vehicle range | sensor | `vehicle_range` | km or mi | | `distance` | `measurement` | |  | range topic set |
-| `vehicle_charge_time_left` | Vehicle charge time left | sensor | `vehicle_charge_time_left_s` | s | | `duration` | |  | | charge time left topic set |
-| `vehicle_charge_limit` | Vehicle charge limit | sensor | `vehicle_charge_limit_pct` | % | |  | |  | | charge limit topic set |
-| `session_limit_soc` | Session battery limit | sensor, number | `session_limit_soc_pct` | % | |  | | `session_limit_soc_pct` | 0 to 100, step 1 | state of charge topic set |
-| `session_limit_range` | Session range limit | sensor, number | `session_limit_range` | km or mi | | `distance` | | `session_limit_range` | 0 to 1000, step 10 | range topic set |
+| `vehicle_soc` | Vehicle battery | sensor | `vehicle_soc_pct` | % | | `battery` | `measurement` | |  | state of charge source set |
+| `vehicle_range` | Vehicle range | sensor | `vehicle_range` | km or mi | | `distance` | `measurement` | |  | range source set |
+| `vehicle_charge_time_left` | Vehicle charge time left | sensor | `vehicle_charge_time_left_s` | s | | `duration` | |  | | charge time left source set |
+| `vehicle_charge_limit` | Vehicle charge limit | sensor | `vehicle_charge_limit_pct` | % | |  | |  | | charge limit source set |
+| `session_limit_soc` | Session battery limit | sensor, number | `session_limit_soc_pct` | % | |  | | `session_limit_soc_pct` | 0 to 100, step 1 | state of charge source set |
+| `session_limit_range` | Session range limit | sensor, number | `session_limit_range` | km or mi | | `distance` | | `session_limit_range` | 0 to 1000, step 10 | range source set |
 | `charge_enabled` | Charge enabled | binary sensor, switch | `charge_enabled` | |  | |  | `charge_enabled` | `ON`, `OFF` | always |
 | `boost_until_unplugged` | Boost until unplugged | button | |  | |  | | `boost` | `PRESS` | always |
 | `stop_boost` | Stop Boost | button | |  | |  | | `stop_boost` | `PRESS` | always |

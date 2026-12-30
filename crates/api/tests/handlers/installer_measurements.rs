@@ -118,7 +118,7 @@ fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms:
     ex
 }
 
-fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
+pub fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
     get_with(rig, SessionStatus::new(), cells, now_ms)
 }
 
@@ -135,7 +135,7 @@ pub fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
 
 /// `PUT installer/measurements` as the glue runs it: router, session, stage, flash writer, the
 /// applier, then the stored document with the same `cells`.
-fn put_with(rig: &mut Rig, body: &str, flash_ok: bool, cells: &ReadingCells) -> Exchange {
+pub fn put_with(rig: &mut Rig, body: &str, flash_ok: bool, cells: &ReadingCells) -> Exchange {
     let result = stage(rig, body).and_then(|()| {
         rig.flash_all(flash_ok);
         rig.mqtt_results.pop().expect("one verdict")

@@ -163,6 +163,9 @@ pub enum ApiError {
     ScanRunning,
     /// 409: the access record is unreadable: only both options off is accepted.
     SettingsUnreadable,
+    /// 409: settings that an input report depends on were stored since the request began
+    /// (`m3-http-inputs`).
+    InputsChanged,
 }
 
 impl ApiError {
@@ -210,7 +213,8 @@ impl ApiError {
             | Self::NameTaken
             | Self::ListFull
             | Self::ScanRunning
-            | Self::SettingsUnreadable => 409,
+            | Self::SettingsUnreadable
+            | Self::InputsChanged => 409,
             Self::CommandRefused(r) => r.status(),
             Self::TextsTooLong { .. }
             | Self::LimitOutOfRange { .. }
@@ -303,6 +307,7 @@ impl ApiError {
             ListFull => "list_full",
             ScanRunning => "scan_running",
             SettingsUnreadable => "settings_unreadable",
+            InputsChanged => "inputs_changed",
         })
     }
 

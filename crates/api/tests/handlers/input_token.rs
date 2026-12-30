@@ -32,7 +32,7 @@ fn body(action: &str, pin: &str) -> String {
 }
 
 /// The `Authorization` of a report with the token made of `byte`.
-fn header(byte: u8) -> Vec<u8> {
+pub fn header(byte: u8) -> Vec<u8> {
     format!("Bearer {}", format!("{byte:02x}").repeat(32)).into_bytes()
 }
 
@@ -106,11 +106,11 @@ fn change_with(
     ex
 }
 
-fn change(rig: &mut Rig, action: &str, byte: u8) -> Exchange {
+pub fn change(rig: &mut Rig, action: &str, byte: u8) -> Exchange {
     change_with(rig, &body(action, PIN), Some(byte), true, |_| ())
 }
 
-fn issue(rig: &mut Rig, byte: u8) {
+pub fn issue(rig: &mut Rig, byte: u8) {
     let ex = change(rig, "issue", byte);
     assert_eq!(ex.status, 200, "{}", ex.body);
     assert!(accepts(rig, &header(byte)));

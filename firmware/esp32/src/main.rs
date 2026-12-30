@@ -49,6 +49,7 @@ mod ota;
 mod rapi_link;
 mod raw_lock;
 mod reader_bus;
+mod report_path;
 mod reset_path;
 mod restart;
 mod revision;

@@ -25,7 +25,7 @@ const MAX_AHEAD_MS: u64 = 1_000;
 /// What an input is worth now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputStatus {
-    /// Its topic is not configured.
+    /// It has no source.
     Missing,
     /// No valid live reading yet, or not two of them [`N1_SPAN_MS`] apart.
     Waiting,

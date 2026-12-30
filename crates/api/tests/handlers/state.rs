@@ -357,7 +357,7 @@ pub fn widest_vehicle(now_ms: u64) -> VehicleView {
         received_at_ms: Some(0),
     });
     VehicleView {
-        topics: Quantity::VEHICLE_BITS,
+        sources: Quantity::VEHICLE_BITS,
         status: VehicleStatus {
             range_unit: RangeUnit::Km,
             soc_pct: widest,

@@ -37,6 +37,7 @@ use proptest::prelude::*;
 use rapi::link::{CheckState, SafetyCheck};
 use rapi::typed::FaultCounters;
 
+use crate::charger_support::ChargerHarness;
 use crate::samples::{error_exchange, settings, write, Exchange};
 use crate::state::{context, full_state, info, unread_health};
 
@@ -127,6 +128,14 @@ fn without_info(frames: Vec<String>) -> Vec<String> {
 fn drain(s: &mut Session, now_ms: u64, snap: &Snapshot) -> Vec<String> {
     let ctx = context();
     without_info(collect(|buf| s.poll(now_ms, snap, &ctx, info, buf)))
+}
+
+/// The state that a new client is sent.
+pub fn first_state(h: &ChargerHarness, ctx: &StateContext) -> String {
+    let snap = Snapshot::read(&h.ch, h.now);
+    let mut session = Session::new();
+    let sent = without_info(collect(|buf| session.poll(h.now, &snap, ctx, info, buf)));
+    sent.into_iter().next().expect("a state")
 }
 
 /// The same for a client of a hub.
@@ -1952,7 +1961,7 @@ fn car(at_ms: u64) -> VehicleView {
         })
     };
     let mut view = VehicleView::EMPTY;
-    view.topics = Quantity::VEHICLE_BITS;
+    view.sources = Quantity::VEHICLE_BITS;
     view.status.soc_pct = told(62);
     view.status.range = told(312);
     view.status.charge_limit_pct = told(90);
@@ -2024,7 +2033,7 @@ fn every_change_of_the_values_of_the_car_is_sent_and_their_ages_are_not() {
             v.status.soc_pct.as_mut().unwrap().received_at_ms = None;
         }),
         ("unit", |v| v.status.range_unit = RangeUnit::Mi),
-        ("topics", |v| v.topics = 1 << Quantity::VehicleSoc.index()),
+        ("sources", |v| v.sources = 1 << Quantity::VehicleSoc.index()),
     ];
     let mut s = Session::new();
     let mut view = car(0);

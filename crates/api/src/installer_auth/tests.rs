@@ -12,8 +12,11 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::guard::HostPolicy;
+use crate::input_report::{self, InputReport};
 use crate::lockout::LEASE_MS;
+use crate::mqtt::dispatch::ReadingCells;
 use crate::pin::STEP_ITERATIONS;
+use crate::queue::Slots;
 use crate::route::{dispatch, Call, Request};
 use rapi::link::SafetyCheck;
 use rapi::{DisplayType, ServiceLevel};
@@ -97,6 +100,25 @@ impl Rig {
         rig.set_pin(&pin_body(pin, None), None).unwrap();
         assert_eq!(rig.finish(true), Ok(()));
         rig
+    }
+
+    /// No input token was issued: [`crate::input_report`] refuses every report.
+    pub(crate) fn report(
+        &self,
+        report: InputReport<'_>,
+        authorization: Option<&[u8]>,
+    ) -> Result<(), ApiError> {
+        let (cells, slots) = (ReadingCells::new(), Slots::new());
+        let admitted = cells.revisions();
+        input_report::accept(
+            &self.config,
+            &slots,
+            &cells,
+            report,
+            authorization,
+            admitted,
+            self.now_ms,
+        )
     }
 
     fn random(&mut self) -> [u8; 16] {

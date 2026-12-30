@@ -2,7 +2,7 @@
 //! refused topics), L1, through the [`Rig`] of `installer` and the helpers of `installer_mqtt`.
 use api::auth::Access;
 use api::error::ApiError;
-use api::mqtt::dispatch::{dispatch, vehicle_bits, ReadingCells, SessionRx};
+use api::mqtt::dispatch::{dispatch, ReadingCells, SessionRx};
 use api::mqtt::resource::{
     render_put_vehicle, render_vehicle, stage_vehicle, ConnectionState, SessionStatus,
     VehicleResource,
@@ -62,7 +62,7 @@ fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms:
     ex
 }
 
-fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
+pub fn get(rig: &mut Rig, cells: &ReadingCells, now_ms: u64) -> Exchange {
     get_with(rig, SessionStatus::new(), cells, now_ms)
 }
 
@@ -82,15 +82,14 @@ fn finish(rig: &mut Rig, flash_ok: bool, cells: &ReadingCells) -> Result<(), Api
     rig.flash_all(flash_ok);
     let result = rig.mqtt_results.pop().expect("one verdict");
     if result.is_ok() {
-        let settings = rig.config.vehicle();
-        cells.vehicle_changed(vehicle_bits(topics_of(settings)), settings.range_unit);
+        cells.vehicle_stored(rig.config.vehicle());
     }
     result
 }
 
 /// `PUT installer/vehicle` as the glue runs it: router, session, stage, flash writer, the applier,
 /// then the stored document with the same `cells`.
-fn put_with(rig: &mut Rig, body: &str, flash_ok: bool, cells: &ReadingCells) -> Exchange {
+pub fn put_with(rig: &mut Rig, body: &str, flash_ok: bool, cells: &ReadingCells) -> Exchange {
     let result = stage(rig, body).and_then(|()| finish(rig, flash_ok, cells));
     let view = VehicleResource {
         settings: rig.config.vehicle(),

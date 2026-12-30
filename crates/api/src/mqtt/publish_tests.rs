@@ -318,7 +318,7 @@ fn limits_not_in_force_read_zero_and_the_temporary_limit_needs_the_clock() {
 /// The topics of `quantities` are set, and no value of the car is available yet.
 fn car(quantities: &[Quantity], range_unit: RangeUnit) -> VehicleView {
     VehicleView {
-        topics: quantities.iter().fold(0, |bits, q| bits | 1 << q.index()),
+        sources: quantities.iter().fold(0, |bits, q| bits | 1 << q.index()),
         status: VehicleStatus {
             range_unit,
             ..VehicleStatus::default()

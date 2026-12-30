@@ -92,8 +92,8 @@ pub fn build(config: &ConfigManager, hint: Option<StartHint>) -> &'static mut Ch
     );
     APPLIER.lock(|a| *a.borrow_mut() = applier);
     // Before the first turn (`m2-load-shedding` D1, D8, `m2-solar-divert` D7): no turn runs with
-    // shedding silently off, with a stored mode Solar and no solar settings, or without the topics
-    // Nova subscribes to (a later MQTT or vehicle store sets them, `mqtt::completed`).
+    // shedding silently off, with a stored mode Solar and no solar settings, or without the sources
+    // of the readings (a later MQTT or vehicle store sets them, `mqtt::completed`).
     store_grid_settings(config);
     // Likewise the schedule: a unit restored in mode Scheduled waits for its slots from the first
     // decision, never for a schedule that is not there yet.
@@ -124,7 +124,7 @@ struct Turn {
     next_publish_ms: u64,
     /// The time the last `handle_tick` was given.
     ticked_ms: u64,
-    /// The topics of the readings the charger took last (`observe_readings`).
+    /// The sources of the readings the charger took last (`observe_readings`).
     configured: u16,
     /// Until when every turn writes `STATUS_READING` (a foreign switch's final check, `m1-ota`
     /// D5).
@@ -627,7 +627,7 @@ fn follow_schedule(charger: &mut Charger) -> bool {
 /// The schedule, the shedding and solar settings, the grid readings and the values of the car for
 /// this turn (`m2-grid-voltage` D2, `m2-load-shedding` D1, D8, `m3-vehicle-data` D1), the settings
 /// first: the readings are judged with them. A plain function so that the snapshot, about 210 B, stays
-/// on the stack and never joins the `control_task` future (it has no await). Returns the topics
+/// on the stack and never joins the `control_task` future (it has no await). Returns the sources
 /// that are set, of the same snapshot as the readings.
 ///
 /// The meter's readings go with `meter_rev`, which a store of the vehicle topics leaves alone:

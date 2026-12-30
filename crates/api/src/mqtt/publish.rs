@@ -42,7 +42,7 @@ pub enum Cond {
     SolarOrShedding,
     /// A badge is required, whatever the reader or the stored settings say.
     Rfid,
-    /// The vehicle topic of this value is set.
+    /// This value of the car has a source, MQTT or HTTP.
     VehicleSoc,
     VehicleRange,
     VehicleChargeTimeLeft,
@@ -188,8 +188,8 @@ impl Topic {
 /// The values of one publication step.
 pub struct Observation {
     doc: StateDoc,
-    /// As [`crate::state::VehicleView::topics`].
-    vehicle_topics: u16,
+    /// As [`crate::state::VehicleView::sources`].
+    vehicle_sources: u16,
     /// Of `vehicle_range` and `session_limit_range`.
     range_unit: RangeUnit,
     schedule: Schedule,
@@ -214,7 +214,7 @@ pub fn observe(
 ) -> Observation {
     Observation {
         doc: state_doc(snapshot, now_ms, ctx),
-        vehicle_topics: ctx.vehicle.topics,
+        vehicle_sources: ctx.vehicle.sources,
         range_unit: ctx.vehicle.status.range_unit,
         schedule: *schedule,
         unix_s,
@@ -239,7 +239,7 @@ impl Observation {
     }
 
     pub(super) fn applies(&self, cond: Cond) -> bool {
-        let vehicle = |quantity: Quantity| self.vehicle_topics & (1 << quantity.index()) != 0;
+        let vehicle = |quantity: Quantity| self.vehicle_sources & (1 << quantity.index()) != 0;
         let solar = self.doc.solar.enabled;
         let shedding = self.doc.shedding.state != "off";
         match cond {

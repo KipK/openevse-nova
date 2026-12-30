@@ -1,7 +1,7 @@
 //! `m2-mqtt-client` tasks 4.1 and 4.2, `m2-measurements-page` 2.2: `installer/mqtt` (strict body, kept/replaced/cleared
 //! password, the image mark, the status block), L1, through the [`Rig`] of `installer`.
 use api::auth::Access;
-use api::mqtt::dispatch::{configured_bits, ReadingCells};
+use api::mqtt::dispatch::ReadingCells;
 use api::mqtt::reconnect::ErrorKind;
 use api::mqtt::resource::{
     render_mqtt, render_put_mqtt, stage_mqtt, ConnectionState, MqttView, SessionStatus,
@@ -58,7 +58,7 @@ fn get(rig: &mut Rig) -> Exchange {
 /// What the firmware's applier does before the PUT is answered (`mqtt::completed`).
 pub fn apply(rig: &Rig, cells: &ReadingCells, result: &Result<(), ApiError>) {
     if result.is_ok() {
-        cells.settings_changed(configured_bits(rig.config.mqtt()));
+        cells.mqtt_stored(rig.config.mqtt(), rig.config.vehicle());
     }
 }
 
@@ -96,7 +96,8 @@ fn doc(extra: &str) -> String {
     )
 }
 
-fn with_password(rig: &mut Rig) {
+/// MQTT on, with a password.
+pub fn with_password(rig: &mut Rig) {
     let mut debug = Vec::new();
     let ex = put(
         rig,
