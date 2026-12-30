@@ -13,7 +13,7 @@ use evse_core::charger::{
 };
 use evse_core::charger::{ChargerConfig, ControllerHealth, TemporarySetting, UpdateHold};
 use evse_core::charger::{LimitValue, ScheduleStatus, SessionLimit, SessionLimitView};
-use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget, Gate, Gates};
+use evse_core::constraints::{CapSource, CapState, CapStatus, ControllerTarget};
 use evse_core::energy::{Meter, Saved};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
 use evse_core::measurement::{Quantity, RangeUnit, RawReading, Received};
@@ -246,10 +246,7 @@ fn value<T>(value: T, observed_at_ms: u64) -> Value<T> {
 }
 
 pub fn full_state() -> ChargerState {
-    let mut closed = Gates::NONE;
-    for gate in Gate::ALL {
-        closed.insert(gate);
-    }
+    let [closed, _] = crate::widest_gate_sets();
     ChargerState {
         seq: u32::MAX,
         link: LinkStatus::Unsupported,
@@ -492,6 +489,29 @@ fn the_worst_case_state_serialises_within_the_state_buffer() {
         .contains(r#""firmware_update":{"received_bytes":4294967295,"total_bytes":4294967295}"#));
     assert!(body.contains(r#""controller_max_ma":4294967295"#));
     assert!(body.contains(r#""grid_current_l3":{"status":"waiting""#));
+    // Scenario "Widest state": with the wait for a start, which is never closed beside the badge
+    // or the schedule, nor in mode Scheduled.
+    let [_, closed] = crate::widest_gate_sets();
+    let waiting = ChargerState {
+        closed,
+        settings: UserSettings {
+            mode: Mode::Normal,
+            ..s.settings
+        },
+        ..s
+    };
+    let mut other = [0u8; STATE_BUF];
+    let longest = reply.len;
+    let snapshot = Snapshot {
+        state: waiting,
+        read_at_ms: now_ms,
+        installer_max_ma: u32::MAX,
+    };
+    let reply_waiting =
+        render::json(200, &state_doc(&snapshot, now_ms, &ctx), &mut other).expect("fits");
+    assert!(reply_waiting.len < longest, "{} bytes", reply_waiting.len);
+    let body = std::str::from_utf8(&other[..reply_waiting.len]).unwrap();
+    assert!(body.contains(r#""manual_start""#), "{body}");
     // A buffer one byte short is an error, never a truncated document.
     let mut short = vec![0u8; reply.len - 1];
     assert!(render::json(

@@ -40,7 +40,9 @@ Read in the source at 7fb017c6 unless another evidence is given. `mod.rs` is `cr
 | F30 | A badge shown before the plug-in gives a permission that ends after 60 s if no vehicle is seen, and that is bound to the vehicle once seen | `charger/rfid.rs:11` `GRANT_MS`, `follow`, `expires_at_ms` |
 | F31 | Reset cause 1 is a power-on, 15 a brown-out, on esp32 and esp32s3; 1 can also be a brown-out on esp32s3 | esp-hal 1.3.0 `rtc_cntl/rtc/esp32.rs:19`, `:50`, `esp32s3.rs` |
 
-Unverified: the exact UI size after the change (estimated with zlib on the built `app.js`, not with the zopfli of the build: task 0.1), the longest user record with one more entry (task 0.2), and the reset cause that a dip of the supply gives on the board, or a new process of the emulator (tasks 0.3 and 8.4).
+Measured (task 0.2): the longest user record, every entry at its longest with `start_given`, is 167 B of 560 (163 B before; 166 B with a limit of the car).
+
+Unverified: the exact UI size after the change (estimated with zlib on the built `app.js`, not with the zopfli of the build: task 0.1), and the reset cause that a dip of the supply gives on the board, or a new process of the emulator (tasks 0.3 and 8.4).
 
 ## 2. Decisions
 

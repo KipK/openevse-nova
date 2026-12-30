@@ -131,7 +131,7 @@ impl Nova {
 
     fn observe(&mut self) {
         let s = self.settings();
-        self.m.observe_user(self.h.now, &s, None);
+        self.m.observe_user(self.h.now, &s, None, false);
     }
 
     /// Run every operation due now: the firmware flash-writer loop.
@@ -673,7 +673,7 @@ fn settings_rev_restart_with_changed_values_still_writes() {
     };
     let ch = evse_core::charger::Charger::new(m.charger_config(), changed);
     assert_eq!(ch.state(0).settings_rev, 0);
-    m.observe_user(0, &ch.state(0).settings, None);
+    m.observe_user(0, &ch.state(0).settings, None, false);
     assert!(m.poll_write(29_999).is_none());
     let Op::Write { key, bytes } = run(&mut m, 30_000) else {
         panic!("a write is due")

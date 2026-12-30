@@ -753,6 +753,7 @@ fn a_due_off_goes_before_a_shedding_store() {
             temporary: None,
         },
         None,
+        false,
     );
     r.m.stage_system(SystemConfig::fail_safe(DEVICE_ID))
         .expect("staged");

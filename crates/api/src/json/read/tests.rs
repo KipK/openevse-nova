@@ -85,7 +85,7 @@ bodies! {
     EnergyResetRequest r#"{"confirm":"energy-reset"}"#
     InstallerSystemUpdate r#"{"hostname":"nova","sntp_server":"pool.ntp.org"}"#
     InstallerVoltageUpdate r#"{"nominal_voltage_mv":230000}"#
-    InstallerWakeUpdate r#"{"wake_vehicle":true,"short_charge":false}"#
+    InstallerWakeUpdate r#"{"wake_vehicle":true,"short_charge":false,"manual_start":true}"#
     InstallerDisplayTextUpdate r#"{"display_text":"controller","off_at_rest":true}"#
     InstallerHostNamesUpdate r#"{"extra_host_names":["nova.lan","évse"]}"#
     InstallerLedUpdate r#"{"brightness_pct":40,"rest_brightness_pct":0,"rest_delay_s":4294967295}"#

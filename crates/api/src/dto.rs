@@ -429,6 +429,7 @@ body! {
     pub struct InstallerWakeUpdate {
         pub wake_vehicle: bool,
         pub short_charge: bool,
+        pub manual_start: bool,
     }
 
     /// `PUT installer/display-text`: `controller`, `en` or `fr`, else 422.

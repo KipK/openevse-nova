@@ -134,7 +134,7 @@ fn scenario_change_during_the_first_30_s() {
     // Even with a set that does not list the user record: it carries the Off.
     for set in [ROLLBACK_SAFE, &[][..]] {
         let mut m = load(&commissioned()).with_rollback_safe(set);
-        m.observe_user(5_000, &settings(Mode::Normal, 20_000), None);
+        m.observe_user(5_000, &settings(Mode::Normal, 20_000), None, false);
         assert!(drain(&mut m, 5_000).0.is_empty(), "limits wait 30 s");
         let (ops, completions) = drain(&mut m, 35_000);
         assert_eq!(
@@ -158,7 +158,7 @@ fn a_schedule_a_session_limit_and_three_phases_are_stored_before_the_mark() {
         from: 0,
         reached: false,
     };
-    m.observe_user(0, &settings(Mode::Scheduled, 16_000), Some(limit));
+    m.observe_user(0, &settings(Mode::Scheduled, 16_000), Some(limit), false);
     let (ops, _) = drain(&mut m, 0);
     assert_eq!(
         only(&ops),
@@ -207,10 +207,10 @@ fn a_start_and_the_mark_write_nothing() {
         assert_eq!(m.boot_status(key), RecordStatus::Loaded, "{key:?}");
     }
     let (boot, limit) = (m.boot_settings(), m.boot_session_limit());
-    m.observe_user(0, &boot, limit);
+    m.observe_user(0, &boot, limit, false);
     assert!(drain(&mut m, 1_000_000).0.is_empty(), "the start");
     m.image_confirmed();
-    m.observe_user(2_000_000, &boot, limit);
+    m.observe_user(2_000_000, &boot, limit, false);
     assert!(drain(&mut m, 3_000_000).0.is_empty(), "the mark");
 }
 
@@ -270,6 +270,7 @@ fn off_store_is_never_deferred() {
                     ..boot
                 },
                 None,
+                false,
             );
             assert!(m.user_write_due(100));
             assert!(m.next_deadline_ms().is_some_and(|t| t <= 100));

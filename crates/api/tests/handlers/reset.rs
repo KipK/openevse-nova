@@ -1012,11 +1012,11 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
     assert_eq!(normal.mode, Mode::Normal);
-    config.observe_user(0, &normal, None);
+    config.observe_user(0, &normal, None, false);
     store_due(&mut config, 0);
     // The restart settled on the `config` task's observation of a Normal snapshot.
     assert!(!config.user_write_due(100));
-    assert!(!waits(&mut config, Some((&normal, None)), 100));
+    assert!(!waits(&mut config, Some((&normal, None, false)), 100));
     // Core 1 runs the Off, publishes, the handler answers 200; the `config` task has not run yet.
     let off = UserSettings {
         mode: Mode::Off,
@@ -1024,21 +1024,21 @@ fn scenario_off_answered_during_the_restart_flush_is_stored_first() {
     };
     assert!(!config.user_write_due(120), "unseen by the manager");
     assert!(
-        waits(&mut config, Some((&off, None)), 120),
+        waits(&mut config, Some((&off, None, false)), 120),
         "the last check sees it"
     );
     // The `config` task observes the same snapshot again and starts the store: still held.
-    config.observe_user(121, &off, None);
+    config.observe_user(121, &off, None, false);
     let Some(Step::Run(op)) = config.poll_write(121) else {
         panic!("the Off is due at once")
     };
     assert!(
-        waits(&mut config, Some((&off, None)), 130),
+        waits(&mut config, Some((&off, None, false)), 130),
         "store in flight"
     );
     config.done(140, op.key(), OpResult::unlatched(true));
     assert!(
-        !waits(&mut config, Some((&off, None)), 150),
+        !waits(&mut config, Some((&off, None, false)), 150),
         "stored: the restart may go"
     );
 }
@@ -1050,14 +1050,16 @@ fn a_restart_waits_only_for_a_due_user_write() {
     use api::reset::restart_waits_for_user_write as waits;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_user(0, &normal, None);
+    config.observe_user(0, &normal, None, false);
     store_due(&mut config, 0);
     assert!(!waits(&mut config, None, 10));
     let lower = UserSettings {
         permanent_ma: normal.permanent_ma - 1000,
         ..normal
     };
-    assert!(!waits(&mut config, Some((&lower, None)), 20));
+    assert!(!waits(&mut config, Some((&lower, None, false)), 20));
+    // "Restart right after a start": a start is waited for.
+    assert!(waits(&mut config, Some((&lower, None, true)), 30));
 }
 
 /// Safety review of the restart fix: the decision after the log flush. Settled before the flush,
@@ -1068,7 +1070,7 @@ fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
     use api::reset::{after_log_flush, restart_waits_for_user_write as waits, AfterFlush};
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_user(0, &normal, None);
+    config.observe_user(0, &normal, None, false);
     store_due(&mut config, 0);
     let off = UserSettings {
         mode: Mode::Off,
@@ -1076,17 +1078,29 @@ fn the_restart_after_its_log_flush_resets_only_when_still_settled() {
     };
     // Settled before the flush; core 1 published the Off during it.
     assert_eq!(
-        after_log_flush(false, false, || !waits(&mut config, Some((&off, None)), 60)),
+        after_log_flush(false, false, || !waits(
+            &mut config,
+            Some((&off, None, false)),
+            60
+        )),
         AfterFlush::Unsettled
     );
     assert_eq!(
-        after_log_flush(false, false, || !waits(&mut config, Some((&off, None)), 70)),
+        after_log_flush(false, false, || !waits(
+            &mut config,
+            Some((&off, None, false)),
+            70
+        )),
         AfterFlush::Unsettled,
         "still due"
     );
     store_due(&mut config, 80);
     assert_eq!(
-        after_log_flush(false, false, || !waits(&mut config, Some((&off, None)), 90)),
+        after_log_flush(false, false, || !waits(
+            &mut config,
+            Some((&off, None, false)),
+            90
+        )),
         AfterFlush::Reset
     );
     assert_eq!(after_log_flush(true, false, || true), AfterFlush::Held);
@@ -1109,14 +1123,14 @@ fn restart_with_an_off_store(
     let t_req = 1_000;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_user(0, &normal, None);
+    config.observe_user(0, &normal, None, false);
     store_due(&mut config, 0);
     // A user's Off, answered just before the request; its store starts at once and is slow.
     let off = UserSettings {
         mode: Mode::Off,
         ..normal
     };
-    config.observe_user(t_req, &off, None);
+    config.observe_user(t_req, &off, None, false);
     let Some(Step::Run(op)) = config.poll_write(t_req) else {
         panic!("the Off is due at once")
     };
@@ -1128,7 +1142,9 @@ fn restart_with_an_off_store(
             config.done(now, op.key(), OpResult::unlatched(true));
             stored = true;
         }
-        match wait.check(now, false, || !waits(&mut config, Some((&off, None)), now)) {
+        match wait.check(now, false, || {
+            !waits(&mut config, Some((&off, None, false)), now)
+        }) {
             SettleCheck::Settled => return (now, false, stored),
             SettleCheck::GaveUp => return (now, true, stored),
             SettleCheck::CheckAgainIn(ms) => {
@@ -1241,7 +1257,7 @@ fn unit_with_unsaved_energy() -> ConfigManager {
     use evse_core::charger::EnergyCounters;
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_user(0, &normal, None);
+    config.observe_user(0, &normal, None, false);
     store_due(&mut config, 0);
     config.image_confirmed();
     store_due(&mut config, 0);
@@ -1354,7 +1370,7 @@ fn the_restart_flush_is_skipped_when_a_gate_fails() {
     // Before the image mark, `flush_energy` refuses.
     let mut config = ConfigManager::load(&[], [1, 2, 3]);
     let normal = config.boot_settings();
-    config.observe_user(0, &normal, None);
+    config.observe_user(0, &normal, None, false);
     store_due(&mut config, 0);
     let mut flush = EnergyFlush::default();
     assert!(!flush.holds(&mut config, 1_000, flush_inputs(10_000)));
@@ -1382,7 +1398,7 @@ fn a_pending_user_write_defers_the_restart_flush() {
             mode: Mode::Off,
             ..config.boot_settings()
         };
-        config.observe_user(1_000, &off, None);
+        config.observe_user(1_000, &off, None, false);
         let mut flush = EnergyFlush::default();
         assert!(!flush.holds(&mut config, 1_000, flush_inputs(10_000)));
         assert_eq!(flush, EnergyFlush::Undecided);
@@ -1531,7 +1547,7 @@ fn the_restart_flush_waits_for_the_other_conditions_to_clear() {
         mode: Mode::Off,
         ..config.boot_settings()
     };
-    config.observe_user(t_req + 5, &off, None);
+    config.observe_user(t_req + 5, &off, None, false);
     assert!(!flush.holds(&mut config, t_req, flush_inputs(9_990)));
     assert_eq!(flush, EnergyFlush::Undecided);
     let Some(Step::Run(op)) = config.poll_write(t_req + 5) else {
@@ -1571,22 +1587,30 @@ fn scenario_restart_right_after_the_limit_is_reached() {
     // Before the image mark the limit is not written at all (design D6).
     config.image_confirmed();
     let normal = config.boot_settings();
-    config.observe_user(0, &normal, Some(limit(false)));
+    config.observe_user(0, &normal, Some(limit(false)), false);
     store_due(&mut config, 0);
-    assert!(!waits(&mut config, Some((&normal, Some(view(false)))), 100));
+    assert!(!waits(
+        &mut config,
+        Some((&normal, Some(view(false)), false)),
+        100
+    ));
     assert!(
-        waits(&mut config, Some((&normal, Some(view(true)))), 120),
+        waits(&mut config, Some((&normal, Some(view(true)), false)), 120),
         "the last check sees it"
     );
     let Some(Step::Run(op)) = config.poll_write(121) else {
         panic!("a reached limit is due at once")
     };
     assert!(
-        waits(&mut config, Some((&normal, Some(view(true)))), 130),
+        waits(&mut config, Some((&normal, Some(view(true)), false)), 130),
         "store in flight"
     );
     config.done(140, op.key(), OpResult::unlatched(true));
-    assert!(!waits(&mut config, Some((&normal, Some(view(true)))), 150));
+    assert!(!waits(
+        &mut config,
+        Some((&normal, Some(view(true)), false)),
+        150
+    ));
 }
 
 // ---- the sessions that wait, before a restart (m4-session-history D4) ----
@@ -1672,7 +1696,7 @@ impl LastWrites {
                     mode: Mode::Off,
                     ..self.config.boot_settings()
                 };
-                self.config.observe_user(now, &off, None);
+                self.config.observe_user(now, &off, None, false);
                 off_at_ms = u64::MAX;
             }
             // The restart's check, then the turn of the `config` task that it wakes.
@@ -1943,14 +1967,14 @@ impl RestartAfter {
                     then(&mut config, &mut live, now);
                 }
             }
-            config.observe_user(now, &live.settings, live.limit);
+            config.observe_user(now, &live.settings, live.limit, false);
             if now == check_at_ms {
                 let remaining_ms = wait.remaining_ms(now);
                 let check = wait.check(now, false, || {
                     let store = in_flight.is_some();
                     restart_allows_user_write(&mut config, now, remaining_ms, !self.read_only);
                     let limit = live.limit.map(|limit| SessionLimitView { limit, used: 0 });
-                    let latest = Some((&live.settings, limit));
+                    let latest = Some((&live.settings, limit, false));
                     let user_write = restart_waits_for_user_write(&mut config, latest, now);
                     let inputs = FlushInputs {
                         remaining_ms,
@@ -2130,17 +2154,17 @@ fn a_user_write_starts_before_a_restart_with_5_s_left_at_least() {
     ] {
         let mut config = ConfigManager::load(&[], [1, 2, 3]);
         let mut settings = config.boot_settings();
-        config.observe_user(0, &settings, None);
+        config.observe_user(0, &settings, None, false);
         store_due(&mut config, 0);
         settings.mode = Mode::Solar;
-        config.observe_user(0, &settings, None);
+        config.observe_user(0, &settings, None, false);
         store_due(&mut config, 0);
         settings.mode = Mode::Normal;
-        config.observe_user(now, &settings, None);
+        config.observe_user(now, &settings, None, false);
         restart_allows_user_write(&mut config, now, remaining_ms, ready);
         let case = format!("{remaining_ms} {ready} {start_ms}");
         // The check that gives the permission; the write may start later.
-        let holds = waits(&mut config, Some((&settings, None)), now);
+        let holds = waits(&mut config, Some((&settings, None, false)), now);
         assert_eq!(holds, ready && remaining_ms >= 5_000, "{case}");
         assert_eq!(config.poll_write(start_ms).is_some(), allowed, "{case}");
         if !allowed {

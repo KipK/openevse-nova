@@ -38,3 +38,21 @@ mod update_hold;
 mod wifi_join;
 mod wifi_scan;
 mod ws;
+
+/// The two widest sets of gates that can be closed together (`m5-manual-start` I8, proved by the
+/// random test of the core): every gate but the wait for a start, and that wait with every gate it
+/// can meet.
+pub fn widest_gate_sets() -> [evse_core::constraints::Gates; 2] {
+    use evse_core::constraints::{Gate, Gates};
+    let without = |excluded: &[Gate]| {
+        let mut gates = Gates::NONE;
+        for gate in Gate::ALL.into_iter().filter(|g| !excluded.contains(g)) {
+            gates.insert(gate);
+        }
+        gates
+    };
+    [
+        without(&[Gate::ManualStart]),
+        without(&[Gate::Rfid, Gate::Schedule]),
+    ]
+}

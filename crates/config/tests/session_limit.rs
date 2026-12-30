@@ -1,5 +1,6 @@
-//! The session limit in the user record (change `m2-session-limits`, spec `config`, design D6).
-//! L1.
+//! What the charger publishes beside the settings, in the user record: the session limit (change
+//! `m2-session-limits`, spec `config`, design D6) and the start given to a car
+//! (`m5-manual-start` D7). L1.
 //!
 //! Oracles: records are built by the independent builders of `common` (own CRC, own postcard
 //! encoding); the manager is driven against a real `Charger`, a fake
@@ -16,7 +17,7 @@ use charger_support::{flash::Stored, ChargerHarness};
 use common::*;
 use config::{
     decode, decode_user, decode_user_record, encode, ConfigManager, DecodeError, Op, OpResult,
-    Record, RecordKey, RecordStatus, Step, UserRecord, LIMIT_WRITE_DELAY_MS,
+    Record, RecordKey, RecordStatus, Step, SystemConfig, UserRecord, LIMIT_WRITE_DELAY_MS,
 };
 use evse_core::charger::{Command, LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -77,6 +78,7 @@ fn a_session_limit_is_stored_with_every_mode_and_temporary_limit() {
                     },
                     limit,
                     schedule: Schedule::default(),
+                    start_given: temporary.is_some(),
                 };
                 let bytes = encode(&Record::User(record)).expect("valid");
                 assert_eq!(decode_user_record(&bytes), Ok(record));
@@ -92,6 +94,7 @@ fn a_record_with_a_session_limit_has_the_expected_bytes() {
         settings: settings(Mode::Off, 12_000),
         limit: Some(energy_limit(10_000, 6_000, true)),
         schedule: Schedule::default(),
+        start_given: false,
     };
     let bytes = forged(true, 12_000, ENERGY, 10_000, 6_000, 1);
     assert_eq!(
@@ -131,6 +134,7 @@ fn scenario_limit_out_of_range_in_the_record() {
         settings: settings(Mode::Normal, 16_000),
         limit: Some(energy_limit(999, 0, false)),
         schedule: Schedule::default(),
+        start_given: false,
     });
     assert!(encode(&record).is_err());
 
@@ -245,6 +249,10 @@ impl Nova {
             meter: m.boot_session(),
             limit: m.boot_session_limit(),
         };
+        if m.system().wake.manual_start {
+            h.set_manual_start(true);
+            h.starts.stored_instead = Some(m.boot_start_given());
+        }
         h.restart_nova(m.boot_settings());
         h.start();
         let mut n = Nova {
@@ -283,7 +291,9 @@ impl Nova {
     fn observe(&mut self) {
         let settings = self.h.ch.state(self.h.now).settings;
         let limit = self.limit();
-        self.m.observe_user(self.h.now, &settings, limit);
+        let start_given = self.h.ch.start_given();
+        self.m
+            .observe_user(self.h.now, &settings, limit, start_given);
         let energy = self.h.ch.state(self.h.now).energy;
         let _ = self.m.observe_energy(self.h.now, self.h.now, &energy, None);
     }
@@ -453,7 +463,7 @@ fn a_reached_limit_holds_a_restart_while_it_is_not_stored() {
     // Before the mark as after it: the previous image reads it.
     let mut m = load(&commissioned());
     let settings = m.boot_settings();
-    m.observe_user(0, &settings, reached);
+    m.observe_user(0, &settings, reached, false);
     assert!(m.user_write_due(0));
     assert!(matches!(m.poll_write(0), Some(Step::Run(_))));
     m.done(0, RecordKey::User, OpResult::unlatched(false));
@@ -524,7 +534,7 @@ fn a_commissioning_keeps_the_session_limit() {
     let mut m = load(&claimed.into_iter().collect());
     m.image_confirmed();
     let limit = Some(energy_limit(10_000, 0, false));
-    m.observe_user(0, &m.boot_settings(), limit);
+    m.observe_user(0, &m.boot_settings(), limit, false);
     m.stage_installer(0, 32_000, 1).expect("valid maximum");
     let Some(Step::Run(Op::Write { key, bytes })) = m.poll_write(0) else {
         panic!("no write");
@@ -625,7 +635,7 @@ proptest! {
         let mut limit = m.boot_session_limit();
         let mut in_flight: Option<Vec<u8>> = None;
         let mut failed = false;
-        m.observe_user(now, &observed, limit);
+        m.observe_user(now, &observed, limit, false);
         for e in events {
             match e {
                 Event::Settings(mode, ma) => {
@@ -663,10 +673,10 @@ proptest! {
                     }
                 }
             }
-            m.observe_user(now, &observed, limit);
+            m.observe_user(now, &observed, limit, false);
         }
         observed.mode = Mode::Off;
-        m.observe_user(now, &observed, limit);
+        m.observe_user(now, &observed, limit, false);
         if let Some(bytes) = in_flight.take() {
             m.done(now, RecordKey::User, OpResult::unlatched(last_ok));
             failed = !last_ok;
@@ -795,4 +805,169 @@ proptest! {
             }
         }
     }
+}
+
+// ---- the manual start (`m5-manual-start` D7) ----
+
+/// [`commissioned`] with the option on.
+fn with_manual_start() -> Flash {
+    let mut system = SystemConfig::fail_safe(DEVICE_ID);
+    system.wake.manual_start = true;
+    let mut flash = commissioned();
+    flash.insert(
+        RecordKey::System as u8,
+        encode(&Record::System(system)).expect("valid").to_vec(),
+    );
+    flash
+}
+
+/// The option on and a car that has waited for longer than the minimum off time.
+fn waiting() -> Nova {
+    let mut n = Nova::boot_at(with_manual_start(), charging_car(), 0, true);
+    n.advance(40_000);
+    assert!(n.h.ch.state(n.h.now).closed.contains(Gate::ManualStart));
+    assert_eq!(n.writes.len(), 0, "nothing while it waits");
+    assert!(!n.stored().start_given);
+    n
+}
+
+#[test]
+fn scenario_power_cut_after_a_start() {
+    let mut n = waiting();
+    n.command(Command::Resume);
+    n.advance(2_000);
+    assert!(n.stored().start_given);
+    let mut n = n.power_cut();
+    n.advance(60_000);
+    assert_eq!(n.h.ctl.state, 0x03, "goes on by itself");
+    assert!(n.writes.is_empty(), "nothing while it does not change");
+}
+
+#[test]
+fn scenario_restart_right_after_a_start() {
+    let mut n = waiting();
+    n.h.command(Command::Resume).expect("accepted");
+    n.h.advance(100);
+    // The restart sees it before the writer has run.
+    n.observe();
+    assert!(n.m.user_write_due(n.h.now));
+    n.flush();
+    assert_eq!(n.writes.len(), 1);
+    assert_eq!(n.writes[0].0, n.h.now);
+    assert!(!n.m.user_write_due(n.h.now));
+    let mut n = n.power_cut();
+    n.advance(60_000);
+    assert_eq!(n.h.ctl.state, 0x03, "the charge goes on after it");
+}
+
+#[test]
+fn scenario_start_right_after_a_change_of_mode() {
+    let mut n = waiting();
+    n.command(Command::SetMode(Mode::Off));
+    n.command(Command::SetMode(Mode::Normal));
+    n.advance(2_000);
+    assert_eq!(n.stored().settings.mode, Mode::Normal);
+    let writes = n.writes.len();
+    let at = n.h.now;
+    n.command(Command::Resume);
+    assert_eq!(n.writes.len(), writes + 1, "past the floor of a mode");
+    assert_eq!(n.writes[writes].0, at);
+    assert!(n.stored().start_given);
+}
+
+#[test]
+fn a_start_takes_a_waiting_limit_with_it() {
+    let mut n = waiting();
+    n.command(Command::Resume);
+    n.advance(2_000);
+    n.set_limit(LimitValue::DurationS(7_200));
+    n.advance(1_000);
+    let writes = n.writes.len();
+    assert_eq!(n.stored().limit, None, "a limit alone waits");
+    let at = n.h.now;
+    n.unplug();
+    assert!(!n.stored().start_given, "the end of a start is written too");
+    assert!(n.writes[writes].0 < at + 15_000);
+}
+
+#[test]
+fn scenario_no_car_seen_yet() {
+    let mut ctl = charging_car();
+    let _lost = ctl.boot(0, false);
+    let mut n = Nova::boot_at(with_manual_start(), ctl, 0, true);
+    n.advance(1_000);
+    assert!(n.h.ctl.boot_locked);
+    n.command(Command::Resume);
+    assert!(!n.h.ch.state(n.h.now).closed.contains(Gate::ManualStart));
+    assert!(!n.h.ch.start_given());
+    assert!(n.writes.is_empty());
+    n.advance(60_000);
+    assert!(n.stored().start_given, "stored once the car is seen");
+    assert_eq!(n.writes.len(), 1);
+}
+
+#[test]
+fn scenario_write_failure_of_a_start() {
+    let mut m = load(&with_manual_start());
+    let settings = m.boot_settings();
+    m.observe_user(0, &settings, None, true);
+    let mut at = 0;
+    for _ in 0..3 {
+        assert!(m.user_write_due(at));
+        assert!(matches!(m.poll_write(at), Some(Step::Run(_))), "at {at}");
+        m.done(at, RecordKey::User, OpResult::unlatched(false));
+        assert!(m.warnings().settings_not_saved);
+        assert!(m.poll_write(at + 999).is_none());
+        at += 1_000;
+        assert_eq!(m.next_deadline_ms(), Some(at));
+    }
+    assert!(matches!(m.poll_write(at), Some(Step::Run(_))));
+    m.done(at, RecordKey::User, OpResult::unlatched(true));
+    assert!(!m.warnings().settings_not_saved);
+    assert!(!m.user_write_due(at));
+}
+
+/// The Off observed while the start is being written goes right after it.
+#[test]
+fn scenario_off_right_after_a_start() {
+    let mut m = load(&with_manual_start());
+    let settings = m.boot_settings();
+    m.observe_user(0, &settings, None, true);
+    assert!(matches!(m.poll_write(0), Some(Step::Run(_))));
+    let off = UserSettings {
+        mode: Mode::Off,
+        ..settings
+    };
+    m.observe_user(100, &off, None, true);
+    m.done(150, RecordKey::User, OpResult::unlatched(true));
+    let Some(Step::Run(Op::Write { bytes, .. })) = m.poll_write(150) else {
+        panic!("the Off is not written at once");
+    };
+    let record = decode_user_record(&bytes).expect("readable");
+    assert_eq!(
+        (record.settings.mode, record.start_given),
+        (Mode::Off, true)
+    );
+}
+
+#[test]
+fn scenario_unreadable_user_record_has_no_start() {
+    let mut flash = with_manual_start();
+    flash.insert(RecordKey::User as u8, vec![1, 0x80, 0]);
+    let m = load(&flash);
+    assert_eq!(m.boot_settings().mode, Mode::Off);
+    assert!(!m.boot_start_given());
+}
+
+#[test]
+fn a_factory_reset_drops_the_start() {
+    let mut m = load(&with_manual_start());
+    let settings = m.boot_settings();
+    m.observe_user(0, &settings, None, true);
+    m.factory_reset(0);
+    let Some(Step::Run(Op::Write { key, bytes })) = m.poll_write(0) else {
+        panic!("no Off");
+    };
+    assert_eq!(key, RecordKey::User);
+    assert!(!decode_user_record(&bytes).expect("readable").start_given);
 }

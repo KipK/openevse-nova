@@ -326,6 +326,7 @@ pub struct InstallerLedDoc {
 pub struct InstallerWakeDoc {
     pub wake_vehicle: bool,
     pub short_charge: bool,
+    pub manual_start: bool,
 }
 
 /// Body of `GET` and of a stored `PUT /installer/display-text`.

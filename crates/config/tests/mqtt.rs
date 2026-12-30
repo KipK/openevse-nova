@@ -908,7 +908,7 @@ fn the_off_goes_first_and_the_meter_last() {
         permanent_ma: 16_000,
         temporary: None,
     };
-    r.m.observe_user(0, &off, None);
+    r.m.observe_user(0, &off, None, false);
     let mut core1 = Core1::default();
     core1.reading(1, true);
     core1.count(60_000, 230_000 * 16_000);

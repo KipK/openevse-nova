@@ -264,7 +264,7 @@ impl Unit {
             mode,
             ..self.m.boot_settings()
         };
-        self.m.observe_user(self.now, &settings, None);
+        self.m.observe_user(self.now, &settings, None, false);
     }
 
     fn listed_wh(&self) -> Vec<u32> {

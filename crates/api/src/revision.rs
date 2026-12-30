@@ -110,6 +110,7 @@ pub fn system_digest(system: &SystemConfig) -> u64 {
     d.write_bool(system.display_off_at_rest);
     d.write_bool(system.wake.wake_vehicle);
     d.write_bool(system.wake.short_charge);
+    d.write_bool(system.wake.manual_start);
     d.finish()
 }
 

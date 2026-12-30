@@ -110,7 +110,9 @@ impl Unit {
     }
 
     fn observe(&mut self) {
-        self.r.m.observe_user(self.r.now, &self.live, self.limit);
+        self.r
+            .m
+            .observe_user(self.r.now, &self.live, self.limit, false);
     }
 
     /// Core 1 publishes, then every write that is due is made.
@@ -187,6 +189,7 @@ fn golden_user_record() {
         },
         limit: Some(energy_limit()),
         schedule: fields.value().expect("fits"),
+        start_given: false,
     };
     assert_eq!(
         bytes,
@@ -229,6 +232,7 @@ fn each_part_of_the_schedule_is_stored_alone() {
                 settings: user(Mode::Normal),
                 limit,
                 schedule: s.value().expect("fits"),
+                start_given: false,
             };
             let bytes = encode(&Record::User(record)).expect("valid").to_vec();
             assert_eq!(bytes, user_schedule_bytes(NORMAL, 16_000, stored, s));
@@ -407,6 +411,7 @@ fn scenario_pair_in_the_stored_record() {
             settings: user(Mode::Scheduled),
             limit: None,
             schedule,
+            start_given: false,
         };
         assert!(encode(&Record::User(record)).is_err());
     }
@@ -498,7 +503,7 @@ proptest! {
         let record = UserRecord {
             settings: user(mode),
             limit: limit.then(energy_limit),
-            schedule,
+            schedule, start_given: false,
         };
         let stored = user_schedule_bytes(
             if s.enabled { SCHEDULED } else { OFF },
@@ -576,6 +581,7 @@ fn with_window(random_start_min: u8) -> UserRecord {
             random_start_min,
             ..nights()
         },
+        start_given: false,
     }
 }
 
@@ -883,7 +889,7 @@ fn scenario_scheduled_stored_late_when_heap_is_low() {
     let slow = u.r.start();
     let changed = u.r.now + 50;
     u.live.mode = Mode::Scheduled;
-    u.r.m.observe_user(changed, &u.live, None);
+    u.r.m.observe_user(changed, &u.live, None, false);
     assert!(u.r.m.poll_write(changed).is_none(), "one store at a time");
     u.r.now += SLOW_MS;
     u.r.complete(&slow);
@@ -903,7 +909,7 @@ fn a_schedule_is_stored_while_the_limits_are_held() {
     let mut live = r.m.boot_settings();
     live.permanent_ma = 6_000;
     r.m.set_schedule(0, &nights()).expect("valid");
-    r.m.observe_user(0, &live, None);
+    r.m.observe_user(0, &live, None, false);
     r.now = LIMIT_WRITE_DELAY_MS;
     r.flush();
     assert_eq!(
@@ -922,7 +928,7 @@ fn a_commissioning_keeps_the_schedule() {
         ..m.boot_settings()
     };
     m.set_schedule(0, &nights()).expect("valid");
-    m.observe_user(0, &live, None);
+    m.observe_user(0, &live, None, false);
     m.stage_installer(0, 32_000, 1).expect("valid maximum");
     let Some(Step::Run(Op::Write { key, bytes })) = m.poll_write(0) else {
         panic!("no write");
@@ -1169,7 +1175,7 @@ proptest! {
         let mut limit = m.boot_session_limit();
         let mut in_flight: Option<Vec<u8>> = None;
         let mut failed = false;
-        m.observe_user(now, &live, limit);
+        m.observe_user(now, &live, limit, false);
         for e in events {
             match e {
                 Event::Mode(mode) => live.mode = mode,
@@ -1182,7 +1188,7 @@ proptest! {
                 Event::Confirm => m.image_confirmed(),
                 Event::Wait(ms) => {
                     now += ms;
-                    m.observe_user(now, &live, limit);
+                    m.observe_user(now, &live, limit, false);
                 }
                 Event::Poll => {
                     if let Some(step) = m.poll_write(now) {
@@ -1209,7 +1215,7 @@ proptest! {
 
         let schedule = *m.schedule();
         live.mode = target;
-        m.observe_user(now, &live, limit);
+        m.observe_user(now, &live, limit, false);
         if let Some(bytes) = in_flight.take() {
             m.done(now, RecordKey::User, OpResult::unlatched(last_ok));
             failed = !last_ok;

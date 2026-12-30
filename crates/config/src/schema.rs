@@ -34,10 +34,11 @@
 //!   another meaning, unit or type.
 //! - An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase
 //!   count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or
-//!   access. Three may be entries: the list of open pages, whose loss closes every page but
-//!   Schedule; a comfort limit on a session (time, energy, state of charge, range); and the random
+//!   access. Five may be entries: the list of open pages, whose loss closes every page but
+//!   Schedule; a comfort limit on a session (time, energy, state of charge, range); the random
 //!   start window of the schedule, which holds back the gate of the schedule and whose loss starts a
-//!   charge at the planned time.
+//!   charge at the planned time; the manual start option, whose loss gives back the automatic start;
+//!   and the start given to a car, whose loss makes it wait.
 //! - The fixed part and the entries that exist never change: no new field, variant or accepted value,
 //!   no wider or narrower range. An older image would find the whole record unreadable.
 //! - The order of the variants of an enum is part of the format, as the order of the fields is: a
@@ -166,6 +167,8 @@ entries! { RecordKey::User, version FIRST_VERSION, User<'_>, UserEntries {
     1 => vehicle_limit: Option<VehicleLimit> = None, if dropped "the charge goes on without this limit";
     /// The random start window of the schedule, min.
     2 => random_start_min: u8 = 0, if dropped "each charge starts at the planned time of its slot";
+    /// A car seen connected was started (`m5-manual-start` D4).
+    3 => start_given: bool = false, if dropped "the car waits for a new start";
 } }
 
 // ---- key 2: what the installer chose ----
@@ -251,6 +254,8 @@ entries! { RecordKey::System, version FIRST_VERSION, System<'_>, SystemEntries {
     7 => display_off_at_rest: bool = true, if dropped "the display goes dark at rest again";
     /// Wake after a failed start, then short charge at plug-in.
     8 => wake: (bool, bool) = (false, false), if dropped "both vehicle wake options are off";
+    /// A car charges only once started (`m5-manual-start` D7).
+    9 => manual_start: bool = false, if dropped "a car charges as soon as it is plugged in";
 } }
 
 // ---- key 4: the installer PIN ----
@@ -450,8 +455,11 @@ mod tests {
         assert_eq!(VehicleEntries::NUMBERS, NONE);
         // The open pages, whose loss closes every page but Schedule.
         assert_eq!(CredentialsEntries::NUMBERS, [1]);
-        // A limit on a session, which only stops a charge, and the random start window, without
-        // which a charge starts at its planned time.
-        assert_eq!(UserEntries::NUMBERS, [1, 2]);
+        // A limit on a session, which only stops a charge; the random start window, without
+        // which a charge starts at its planned time; the start given to a car, without which it
+        // waits.
+        assert_eq!(UserEntries::NUMBERS, [1, 2, 3]);
+        // The manual start option (9), without which a car charges when plugged in.
+        assert_eq!(SystemEntries::NUMBERS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 }

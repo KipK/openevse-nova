@@ -284,10 +284,14 @@ fn every_command_is_the_one_of_the_http_route() {
 /// The JSON of every refusal of the charger, and of the path to it, word for word.
 #[test]
 fn a_refusal_carries_the_members_of_the_http_answer() {
-    let mut all_gates = Gates::NONE;
-    for gate in Gate::ALL {
-        all_gates.insert(gate);
-    }
+    // The two widest sets of gates that can be closed together (`m5-manual-start` I8).
+    let without = |excluded: &[Gate]| {
+        let mut gates = Gates::NONE;
+        for gate in Gate::ALL.into_iter().filter(|g| !excluded.contains(g)) {
+            gates.insert(gate);
+        }
+        gates
+    };
     let mut lost = Gates::NONE;
     lost.insert(Gate::HeartbeatUnavailable);
     let rejected = |r| Outcome::Replied(Err(r));
@@ -368,9 +372,14 @@ fn a_refusal_carries_the_members_of_the_http_answer() {
         );
     }
     // The longest one, on the longest topic: far from the 1,024 B of a publish.
-    let longest = refusal_of(rejected(Rejected::GateClosed(all_gates)));
-    assert!(longest.ends_with(r#""schedule","rfid"]}"#), "{longest}");
-    assert!(longest.len() <= 320, "{}", longest.len());
+    for (excluded, last) in [
+        (&[Gate::ManualStart][..], r#""schedule","rfid"]}"#),
+        (&[Gate::Rfid, Gate::Schedule][..], r#""manual_start"]}"#),
+    ] {
+        let longest = refusal_of(rejected(Rejected::GateClosed(without(excluded))));
+        assert!(longest.ends_with(last), "{longest}");
+        assert!(longest.len() <= 320, "{}", longest.len());
+    }
 }
 
 /// The refusal of a command that got `outcome`.
@@ -506,7 +515,7 @@ fn follow(m: &mut ConfigManager, writes: &mut usize, house: &House) {
     let now = house.h.now;
     let state = house.h.ch.state(now);
     let limit = house.h.ch.session_limit().map(|v| v.limit);
-    m.observe_user(now, &state.settings, limit);
+    m.observe_user(now, &state.settings, limit, house.h.ch.start_given());
     while let Some(step) = m.poll_write(now) {
         if let Step::Run(op @ (Op::Write { .. } | Op::Erase { .. })) = step {
             *writes += usize::from(op.key() == RecordKey::User);
@@ -1564,4 +1573,58 @@ fn rfid_gate() -> Gates {
     let mut gates = Gates::NONE;
     gates.insert(Gate::Rfid);
     gates
+}
+
+// ---- m5-manual-start 3.3: "The charge enabled state" ----------------------------------------
+
+/// A car plugged in with the manual start on, past the minimum off time.
+fn waiting_for_a_start() -> Nova {
+    let mut nova = Nova::charging();
+    nova.house.h.set_manual_start(true);
+    nova.house.plug(false);
+    nova.house.run(60_000);
+    nova.house.plug(true);
+    nova.house.run(60_000);
+    assert!(nova.house.closed() == [Gate::ManualStart]);
+    nova
+}
+
+#[test]
+fn scenario_waiting_for_a_manual_start() {
+    let mut nova = waiting_for_a_start();
+    assert_eq!(nova.charge_enabled(), "OFF");
+    assert_eq!(nova.set("charge_enabled", "ON"), Fate::Accepted);
+    assert_eq!(nova.charge_enabled(), "ON");
+    assert_eq!(nova.refusal(), None);
+    nova.house.run(30_000);
+    assert!(nova.house.is_charging());
+}
+
+#[test]
+fn scenario_retained_start() {
+    let mut nova = waiting_for_a_start();
+    let from = nova.house.h.sent.len();
+    let topic = format!("{BASE}/set/charge_enabled");
+    assert_eq!(nova.receive(&topic, "ON", true), Fate::Settled);
+    nova.house.run(60_000);
+    assert_eq!(nova.charge_enabled(), "OFF");
+    assert!(nova.house.closed() == [Gate::ManualStart]);
+    assert_eq!(nova.house.h.index_of(from, "FE"), None);
+}
+
+/// Under the boot lock the presence is not known, and the start is accepted.
+#[test]
+fn scenario_start_with_an_unknown_presence() {
+    let mut nova = waiting_for_a_start();
+    nova.house.power_cut(60_000, 0, 0);
+    nova.house.run(5_000);
+    let (now, ch) = (nova.house.h.now, &nova.house.h.ch);
+    assert_eq!(ch.state(now).vehicle_connected, None);
+    assert_eq!(nova.charge_enabled(), "OFF");
+    // The session of the new run.
+    let rev = nova.gate.cells.rev();
+    nova.gate.commands.start_session(rev, true);
+    assert_eq!(nova.set("charge_enabled", "ON"), Fate::Accepted);
+    nova.house.run(60_000);
+    assert!(nova.house.is_charging());
 }

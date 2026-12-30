@@ -792,6 +792,17 @@ fn scenario_permission_missing() {
     assert_eq!(rig.payload(Topic::ChargeEnabled), "None");
 }
 
+/// `m5-manual-start`, "Waiting for a manual start": the switch can ask for On.
+#[test]
+fn scenario_waiting_for_a_manual_start() {
+    let mut rig = Rig::new();
+    rig.snapshot.state.closed.insert(Gate::ManualStart);
+    assert_eq!(rig.payload(Topic::ChargeEnabled), "OFF");
+    assert_eq!(rig.payload(Topic::ClosedGates), "manual_start");
+    rig.snapshot.state.status = ChargeStatus::Unknown;
+    assert_eq!(rig.payload(Topic::ChargeEnabled), "None");
+}
+
 /// `m4-mqtt-badge-access`, "Start without a badge allowed", "Reader failed" and "Free access".
 #[test]
 fn scenario_topics_of_the_access_by_badge() {

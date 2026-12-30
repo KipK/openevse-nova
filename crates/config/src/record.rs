@@ -54,15 +54,18 @@ pub struct UserRecord {
     pub settings: UserSettings,
     pub limit: Option<SessionLimit>,
     pub schedule: Schedule,
+    /// The start given to the car that is connected (`Charger::start_given`).
+    pub start_given: bool,
 }
 
-/// Without a session limit nor a schedule.
+/// Without a session limit, a schedule nor a start.
 impl From<UserSettings> for UserRecord {
     fn from(settings: UserSettings) -> UserRecord {
         UserRecord {
             settings,
             limit: None,
             schedule: Schedule::default(),
+            start_given: false,
         }
     }
 }
@@ -729,6 +732,7 @@ fn encode_user(u: &UserRecord) -> Result<RecordBytes, FieldError> {
     let entries = UserEntries {
         vehicle_limit,
         random_start_min: u.schedule.random_start_min,
+        start_given: u.start_given,
     };
     codec::encode_despite_entries(&stored, &entries, validated, readable)
 }
@@ -804,6 +808,7 @@ pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
     let UserEntries {
         vehicle_limit,
         random_start_min,
+        start_given,
     } = entries;
     let vehicle_limit = vehicle_limit.map(SessionLimit::from);
     if let Some(limit) = &vehicle_limit {
@@ -856,6 +861,7 @@ pub fn decode_user_record(bytes: &[u8]) -> Result<UserRecord, DecodeError> {
             zone,
             random_start_min,
         },
+        start_given,
     };
     validate_user_record(&record).map_err(DecodeError::Invalid)?;
     Ok(record)
@@ -957,6 +963,7 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
         },
         display_off_at_rest: s.display_off_at_rest,
         wake: (s.wake.wake_vehicle, s.wake.short_charge),
+        manual_start: s.wake.manual_start,
     };
     codec::encode(&stored, &entries)
 }
@@ -998,8 +1005,7 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
         wake: WakeOptions {
             wake_vehicle,
             short_charge,
-            // The entry comes with the storage group of `m5-manual-start`.
-            manual_start: false,
+            manual_start: entries.manual_start,
         },
         led,
         display_text,

@@ -134,6 +134,9 @@ enum Action {
     Schedule(usize),
     /// A restart waits: user writes are due at once for this long.
     RestartWaits(u64),
+    /// Core 1 publishes this start (`m5-manual-start`): the model has no controller link, so the
+    /// charger cannot give one.
+    Start(bool),
 }
 
 fn action() -> impl Strategy<Value = Action> {
@@ -173,6 +176,7 @@ fn action() -> impl Strategy<Value = Action> {
         3 => (any::<bool>(), prop_oneof![Just(300u32), 0u32..=3_600], 5u32..=600)
             .prop_map(|(on, hold, delay)| Action::Solar(on, hold, delay)),
         2 => (0u64..=5_000).prop_map(Action::RestartWaits),
+        5 => any::<bool>().prop_map(Action::Start),
     ]
 }
 
@@ -288,12 +292,15 @@ fn installer_value(bytes: &[u8]) -> Option<u32> {
 }
 
 fn user_value(bytes: &[u8]) -> Option<UserSettings> {
-    user_fields(bytes).map(|(settings, _)| settings)
+    user_fields(bytes).map(|(settings, ..)| settings)
 }
 
-/// The settings and the number of the schedule of a user record (this model has no session limit).
+/// Entry 3 of the user record, set: the only entry that this model writes after the fixed part.
+const STARTED: [u8; 4] = [3, 1, 0, 1];
+
+/// The settings, the number of the schedule and the start of a user record (this model has no session limit).
 /// Mode Scheduled without a schedule that is on is no record.
-fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
+fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize, bool)> {
     let mut p = payload(1, bytes)?;
     let mode = match take_varint(&mut p)? {
         0 => Mode::Normal,
@@ -327,6 +334,10 @@ fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
     let [0, rest @ ..] = p else {
         return None;
     };
+    let (rest, start) = match rest.strip_suffix(&STARTED) {
+        Some(fixed) => (fixed, true),
+        None => (rest, false),
+    };
     let number = (0..SCHEDULES).find(|i| common::schedule_payload(&schedule(*i)) == rest)?;
     if mode == Mode::Scheduled && !schedule(number).enabled {
         return None;
@@ -336,7 +347,7 @@ fn user_fields(bytes: &[u8]) -> Option<(UserSettings, usize)> {
         permanent_ma: permanent as u32,
         temporary,
     };
-    Some((settings, number))
+    Some((settings, number, start))
 }
 
 /// INV9: a whole user record in mode Scheduled has a schedule that is on. A torn one has no check.
@@ -467,6 +478,8 @@ struct Sim {
     schedule: usize,
     /// Core 1 publishes mode Scheduled in the place of the charger's.
     scheduled: bool,
+    /// The start that core 1 publishes.
+    start: bool,
 }
 
 fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
@@ -478,13 +491,15 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
     let mut ch = Charger::new(m.charger_config(), m.boot_settings());
     ch.handle_tick(now);
     check_boot(&flash, &m, &ch, now, allowed);
-    let schedule = match parse(&flash, 1, user_fields) {
-        Parsed::Valid((u, number)) => {
+    // I4: the start of the last completed write.
+    let (schedule, start) = match parse(&flash, 1, user_fields) {
+        Parsed::Valid((u, number, start)) => {
             allowed.users_written.push(u);
-            number
+            (number, start)
         }
-        _ => 0,
+        _ => (0, false),
     };
+    assert_eq!(m.boot_start_given(), start);
     let installer_at_boot = parse(&flash, 2, installer_fields);
     let settings = match installer_at_boot {
         Parsed::Valid(i) => i.settings,
@@ -514,6 +529,7 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         marked: false,
         schedule,
         scheduled: false,
+        start,
     }
 }
 
@@ -535,7 +551,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
         _ => 0,
     };
     let mut expect = match (user, installer) {
-        (Parsed::Valid((u, _)), _) => u,
+        (Parsed::Valid((u, ..)), _) => u,
         (Parsed::Absent, Parsed::Absent) => UserSettings {
             mode: Mode::Normal,
             permanent_ma: 6_000,
@@ -562,7 +578,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
     let st = ch.state(now);
     assert_eq!(st.settings, expect, "flash {flash:?}");
     let number = match user {
-        Parsed::Valid((_, number)) => number,
+        Parsed::Valid((_, number, _)) => number,
         _ => 0,
     };
     assert_eq!(Some(*m.schedule()), schedule(number).value());
@@ -639,7 +655,7 @@ fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed:
 fn op_kind(op: &Op) -> &'static str {
     match op {
         Op::Write { key, bytes } => match key {
-            RecordKey::User if user_fields(bytes).is_some_and(|(_, number)| number > 0) => {
+            RecordKey::User if user_fields(bytes).is_some_and(|(_, number, _)| number > 0) => {
                 "write user with a schedule"
             }
             RecordKey::User => "write user",
@@ -757,7 +773,7 @@ impl Sim {
         if !allowed.settings_seen.contains(&s) {
             allowed.settings_seen.push(s);
         }
-        self.m.observe_user(self.now, &s, None);
+        self.m.observe_user(self.now, &s, None, self.start);
         // Ignored while a factory reset runs; a snapshot seen twice is stale, also harmless.
         let _ = self
             .m
@@ -800,8 +816,10 @@ impl Sim {
                 );
             }
             RecordKey::User => {
-                let (u, number) = user_fields(bytes).expect("valid user record, no pair");
+                let (u, number, start) = user_fields(bytes).expect("valid user record, no pair");
                 assert_eq!(number, self.schedule, "schedule");
+                // A factory reset carries none.
+                assert_eq!(start, self.start && !self.m.is_resetting(), "start");
                 // Mode Scheduled is written as Off when the schedule beside it is not on.
                 let reduced = u.mode == Mode::Off && !schedule(number).enabled;
                 let from =
@@ -1271,6 +1289,12 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 }
                 sim.write(0, &mut allowed)
             }
+            Action::Start(start) => {
+                if !sim.m.is_resetting() {
+                    sim.start = start;
+                }
+                sim.write(0, &mut allowed)
+            }
             Action::RestartWaits(ms) => {
                 sim.m.restart_allows_user_write(Some(sim.now + ms));
                 sim.write(0, &mut allowed)
@@ -1278,9 +1302,16 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
             Action::Flush(n) => sim.write(n, &mut allowed),
             Action::Advance(ms, n) => sim.advance(ms, n, &mut allowed),
             Action::PowerCut(outcome) => {
+                let stored_start = stored_start(&sim.flash);
                 let (next, cut) = sim.power_cut(outcome, &mut allowed);
                 sim = next;
                 if let Some(op) = cut {
+                    if op_start(&op).is_some_and(|start| start != stored_start) {
+                        *coverage
+                            .borrow_mut()
+                            .entry(("write a change of start", outcome))
+                            .or_default() += 1;
+                    }
                     *coverage
                         .borrow_mut()
                         .entry((op_kind(&op), outcome))
@@ -1300,8 +1331,28 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
             assert!(!sim.m.warnings().energy_meter_unreadable);
         }
     }
+    // Once writes succeed again, the start in force reaches the flash.
+    sim.failing.clear();
+    if !sim.m.is_resetting() && !sim.advance(40_000, 100, &mut allowed) {
+        assert_eq!(stored_start(&sim.flash), sim.start, "{:?}", sim.flash);
+    }
     // A final cut checks the state the sequence left.
     let _ = sim.power_cut(Outcome::Dropped, &mut allowed);
+}
+
+fn stored_start(flash: &Flash) -> bool {
+    matches!(parse(flash, 1, user_fields), Parsed::Valid((.., true)))
+}
+
+/// The start that a write of the user record holds.
+fn op_start(op: &Op) -> Option<bool> {
+    match op {
+        Op::Write {
+            key: RecordKey::User,
+            bytes,
+        } => user_fields(bytes).map(|(.., start)| start),
+        _ => None,
+    }
 }
 
 /// A case the random one found: a decrease that was never saved (the installer write failed)
@@ -1340,6 +1391,7 @@ fn scenario_random_power_cuts() {
     let kinds = [
         "write user",
         "write user with a schedule",
+        "write a change of start",
         "write installer",
         "write installer with solar",
         "write system",

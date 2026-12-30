@@ -41,11 +41,16 @@ Each value has its own topic under `<base>/`. The payload is raw text, never JSO
   `12345 22:00-06:00,67 00:00-00:00`. Without any slot: `none`.
 
 `charge_enabled` is `OFF` while only a resume, a permission, or leaving mode Off, lets the car
-charge: mode `off`, a user pause, a reached session limit, or
-a badge needed (`rfid` in `closed_gates`). It is `ON` otherwise, also while Nova waits by itself
-(another closed gate, minimum off time, schedule, sun). While `status` is `fault` or `disabled` there
+charge: mode `off`, a user pause, a reached session limit, a badge needed (`rfid` in
+`closed_gates`), or a wait for a manual start (`manual_start` in `closed_gates`). It is `ON`
+otherwise, also while Nova waits by itself (another closed gate, minimum off time, schedule, sun). While `status` is `fault` or `disabled` there
 is no pause reason: a user pause then reads `ON`. While a badge is needed, `ON` is
 refused (`gate_closed`) unless the installer allowed starting without a badge.
+
+With the manual start on (`manual_start` of `installer/wake`), a car waits in mode Normal until it is
+started, and a live `ON` on `charge_enabled` starts it, as the resume of the API does. It is accepted
+while `vehicle_connected` is `None` too, and refused (`gate_closed`) once no vehicle is known to be
+connected. A retained `ON` is ignored, as every retained command.
 
 `rfid` and `remote_start` are the members of the same name in `GET /api/v1/state`. While a badge is
 needed, an `ON` on `charge_enabled` stands for one only when `remote_start` is `ON`, `rfid` is

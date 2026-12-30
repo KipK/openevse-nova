@@ -282,10 +282,11 @@ fn every_error_fits_the_error_buffer() {
         let reply = render::error(e, &mut buf).unwrap_or_else(|_| panic!("{code} fits"));
         assert!(reply.len < ERROR_BUF);
     }
-    // The widest: every gate named.
-    let all = gates(&Gate::ALL);
-    let mut buf = [0u8; ERROR_BUF];
-    render::error(ApiError::GateClosed(all), &mut buf).expect("all gates fit");
+    // The widest: every gate of each set that can be closed together.
+    for set in crate::widest_gate_sets() {
+        let mut buf = [0u8; ERROR_BUF];
+        render::error(ApiError::GateClosed(set), &mut buf).expect("the gates fit");
+    }
 }
 
 #[test]

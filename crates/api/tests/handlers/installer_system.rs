@@ -147,9 +147,9 @@ const INVALID_BODY: &str = r#"{"error":{"code":"invalid_body"}}"#;
 #[test]
 fn scenario_wake_options_stored() {
     let mut rig = rig();
-    let off = r#"{"wake_vehicle":false,"short_charge":false}"#;
+    let off = r#"{"wake_vehicle":false,"short_charge":false,"manual_start":false}"#;
     assert_eq!(get_part(&mut rig, WAKE).body, off);
-    let body = r#"{"wake_vehicle":true,"short_charge":false}"#;
+    let body = r#"{"wake_vehicle":true,"short_charge":false,"manual_start":true}"#;
     let ex = put_wake(&mut rig, body, true);
     sample("InstallerWake", "stored", &ex);
     assert_eq!((ex.status, ex.body.as_str()), (200, body));
@@ -157,6 +157,7 @@ fn scenario_wake_options_stored() {
     assert_eq!((ex.status, ex.body.as_str()), (200, body));
     let mut expected = stored_system();
     expected.wake.wake_vehicle = true;
+    expected.wake.manual_start = true;
     assert_eq!(stored(&rig), expected);
     assert_eq!(rig.config.system(), &expected);
 }
@@ -164,7 +165,7 @@ fn scenario_wake_options_stored() {
 #[test]
 fn scenario_wake_options_write_failed() {
     let mut rig = rig();
-    let body = r#"{"wake_vehicle":false,"short_charge":true}"#;
+    let body = r#"{"wake_vehicle":false,"short_charge":true,"manual_start":true}"#;
     let ex = put_wake(&mut rig, body, false);
     assert_eq!(
         (ex.status, ex.body.as_str()),
@@ -175,14 +176,17 @@ fn scenario_wake_options_write_failed() {
 }
 
 #[test]
-fn wake_options_require_exactly_two_booleans() {
+fn wake_options_require_exactly_three_booleans() {
     let mut rig = rig();
     for body in [
-        r#"{"wake_vehicle":true}"#,
-        r#"{"short_charge":false}"#,
-        r#"{"wake_vehicle":1,"short_charge":true}"#,
-        r#"{"wake_vehicle":true,"short_charge":null}"#,
-        r#"{"wake_vehicle":true,"short_charge":false,"hostname":"x"}"#,
+        // Scenario "Field missing".
+        r#"{"wake_vehicle":true,"short_charge":false}"#,
+        r#"{"wake_vehicle":true,"manual_start":false}"#,
+        r#"{"short_charge":false,"manual_start":false}"#,
+        r#"{"wake_vehicle":1,"short_charge":true,"manual_start":false}"#,
+        r#"{"wake_vehicle":true,"short_charge":null,"manual_start":false}"#,
+        r#"{"wake_vehicle":true,"short_charge":false,"manual_start":"on"}"#,
+        r#"{"wake_vehicle":true,"short_charge":false,"manual_start":false,"hostname":"x"}"#,
     ] {
         let ex = put_wake(&mut rig, body, true);
         assert_eq!((ex.status, ex.body.as_str()), (400, INVALID_BODY), "{body}");

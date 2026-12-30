@@ -5,6 +5,7 @@ use api::command::{render_outcome, Outcome};
 use api::queue::{Slots, SLOTS};
 use api::route::Call;
 use evse_core::charger::{Accepted, Command, LimitValue, Mode};
+use evse_core::constraints::{Gate, Gates};
 
 use crate::charger_support::{by_nova, ChargerHarness};
 use crate::contract::assert_declared;
@@ -61,7 +62,7 @@ fn scenario_user_lowers_the_limit_during_a_charge() {
         "permanent_limit_lowered",
     );
     let rev = h.ch.state(h.now).settings_rev;
-    assert_eq!(ex.status, 200);
+    assert_eq!(ex.status, 200, "{}", ex.body);
     assert_ne!(rev, rev_before, "the command changed the settings");
     assert_eq!(ex.body, accepted_body(rev));
     h.advance(2000);
@@ -78,7 +79,7 @@ fn scenario_mode_off() {
         r#"{"mode": "off"}"#,
         "mode_off",
     );
-    assert_eq!(ex.status, 200);
+    assert_eq!(ex.status, 200, "{}", ex.body);
     h.advance(5000);
     let s = h.ch.state(h.now);
     assert_eq!(s.settings.mode, Mode::Off);
@@ -192,6 +193,58 @@ fn scenario_resume_with_a_closed_gate() {
     );
     h.advance(5000);
     assert!(h.control_frames_from(from).is_empty(), "no `$FE`");
+}
+
+/// `m5-manual-start`, "Start over HTTP": a resume is the start.
+#[test]
+fn scenario_start_over_http() {
+    let mut h = charging(16_000);
+    h.set_manual_start(true);
+    plug(&mut h, false);
+    plug(&mut h, true);
+    let state = h.ch.state(h.now);
+    let mut only = Gates::NONE;
+    only.insert(Gate::ManualStart);
+    assert_eq!(state.closed, only);
+    let ex = post(&mut h, "/api/v1/commands/resume", "{}", "manual_start");
+    assert_eq!(ex.status, 200, "{}", ex.body);
+    assert!(!h.ch.state(h.now).closed.contains(Gate::ManualStart));
+}
+
+/// "No car": the absence is known.
+#[test]
+fn scenario_start_without_a_car() {
+    let mut h = charging(16_000);
+    h.set_manual_start(true);
+    plug(&mut h, false);
+    let ex = post(
+        &mut h,
+        "/api/v1/commands/resume",
+        "{}",
+        "gate_closed_manual",
+    );
+    assert_eq!(ex.status, 409);
+    assert_eq!(
+        ex.body,
+        r#"{"error":{"code":"gate_closed","gates":["manual_start"]}}"#
+    );
+    plug(&mut h, true);
+    assert!(
+        h.ch.state(h.now).closed.contains(Gate::ManualStart),
+        "waits"
+    );
+}
+
+/// The car comes or goes, and a minute passes.
+fn plug(h: &mut ChargerHarness, there: bool) {
+    h.ctl.awake_state = if there { 0x03 } else { 0x01 };
+    // The controller tells of the car while it sleeps too.
+    h.ctl.ev_flag = there;
+    if matches!(h.ctl.state, 0x01..=0x03) {
+        let at = h.ctl.wake_by_itself(h.now);
+        h.inject(&at);
+    }
+    h.advance(60_000);
 }
 
 #[test]

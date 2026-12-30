@@ -215,6 +215,7 @@ fn user_with(mode: Mode, limit: Option<SessionLimit>) -> UserRecord {
         },
         limit,
         schedule: Schedule::default(),
+        start_given: false,
     }
 }
 
@@ -324,7 +325,7 @@ fn an_older_image_drops_the_vehicle_limit_only() {
     let after = decode_user_record(&user).expect("readable");
     assert_eq!(after, user_with(Mode::Off, None));
     // An entry that this image does not know shows the same rule here.
-    let unknown = [car_limit_entry((0, 80, true, true)), entry(3, &[1])].concat();
+    let unknown = [car_limit_entry((0, 80, true, true)), entry(4, &[1])].concat();
     let read = decode(RecordKey::User, &with_entries(&user, &unknown)).expect("readable");
     assert_eq!(encode(&read).expect("valid").as_slice(), bytes);
 }
@@ -647,6 +648,7 @@ impl Nova {
             now,
             &state.settings,
             self.h.ch.session_limit().map(|v| v.limit),
+            false,
         );
         let _ = m.observe_energy(now, now, &state.energy, None);
         self.rig.now = now;
@@ -784,13 +786,15 @@ fn an_invalid_vehicle_limit_is_left_out_alone_and_is_not_said_to_be_stored() {
     ] {
         let mut rig = Rig::marked(installed());
         rig.m.set_schedule(rig.now, &schedule).expect("valid");
-        rig.m.observe_user(rig.now, &settings, Some(limit(invalid)));
+        rig.m
+            .observe_user(rig.now, &settings, Some(limit(invalid)), false);
         rig.flush();
         assert_eq!(rig.ops, [RecordKey::User], "the Off, at once: {invalid:?}");
         let mut expected = UserRecord {
             settings,
             limit: None,
             schedule,
+            start_given: false,
         };
         let read = |rig: &Rig| decode_user_record(&rig.flash[&1]);
         assert_eq!(read(&rig), Ok(expected), "{invalid:?}");
@@ -798,13 +802,14 @@ fn an_invalid_vehicle_limit_is_left_out_alone_and_is_not_said_to_be_stored() {
 
         // It is not written over and over.
         rig.now += 600_000;
-        rig.m.observe_user(rig.now, &settings, Some(limit(invalid)));
+        rig.m
+            .observe_user(rig.now, &settings, Some(limit(invalid)), false);
         rig.flush();
         assert_eq!(rig.ops.len(), 1, "{invalid:?}");
 
         // A valid one is stored like any other, and the warning ends.
         let valid = Some(limit(LimitValue::SocPct(80)));
-        rig.m.observe_user(rig.now, &settings, valid);
+        rig.m.observe_user(rig.now, &settings, valid, false);
         assert!(rig.m.user_write_pending());
         rig.now += LIMIT_WRITE_DELAY_MS;
         rig.flush();

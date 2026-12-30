@@ -598,10 +598,7 @@ fn the_worst_case_state_frame_fits_the_frame_buffer() {
 }
 
 fn all_event_kinds() -> Vec<(&'static str, EventKind)> {
-    let mut gates = Gates::NONE;
-    for g in Gate::ALL {
-        gates.insert(g);
-    }
+    let [gates, _] = crate::widest_gate_sets();
     let mut one = Gates::NONE;
     one.insert(Gate::ModeOff);
     vec![
@@ -723,6 +720,23 @@ fn every_event_kind_renders_within_320_bytes_and_is_written_as_a_contract_sample
         assert!(len <= 320, "{case}: {len} bytes");
         let body = std::str::from_utf8(&buf[..len]).expect("UTF-8");
         write("WsEvent", case, &ex(body));
+    }
+    // The other set of gates that can be closed together, with the wait for a start.
+    let [_, waiting] = crate::widest_gate_sets();
+    for kind in [
+        EventKind::Gates(waiting),
+        EventKind::Button {
+            long_press: true,
+            action: ButtonAction::ResumeRefused(waiting),
+        },
+    ] {
+        let ev = Event {
+            seq: u32::MAX,
+            at_ms: 0,
+            kind,
+        };
+        let len = render_event(&ev, u64::MAX, &mut [0u8; 384]).expect("fits");
+        assert!(len <= 320, "{len} bytes");
     }
 }
 
@@ -1032,7 +1046,7 @@ fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() 
 /// Names of the fields of the installer documents (`installer/limits`, `installer/system`,
 /// `installer/energy`) that must never reach the open stream (I14). `energy.total_wh` of the
 /// state is not one: the state carries the meter, not the controller's total or the import.
-const INSTALLER_FIELDS: [&str; 28] = [
+const INSTALLER_FIELDS: [&str; 29] = [
     "max_current_ma",
     "phases",
     "phases_defaulted",
@@ -1061,6 +1075,7 @@ const INSTALLER_FIELDS: [&str; 28] = [
     "off_at_rest",
     "wake_vehicle",
     "short_charge",
+    "manual_start\":",
 ];
 
 #[test]

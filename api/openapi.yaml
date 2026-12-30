@@ -826,6 +826,12 @@ paths:
         mode Scheduled. In mode Scheduled a resume is also accepted when the `schedule` gate is the
         only closed one: the charge then waits for the next slot. A reached session limit does not
         refuse a resume: an accepted resume removes a reached limit; one still counting stays.
+
+        While a car waits for a manual start (gate `manual_start`), a resume is the start. It is
+        accepted unless the car is known absent (409 `gate_closed` naming `manual_start`) or another
+        gate refuses it. The minimum off time and a permitted current under 6000 mA do not refuse
+        it: the charge begins once they allow it. A start given without a car seen ends after 60 s
+        unless one is seen.
       security: []
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -4281,21 +4287,21 @@ paths:
     get:
       tags: [installer]
       operationId: getInstallerWake
-      summary: Read the vehicle wake options
+      summary: Read the vehicle options
       description: Requires a session unless the Vehicle page is open. Independent of MQTT.
       security:
         - bearerAuth: []
         - {}
       responses:
         "200":
-          description: The stored options, both off by default.
+          description: The stored options, all off by default.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/InstallerWake"
               examples:
                 defaults:
-                  value: {wake_vehicle: false, short_charge: false}
+                  value: {wake_vehicle: false, short_charge: false, manual_start: false}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4305,9 +4311,9 @@ paths:
     put:
       tags: [installer]
       operationId: putInstallerWake
-      summary: Set the vehicle wake options
+      summary: Set the vehicle options
       description: |
-        Requires a session unless the Vehicle page is open. Stores both options together and keeps
+        Requires a session unless the Vehicle page is open. Stores the three options together and keeps
         the other system settings. A change applies without a restart and increases
         `installer.system_rev`. The options themselves never appear on the stream.
       security:
@@ -4321,10 +4327,10 @@ paths:
               $ref: "#/components/schemas/InstallerWake"
             examples:
               stored:
-                value: {wake_vehicle: true, short_charge: false}
+                value: {wake_vehicle: true, short_charge: false, manual_start: false}
               invalid_missing:
-                summary: Both options are required
-                value: {wake_vehicle: true}
+                summary: All three options are required
+                value: {wake_vehicle: true, short_charge: false}
       responses:
         "200":
           description: The stored options.
@@ -4334,7 +4340,7 @@ paths:
                 $ref: "#/components/schemas/InstallerWake"
               examples:
                 stored:
-                  value: {wake_vehicle: true, short_charge: false}
+                  value: {wake_vehicle: true, short_charge: false, manual_start: false}
         "400":
           $ref: "#/components/responses/InvalidBody"
         "401":
@@ -8099,12 +8105,15 @@ components:
         `scheduled` = charge in the slots of the schedule.
     Gate:
       type: string
-      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit, schedule, rfid]
+      enum: [mode_off, controller_fault, heartbeat_unavailable, unsupported_controller, installer_config_invalid, below_minimum, firmware_update, session_limit, schedule, rfid, manual_start]
       description: |
         A permission gate. Charging runs only when every gate is open. `session_limit` is closed
         once the session limit is reached. `schedule` is closed in mode Scheduled while Nova waits
         for a slot: outside every slot, goal reached, or time unknown, and the sun does not decide.
-        `rfid` is closed while a badge is required and no permission was given.
+        `rfid` is closed while a badge is required and no permission was given. `manual_start` is
+        closed while the option `manual_start` of `installer/wake` is on, in mode Normal with no
+        badge required, until a start is given to the car: a resume, or a short press on a front
+        button that Nova owns. It is never closed together with `rfid` or `schedule`.
     CapSource:
       type: string
       enum: [comms_loss, cable, controller_max, installer, user, load_shedding, solar]
@@ -8881,6 +8890,8 @@ components:
             stale (older than 3 status polls), or Nova's charger snapshot is older than its maximum
             age (then `measurements.current_ma` and `power_w` are `stale` too). Also `null` during
             a switch-off, when the controller no longer reads the pilot.
+            With the option `manual_start` of `installer/wake` on and no badge required, it is
+            also `null` instead of `false` while the controller shows its boot lock.
         vehicle_wake:
           type: [string, "null"]
           enum: [waking, no_answer, short, null]
@@ -9628,7 +9639,7 @@ components:
     InstallerWake:
       type: object
       additionalProperties: false
-      required: [wake_vehicle, short_charge]
+      required: [wake_vehicle, short_charge, manual_start]
       properties:
         wake_vehicle:
           type: boolean
@@ -9642,6 +9653,14 @@ components:
           description: |
             When a vehicle arrives during a wait for sun or a slot, allow up to 30 s of charging
             at up to 8 A per phase, even from the grid. Other limits and stops still apply.
+        manual_start:
+          type: boolean
+          default: false
+          description: |
+            A car charges in mode Normal only once a start is given to it (a resume, or a short
+            press on a front button that Nova owns), until it is unplugged. No effect while a badge
+            is required. A charge under way when it is turned on goes on; turning it off lets a
+            waiting car charge.
     InstallerLed:
       type: object
       additionalProperties: false

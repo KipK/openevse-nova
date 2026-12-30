@@ -3,10 +3,10 @@ mod common;
 use common::*;
 use config::{
     charger_config, decode, decode_credentials, decode_energy, decode_installer,
-    decode_provisioning, decode_system, decode_user, encode, max_record_len, validate_installer,
-    validate_vehicle, Bounds, Credentials, DecodeError, EnergyRecord, FieldError, Pages, PinRecord,
-    Provisioning, Record, RecordKey, Secret, SystemConfig, SystemInput, SystemView, UserRecord,
-    VehicleInput, MAX_RECORD_LEN,
+    decode_provisioning, decode_system, decode_user, decode_user_record, encode, max_record_len,
+    validate_installer, validate_vehicle, Bounds, Credentials, DecodeError, EnergyRecord,
+    FieldError, Pages, PinRecord, Provisioning, Record, RecordKey, Secret, SystemConfig,
+    SystemInput, SystemView, UserRecord, VehicleInput, MAX_RECORD_LEN,
 };
 use evse_core::charger::{
     LimitValue, Mode, SessionLimit, TemporarySetting, UserSettings, WakeOptions,
@@ -500,6 +500,31 @@ fn the_display_that_stays_lit_is_one_entry() {
     let bytes = encode(&Record::System(s.clone())).expect("valid").to_vec();
     assert_eq!(bytes, with_entries(&earlier_system(), &entry(7, &[0])));
     assert_eq!(decode_system(&bytes), Ok(s));
+}
+
+#[test]
+fn scenario_manual_start_option_of_an_earlier_record() {
+    let mut system = decode_system(&earlier_system()).unwrap();
+    assert!(!system.wake.manual_start, "off");
+    system.wake.manual_start = true;
+    let bytes = encode(&Record::System(system.clone())).unwrap();
+    assert_eq!(
+        bytes.to_vec(),
+        with_entries(&earlier_system(), &entry(9, &[1]))
+    );
+    assert_eq!(decode_system(&bytes), Ok(system));
+}
+
+/// Without the entry, as an older image writes the record: the car waits for a new start.
+#[test]
+fn scenario_start_dropped_by_an_older_image() {
+    let earlier = golden("user_80.bin");
+    let mut user = decode_user_record(&earlier).unwrap();
+    assert!(!user.start_given);
+    user.start_given = true;
+    let bytes = encode(&Record::User(user)).unwrap();
+    assert_eq!(bytes.to_vec(), with_entries(&earlier, &entry(3, &[1])));
+    assert_eq!(decode_user_record(&bytes), Ok(user));
 }
 
 #[test]
@@ -1043,7 +1068,7 @@ fn worst_case_system_record_fits_in_the_limit() {
         wake: WakeOptions {
             wake_vehicle: true,
             short_charge: true,
-            manual_start: false,
+            manual_start: true,
         },
         display_text: DisplayText::Fr,
         display_off_at_rest: false,
@@ -1092,6 +1117,7 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
             random_start_min: 60,
             ..schedule.value().expect("fits")
         },
+        start_given: true,
     };
     let user_with_a_car_limit = UserRecord {
         limit: Some(SessionLimit {
@@ -1128,8 +1154,8 @@ fn scenario_off_always_fits_and_so_does_every_other_largest_record() {
         session_started_at_s: u32::MAX,
     };
     for (record, most) in [
-        (Record::User(user), 163),
-        (Record::User(user_with_a_car_limit), 162),
+        (Record::User(user), 167),
+        (Record::User(user_with_a_car_limit), 166),
         (Record::Vehicle(vehicle), 219),
         (Record::Installer(installer), 30),
         (Record::Credentials(credentials), 60),

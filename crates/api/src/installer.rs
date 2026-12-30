@@ -776,6 +776,7 @@ pub fn render_wake(system: &SystemConfig, buf: &mut [u8]) -> Result<Reply, Buffe
     let doc = InstallerWakeDoc {
         wake_vehicle: system.wake.wake_vehicle,
         short_charge: system.wake.short_charge,
+        manual_start: system.wake.manual_start,
     };
     render::json(200, &doc, buf)
 }

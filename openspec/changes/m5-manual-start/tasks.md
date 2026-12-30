@@ -3,7 +3,7 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 ## 0. Before the code
 
 - [ ] 0.1 Probe, `web-ui-dev`: the texts, the switch, the Start action and the cuts of D9 without the reserve in a throwaway tree, then the UI build. Check: `tools/ui-size.sh origin/main` gives the real figure; if it is over the budget, the reserve is taken and D9 is corrected. The figure goes to `m5-overrun-signal` too [L1]
-- [ ] 0.2 Probe, `rust-dev`: the longest user record with entry 3, in a throwaway test on `config/tests/records.rs` ("Every optional entry at its longest"). Check: the length is written in the design, at most 560 B [L1]
+- [x] 0.2 Probe, `rust-dev`: the longest user record with entry 3, in a throwaway test on `config/tests/records.rs` ("Every optional entry at its longest"). Check: the length is written in the design, at most 560 B [L1]
 - [ ] 0.3 Probe, `esp-firmware-dev`: the reset cause logged by the `test` image when the emulator process is started again beside a controller that keeps running. Check: the code is written in F31; if it is neither 1 nor 15, the L2 case of D11 needs a test hook [L2]
 - [x] 0.4 Owner's answers to Q1 and Q2 (design, 8) written in D5 and in the requirement "Normal chosen with a car connected". Result (2026-12-30): yes to both
 - [x] 0.5 Design review by the `architect` and safety gate by the `safety-reviewer`. Check: no open high or medium finding. Result (2026-12-30): GO with the last corrections N1 to N3 applied (what "car seen" means, a stored start without the 60 s, the exceptions named). The probes 0.1 to 0.3 were not run yet: a result that changes D9 or D11 is reviewed again
@@ -25,15 +25,15 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 ## 2. Storage (`rust-dev`)
 
-- [ ] 2.1 `schema.rs`: system entry 9 `manual_start`, user entry 3 `start_given`, the rules at the top of the file ("Five may be entries"), the pinned lists of numbers. Check: reference records of 0x80 still read; a record without the entries gives the defaults; an older schema ignores them [L1]
-- [ ] 2.2 `record.rs`, `manager.rs`: `WakeOptions.manual_start`; `observe_user` takes the start; it is part of the comparison and is written at once, past the 30 s delay and the 10 s floor (D7). Check: "Power cut after a start", "Restart right after a start", "Start right after a change of mode", "Write failure", "Off right after a start"; no write while it does not change [L1]
-- [ ] 2.3 The random power-cut test of the manager covers the start. Check: I4 at default size [L1]
+- [x] 2.1 `schema.rs`: system entry 9 `manual_start`, user entry 3 `start_given`, the rules at the top of the file ("Five may be entries"), the pinned lists of numbers. Check: reference records of 0x80 still read; a record without the entries gives the defaults; an older schema ignores them [L1]
+- [x] 2.2 `record.rs`, `manager.rs`: `WakeOptions.manual_start`; `observe_user` takes the start; it is part of the comparison and is written at once, past the 30 s delay and the 10 s floor (D7). Check: "Power cut after a start", "Restart right after a start", "Start right after a change of mode", "Write failure", "Off right after a start"; no write while it does not change [L1]
+- [x] 2.3 The random power-cut test of the manager covers the start. Check: I4 at default size [L1]
 
 ## 3. API and MQTT (`rust-dev`)
 
-- [ ] 3.1 `render.rs`, `route.rs`, `dto.rs`, `installer.rs`, `api/openapi.yaml`: the gate name, the third field of `installer/wake`. Check: contract tests, "Field missing", "No car" [L1]
-- [ ] 3.2 The worst-case state (D10): the fixture lists the gates that can be closed together, a second fixture has `manual_start`, and a test on the core proves I8. The error test names the two possible sets. Check: `STATE_BUF`, `ERROR_BUF` and `HEAP_RESERVE_HELD_BYTES` are unchanged [L1]
-- [ ] 3.3 `mqtt/publish.rs`, `api/mqtt.md`: `charge_enabled` reads `OFF` during the wait; `closed_gates` stays within 255 bytes. Check: the scenarios of `mqtt`, the retained `ON` included [L1]
+- [x] 3.1 `render.rs`, `route.rs`, `dto.rs`, `installer.rs`, `api/openapi.yaml`: the gate name, the third field of `installer/wake`. Check: contract tests, "Field missing", "No car" [L1]
+- [x] 3.2 The worst-case state (D10): the fixture lists the gates that can be closed together, a second fixture has `manual_start`, and a test on the core proves I8. The error test names the two possible sets. Check: `STATE_BUF`, `ERROR_BUF` and `HEAP_RESERVE_HELD_BYTES` are unchanged [L1]
+- [x] 3.3 `mqtt/publish.rs`, `api/mqtt.md`: `charge_enabled` reads `OFF` during the wait; `closed_gates` stays within 255 bytes. Check: the scenarios of `mqtt`, the retained `ON` included [L1]
 
 ## 4. Firmware (`esp-firmware-dev`)
 

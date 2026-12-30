@@ -294,14 +294,17 @@ impl Observation {
         other.is_none().then(|| own.unwrap_or(0))
     }
 
-    /// `charge_enabled`: false while only a resume, a permission, or leaving mode Off, lets the
-    /// car charge. True while Nova waits by itself. The main button of the web page shows the same.
+    /// `charge_enabled`: false while only a resume, a permission, a manual start, or leaving mode
+    /// Off, lets the car charge. True while Nova waits by itself. The main button of the web page
+    /// shows the same.
     fn charge_enabled(&self) -> bool {
         let held = self.doc.status.paused_by == Some("user_pause");
         let reached = self.doc.session_limit.as_ref().is_some_and(|l| l.reached);
-        // Off for a missing badge, so that the switch can ask for On (`m4-rfid` D3).
-        let needs_badge = self.doc.closed_gates.contains(&"rfid");
-        self.doc.mode != "off" && !held && !reached && !needs_badge
+        // Off for a missing badge or start, so that the switch can ask for On (`m4-rfid` D3,
+        // `m5-manual-start`).
+        let gates = &self.doc.closed_gates;
+        let needs_request = gates.iter().any(|g| matches!(*g, "rfid" | "manual_start"));
+        self.doc.mode != "off" && !held && !reached && !needs_request
     }
 
     /// The seconds of a remaining time: 0 while nothing runs, `None` when unknown.

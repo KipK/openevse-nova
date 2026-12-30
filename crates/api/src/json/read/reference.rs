@@ -241,6 +241,7 @@ pub struct InstallerLedUpdate {
 pub struct InstallerWakeUpdate {
     pub wake_vehicle: bool,
     pub short_charge: bool,
+    pub manual_start: bool,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -23,11 +23,12 @@
 //! Every staged installer, system or credentials job ends with exactly one completion,
 //! through `done` or a [`Step::Report`]; retries carry no ticket.
 //!
-//! The user record holds the user settings and the session limit, which the charger publishes
-//! apart (m2-session-limits D6), and the schedule, which this manager owns (m2-schedule-boost D8):
-//! [`ConfigManager::observe_user`] takes the first two, [`ConfigManager::set_schedule`] the third,
-//! and they are compared and written as one [`UserRecord`]. Mode Scheduled is written as Off while
-//! no schedule that is on goes with it in the record.
+//! The user record holds the user settings, the session limit and the start given to a car
+//! (m5-manual-start D7), which the charger publishes apart (m2-session-limits D6), and the schedule,
+//! which this manager owns (m2-schedule-boost D8): [`ConfigManager::observe_user`] takes the first
+//! three, [`ConfigManager::set_schedule`] the fourth, and they are compared and written as one
+//! [`UserRecord`]. Mode Scheduled is written as Off while no schedule that is on goes with it in the
+//! record.
 //!
 //! The installer record also holds the load shedding settings (m2-load-shedding D8) and the solar
 //! settings (m2-solar-divert D7), each with its own job ([`ConfigManager::stage_shedding`],
@@ -625,10 +626,13 @@ struct UserWriter {
     /// The settings and the session limit at boot, for the charger.
     boot: UserSettings,
     boot_limit: Option<SessionLimit>,
+    boot_start: bool,
     /// The settings last observed; `None` before the first observation.
     observed: Option<UserSettings>,
     /// The session limit last observed; the one of the boot before any.
     limit: Option<SessionLimit>,
+    /// The start last observed; the one of the boot before any.
+    start_given: bool,
     /// The schedule in force, always valid: the one at boot, then the last one accepted.
     schedule: Schedule,
     /// Last value known complete in flash (on a fresh unit: the boot settings, which an
@@ -656,6 +660,7 @@ struct Candidate<'a> {
     settings: UserSettings,
     limit: Option<SessionLimit>,
     schedule: &'a Schedule,
+    start_given: bool,
 }
 
 impl Candidate<'_> {
@@ -665,8 +670,12 @@ impl Candidate<'_> {
             settings,
             limit,
             schedule,
+            start_given,
         } = r;
-        self.settings == *settings && self.limit == *limit && self.schedule == schedule
+        self.settings == *settings
+            && self.limit == *limit
+            && self.schedule == schedule
+            && self.start_given == *start_given
     }
 
     fn record(&self) -> UserRecord {
@@ -674,6 +683,7 @@ impl Candidate<'_> {
             settings: self.settings,
             limit: self.limit,
             schedule: *self.schedule,
+            start_given: self.start_given,
         }
     }
 }
@@ -709,6 +719,7 @@ impl UserWriter {
             settings,
             limit: self.limit.filter(|l| validate_session_limit(l).is_ok()),
             schedule: &self.schedule,
+            start_given: self.start_given,
         }
     }
 
@@ -751,6 +762,12 @@ impl UserWriter {
         reached(limit) && !self.reference().is_some_and(|r| reached(r.limit))
     }
 
+    /// `start` differs from the stored one. It is written at once and a restart waits for it: the
+    /// charge goes on by it, and after a restart without it the car would wait (m5-manual-start D7).
+    fn changes_start(&self, start: bool) -> bool {
+        self.reference().map_or(start, |r| r.start_given != start)
+    }
+
     /// A change of mode that never waits: until it is stored, a restart would bring back a mode
     /// that may buy more than the user now wants. Off always, any other mode over a stored one
     /// that buys more.
@@ -761,10 +778,10 @@ impl UserWriter {
         }
     }
 
-    /// A mode that buys less, or a limit that becomes reached: at once. Any other change of mode:
-    /// at once, at most once per 10000 ms after the last write of a mode that charges. The rest,
-    /// the session limit and the schedule included: 30000 ms after the first unsaved change. After
-    /// a failure: [`RETRY_MS`] after it, but never before the floor of a change of mode. A restart
+    /// A mode that buys less, a limit that becomes reached or a change of the start: at once. Any
+    /// other change of mode: at once, at most once per 10000 ms after the last write of a mode that
+    /// charges. The rest, the session limit and the schedule included: 30000 ms after the first
+    /// unsaved change. After a failure: [`RETRY_MS`] after it, but never before the floor of a change of mode. A restart
     /// that waits ([`ConfigManager::restart_allows_user_write`]) lifts the delay and the floor.
     fn due_ms(&self) -> Option<u64> {
         let value = self.pending()?;
@@ -774,14 +791,15 @@ impl UserWriter {
         }
         let mode = value.settings.mode;
         let mode_changed = self.mode_changed(mode);
-        let reaches = self.reaches_limit(value.limit);
-        let base = if mode_changed || reaches {
+        // Neither the delay nor the floor of a change of mode holds these.
+        let at_once = self.reaches_limit(value.limit) || self.changes_start(value.start_given);
+        let base = if mode_changed || at_once {
             since
         } else {
             since.saturating_add(LIMIT_WRITE_DELAY_MS)
         };
         let floor = match self.last_normal_ms {
-            Some(t) if mode_changed && !reaches && !self.mode_urgent(mode) => {
+            Some(t) if mode_changed && !at_once && !self.mode_urgent(mode) => {
                 t.saturating_add(NORMAL_WRITE_PERIOD_MS)
             }
             _ => 0,
@@ -1114,13 +1132,14 @@ impl ConfigManager {
             // Absent and unreadable are indistinguishable after a fault: Off.
             _ => (None, true),
         };
-        let (boot, boot_limit, schedule) = match &stored_user {
+        let (boot, boot_limit, schedule, boot_start) = match &stored_user {
             Some(UserRecord {
                 settings,
                 limit,
                 schedule,
-            }) => (*settings, *limit, *schedule),
-            None => (fail_safe_user(Mode::Off), None, Schedule::default()),
+                start_given,
+            }) => (*settings, *limit, *schedule, *start_given),
+            None => (fail_safe_user(Mode::Off), None, Schedule::default(), false),
         };
         let pin = match (&credentials, present) {
             (Some(Ok(_)), _) => PinStatus::Claimed,
@@ -1155,8 +1174,10 @@ impl ConfigManager {
             user: UserWriter {
                 boot,
                 boot_limit,
+                boot_start,
                 observed: None,
                 limit: boot_limit,
+                start_given: boot_start,
                 schedule,
                 stored: stored_user,
                 in_flight: None,
@@ -1309,6 +1330,11 @@ impl ConfigManager {
     /// limit, in range; `None` without one or without a readable record.
     pub fn boot_session_limit(&self) -> Option<SessionLimit> {
         self.user.boot_limit
+    }
+
+    /// For `Charger::restore_start`: the stored start; false without a readable record.
+    pub fn boot_start_given(&self) -> bool {
+        self.user.boot_start
     }
 
     /// The schedule in force: the stored one at boot, then the last one that
@@ -1578,9 +1604,9 @@ impl ConfigManager {
         self.installer.solar
     }
 
-    /// A user-settings write is in flight, a session limit that became reached is not stored, or
-    /// a change of mode is due (to one that buys less, always; another once its rate limit
-    /// allows). The restart wait of firmware-integration D5 uses it: an Off acknowledged to a
+    /// A user-settings write is in flight, a session limit that became reached or a change of the
+    /// start is not stored, or a change of mode is due (to one that buys less, always; another once
+    /// its rate limit allows). The restart wait of firmware-integration D5 uses it: an Off acknowledged to a
     /// client must reach flash before Nova restarts, or the stored Normal would resume after the
     /// dwell. Any other change (limits, the schedule; inside its 30 s window) is counted only while
     /// [`ConfigManager::restart_allows_user_write`] allows its write. A write that keeps failing
@@ -1595,6 +1621,7 @@ impl ConfigManager {
         let mode = value.settings.mode;
         self.user.restart_until_ms.is_some_and(|t| now_ms <= t)
             || self.user.reaches_limit(value.limit)
+            || self.user.changes_start(value.start_given)
             || self.user.mode_changed(mode)
                 && (self.user.mode_urgent(mode) || self.user.due_ms().is_some_and(|t| t <= now_ms))
     }
@@ -1659,20 +1686,22 @@ impl ConfigManager {
 
     // ---- inputs ----
 
-    /// The charger's live settings (`state().settings`) and session limit (`session_limit()`,
-    /// without its count), of one turn, at any rate: a user write is staged when they differ in
-    /// value from the last stored or in-flight record.
+    /// The charger's live settings (`state().settings`), session limit (`session_limit()`,
+    /// without its count) and start (`start_given()`), of one turn, at any rate: a user write is
+    /// staged when they differ in value from the last stored or in-flight record.
     pub fn observe_user(
         &mut self,
         now_ms: u64,
         settings: &UserSettings,
         limit: Option<SessionLimit>,
+        start_given: bool,
     ) {
         if self.reset.is_some() {
             return;
         }
         self.user.observed = Some(*settings);
         self.user.limit = limit;
+        self.user.start_given = start_given;
         self.user.refresh_dirty(now_ms);
     }
 
@@ -2089,8 +2118,9 @@ impl ConfigManager {
         }
         let live = self.user.observed.unwrap_or(self.user.boot);
         self.user.observed = None;
-        // Everything goes: the Off of a reset carries no session limit and no schedule.
+        // Everything goes: the Off of a reset carries no session limit, no schedule and no start.
         self.user.limit = None;
+        self.user.start_given = false;
         self.user.schedule = Schedule::default();
         self.user.dirty_since_ms = None;
         self.user.retry_at_ms = None;

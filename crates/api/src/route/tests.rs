@@ -1191,7 +1191,7 @@ const VALID: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/api/v1/installer/wake",
-        r#"{"wake_vehicle":true,"short_charge":false}"#,
+        r#"{"wake_vehicle":true,"short_charge":false,"manual_start":true}"#,
     ),
     ("GET", "/api/v1/installer/shedding", ""),
     ("GET", "/api/v1/installer/solar", ""),

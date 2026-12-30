@@ -185,13 +185,15 @@ fn each_wake_option_moves_the_system_revision() {
     let mut rig = system_rig();
     let mut observer = RevisionObserver::new();
     observer.observe(system_digest(rig.config.system()));
-    for (wake, short, revision) in [
-        (true, false, 1),
-        (true, true, 2),
-        (true, true, 2),
-        (false, true, 3),
+    for (wake, short, manual, revision) in [
+        (true, false, false, 1),
+        (true, true, false, 2),
+        (true, true, false, 2),
+        (false, true, false, 3),
+        (false, true, true, 4),
     ] {
-        let body = format!(r#"{{"wake_vehicle":{wake},"short_charge":{short}}}"#);
+        let body =
+            format!(r#"{{"wake_vehicle":{wake},"short_charge":{short},"manual_start":{manual}}}"#);
         assert_eq!(put_wake(&mut rig, &body, true).status, 200);
         assert_eq!(
             observer.observe(system_digest(rig.config.system())),

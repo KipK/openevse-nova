@@ -104,21 +104,23 @@ pub fn restart_waits_for_reset(latch: Latch, complete: bool, stalled: bool) -> b
 }
 
 /// Whether a user-settings write still holds an accepted restart at `now_ms` (firmware
-/// `restart.rs`, `m1-firmware-integration` D5), given the settings and the session limit of the
-/// latest publish (`None` before the first one): one argument, so the settings cannot be given
-/// without the limit, which would read as "removed". They are observed here first: a command that
-/// core 1 ran after the snapshot the `config` task last observed may already be answered 200
-/// (core 1 publishes before it wakes the handler), and its change must reach flash before the
-/// reset. The `config` task observes the same snapshot again, which changes nothing. Then
-/// `ConfigManager::user_write_due`: a write in flight, a change of mode due, a session limit that
-/// became reached, or any change while [`restart_allows_user_write`] allows its write.
+/// `restart.rs`, `m1-firmware-integration` D5), given the settings, the session limit and the start
+/// of the latest publish (`None` before the first one): one argument, so the settings cannot be
+/// given without the other two, which would read as "removed". They are observed here first: a
+/// command that core 1 ran after the snapshot the `config` task last observed may already be
+/// answered 200 (core 1 publishes before it wakes the handler), and its change must reach flash
+/// before the reset. The `config` task observes the same snapshot again, which changes nothing.
+/// Then `ConfigManager::user_write_due`: a write in flight, a change of mode due, a session limit
+/// that became reached, a change of the start, or any change while [`restart_allows_user_write`]
+/// allows its write.
 pub fn restart_waits_for_user_write(
     config: &mut ConfigManager,
-    latest: Option<(&UserSettings, Option<SessionLimitView>)>,
+    latest: Option<(&UserSettings, Option<SessionLimitView>, bool)>,
     now_ms: u64,
 ) -> bool {
-    if let Some((settings, limit)) = latest {
-        config.observe_user(now_ms, settings, limit.map(|view| view.limit));
+    if let Some((settings, limit, start_given)) = latest {
+        let limit = limit.map(|view| view.limit);
+        config.observe_user(now_ms, settings, limit, start_given);
     }
     config.user_write_due(now_ms)
 }
