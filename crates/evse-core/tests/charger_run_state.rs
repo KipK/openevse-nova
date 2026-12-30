@@ -2791,3 +2791,52 @@ fn regression_service_level_change_during_a_pause_resumes_at_the_limit() {
     h.jump(250);
     assert_eq!((h.ctl.state, h.ctl.capacity_a), (0x03, 6));
 }
+
+// ---- a wake that nobody asked for ends no user pause ------------------------------------------
+
+/// Paused by the user, the button left with the controller and the boot lock off: nothing but the
+/// readings tells a reboot. `$AB` is handled, Nova's `$FS` sent again and its `$AT FE` read, all
+/// before the end of the resync. `cut`: that resync is the one after a link cut.
+fn paused_again_in_a_resync(cut: bool) -> ChargerHarness {
+    let mut h = charging_local_button();
+    h.ctl.boot_lock_enabled = false;
+    h.command(Command::Pause).unwrap();
+    h.advance(5_000);
+    if cut {
+        h.ctl.mute = true;
+        h.advance_until(20_000, |h| h.health() == Health::Down);
+        assert!(h.start_resync());
+    }
+    let from = h.sent.len();
+    let boot = h.ctl.boot(h.now, false);
+    h.receive(&boot);
+    while h.ctl.state != 0xFE {
+        assert!(h.step());
+    }
+    assert_eq!(h.count(from, "FS"), 1, "sent again");
+    assert_eq!(h.health(), Health::Syncing);
+    let read = h.ch.link().snapshot().state.map(|o| o.value);
+    assert_eq!(read, Some(0xFE), "its $AT");
+    h
+}
+
+/// A second reboot in the same resync, all its bytes lost: only the `$GS` that ends the resync shows
+/// the controller awake. It may be that reboot, so it is no press.
+#[test]
+fn unseen_reboot_after_a_pause_read_in_a_resync_ends_no_user_pause() {
+    for cut in [false, true] {
+        let mut h = paused_again_in_a_resync(cut);
+        let from = h.sent.len();
+        let _lost = h.ctl.boot(h.now, false);
+        assert_eq!(h.ctl.state, 0x03);
+        h.advance(5_000);
+        assert_eq!(h.health(), Health::Up);
+        assert_eq!((cut, h.status()), (cut, BY_USER));
+        assert_eq!(h.ctl.state, 0xFE);
+        assert!(h.count(from, "FS") >= 1);
+        // With the link up again, a press ends the pause as before.
+        let at = h.ctl.press_button(h.now, false);
+        h.inject(&at);
+        assert_eq!(h.status(), ChargeStatus::Charging);
+    }
+}

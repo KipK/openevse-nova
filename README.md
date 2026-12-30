@@ -342,6 +342,7 @@ security review and long-run tests on the combined firmware.
 - [x] The code that locks shared data is in the image once instead of at every use (13 KB less); saves checked on a test charger, the fine timing not measured
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
 - [x] Nova alone decides when the charger pauses: it releases the controller's start lock during every pause, without starting a charge, and a controller found asleep for no known reason stays paused until someone asks for the charge; checked in the emulator, and on a test charger without a vehicle
+- [x] A pause asked by the user no longer ends when the controller wakes by itself, or restarts unseen while the link comes back; checked by host tests
 - [ ] Installer backup and restore of portable settings in JSON, excluding secrets (`m5-config-backup-restore`)
 - [ ] Security review of the integrated firmware and its interfaces (`m5-security-review`)
 - [ ] Long-run tests of charge control, reconnection, memory and flash wear (`m5-long-run-stability`)

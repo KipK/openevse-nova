@@ -699,3 +699,49 @@ fn scenario_button_not_owned_at_the_restart() {
     assert!(!h.crash_nova());
     stays_stopped_until_a_resume(&mut h);
 }
+
+/// No button, a user pause, and a new sync in which `$FF B 0` is not refused twice yet, or never is
+/// because the answers are lost: a wake by the controller itself still ends no pause.
+#[test]
+fn a_wake_before_the_button_is_known_absent_again_ends_no_user_pause() {
+    for answers_lost in [false, true] {
+        let mut h = settled(with_button(FrontButton::Absent));
+        h.command(Command::Pause).unwrap();
+        h.advance(5_000);
+        if answers_lost {
+            lose_the_answers(&mut h.ctl, &Override::Mute);
+        } else {
+            h.ctl.override_next("FF", Override::Mute);
+        }
+        flap(&mut h);
+        h.advance(if answers_lost { 60_000 } else { 100 });
+        assert_eq!((h.health(), h.ctl.state), (Health::Up, 0xFE));
+        let (from, woken) = (h.sent.len(), h.now);
+        let at = h.ctl.wake_by_itself(h.now);
+        h.inject(&at);
+        // Also the time that a lost `$FF` waits for its answer.
+        h.advance(3_000);
+        assert_eq!((answers_lost, h.status()), (answers_lost, BY_USER));
+        let fs = h.index_of(from, "FS").expect("no $FS");
+        assert!(!answers_lost || h.sent[fs].at_ms <= woken + 1_000);
+        assert_eq!(h.ctl.state, 0xFE);
+    }
+}
+
+/// Once kept by the controller, the button shows disabled at a later sync (another controller of the
+/// same version): it is Nova's, so a wake ends no pause, whatever was remembered.
+#[test]
+fn a_wake_with_a_button_found_disabled_later_ends_no_user_pause() {
+    let mut h = settled(with_button(FrontButton::Kept));
+    assert!(warned(&h));
+    h.ctl.ge_flags |= 0x8000;
+    flap(&mut h);
+    h.advance(1_000);
+    assert!(h.ch.state(h.now).button_owned);
+    h.command(Command::Pause).unwrap();
+    h.advance(6_000);
+    let at = h.ctl.wake_by_itself(h.now);
+    h.inject(&at);
+    h.advance(1_000);
+    assert_eq!((h.status(), h.ctl.state), (BY_USER, 0xFE));
+}

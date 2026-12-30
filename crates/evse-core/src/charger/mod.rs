@@ -1352,7 +1352,7 @@ impl Charger {
                     .then_some(o.observed_at_ms);
             // A controller that wakes after a restart that the installer asked for starts, even
             // when its `$AB` was lost: nobody pressed the button.
-            let no_local_press = self.no_local_press() || self.controller_restarting();
+            let no_local_press = !self.press_can_wake() || self.controller_restarting();
             // Only the first observation after Nova's start may use the hint, whatever it shows.
             let handed_over = self.handover_from_ms.take().is_some_and(|from_ms| {
                 o.value == STATE_SLEEPING
@@ -1897,6 +1897,17 @@ impl Charger {
         self.button_owned() || self.button_absent()
     }
 
+    /// The controller answered `$FF B 0` and kept its button, in this sync generation or before.
+    fn button_kept(&self) -> bool {
+        self.button_failed_on.is_some() && self.button_failed_on == self.firmware_string()
+    }
+
+    /// A wake is taken for a press only on a button known to act on the controller: while nothing
+    /// is known of it, a user pause stays (`m5-unseen-wake-keeps-pause` D2).
+    fn press_can_wake(&self) -> bool {
+        self.button_kept() && !self.no_local_press()
+    }
+
     /// Once per sync generation: take the button over with a read-verified `$FF B 0`.
     fn check_button(&mut self) {
         let generation = self.link.snapshot().sync_generation;
@@ -1906,12 +1917,7 @@ impl Charger {
         self.button_checked_gen = generation;
         let owned = match self.button_enabled() {
             Some(false) => true,
-            Some(true)
-                if self.button_failed_on.is_some()
-                    && self.button_failed_on == self.firmware_string() =>
-            {
-                false
-            }
+            Some(true) if self.button_kept() => false,
             Some(true) => {
                 match self
                     .link

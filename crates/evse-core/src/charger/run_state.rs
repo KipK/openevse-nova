@@ -109,14 +109,16 @@ pub(crate) struct RunLatches {
     wake_answered: bool,
     /// The link went down and no state was read since it is synced again: a wake first seen after
     /// the cut may be a reboot Nova did not detect (boot lock disabled, D5 residual risk) as well
-    /// as a local press, so it is not a local resume (safe side: the user pause stays). A report
-    /// that comes through while `in_cut` does not end it: the wake may follow in the same cut. In
-    /// the resync after an installer command or a handled reboot, the first reading ends it.
+    /// as a local press, so it is not a local resume (safe side: the user pause stays). A handled
+    /// reboot and an installer command begin a resync that can hide one too. Only a reading taken
+    /// with `link_up` ends it: a wake may follow any other one before the sync.
     after_cut: bool,
     /// The link went down, and since then it was not synced and no controller reboot was
     /// handled: a 0xFE reading goes to [`RunLatches::sleep_reported_while_down`] (change
     /// `m2-stop-while-resyncing`, D1). Unlike `after_cut`, a reading does not end it.
     pub(crate) in_cut: bool,
+    /// The link is synced: nothing began a resync since.
+    link_up: bool,
     /// Nova's `$FE` (or the `$SB` releasing the boot lock) was taken and no state was read
     /// after its reply: the relay may have closed, so a reboot now (e.g. a supply dip at
     /// the closure, its `$AT 03` not read yet) starts the minimum off time like a reboot
@@ -162,6 +164,7 @@ impl RunLatches {
             asleep_closed_since_ms: None,
             after_cut: false,
             in_cut: false,
+            link_up: false,
             console_wake: ConsoleWake::None,
         }
     }
@@ -188,12 +191,16 @@ impl RunLatches {
         self.boot_marker = false;
         // The link sends `$SC` and Nova's `$FS` again: their `$AT FE` is no local stop.
         self.in_cut = false;
+        // Another reboot in the resync that follows may go unseen.
+        self.after_cut = true;
+        self.link_up = false;
     }
 
     /// The link is synced. Called before the reading of the same line is judged: the `$GS`
     /// that ends a resync only repeats Nova's own pause.
     pub(crate) fn link_synced(&mut self) {
         self.in_cut = false;
+        self.link_up = true;
     }
 
     /// Hold a sleep that nothing of Nova's explains: a user pause that was read asleep, so a press
@@ -243,7 +250,7 @@ impl RunLatches {
         self.prev_state = Some(state);
         let wake_answered = core::mem::replace(&mut self.wake_answered, false);
         let after_cut = self.after_cut;
-        self.after_cut &= self.in_cut;
+        self.after_cut &= !self.link_up;
         let console_wake = self.console_wake != ConsoleWake::None;
         let console_pending = self.console_wake == ConsoleWake::InFlight;
         if self.console_wake == ConsoleWake::Ended {
@@ -411,6 +418,7 @@ impl RunLatches {
     /// relay shown closed after the cut may end another charge than the one before it.
     pub(crate) fn link_cut(&mut self) {
         self.after_cut = true;
+        self.link_up = false;
         self.in_cut = true;
         self.asleep_closed_since_ms = None;
     }
@@ -421,6 +429,7 @@ impl RunLatches {
     /// plugged in, is no stop at the charger.
     pub(crate) fn installer_resync(&mut self) {
         self.after_cut = true;
+        self.link_up = false;
         self.asleep_closed_since_ms = None;
     }
 
@@ -635,6 +644,7 @@ mod tests {
     fn a_wake_after_a_stop_reported_in_the_same_cut_ends_no_pause() {
         for cut in [true, false] {
             let mut r = charging();
+            r.link_synced();
             if cut {
                 r.link_cut();
             }
@@ -663,6 +673,20 @@ mod tests {
         r.link_cut();
         r.installer_resync();
         assert!(r.in_cut);
+    }
+
+    /// The same after an installer command: the `$AT FE` of a vehicle plugged in comes first.
+    #[test]
+    fn a_wake_at_the_end_of_an_installer_resync_ends_no_pause() {
+        let mut r = charging();
+        r.on_state(10, STATE_SLEEPING, fs(RunOutcome::Accepted, true), false);
+        assert!(r.user_pause());
+        r.link_synced();
+        r.installer_resync();
+        r.on_state(20, STATE_SLEEPING, fs(RunOutcome::Accepted, false), false);
+        r.link_synced();
+        r.on_state(30, 0x03, fs(RunOutcome::Accepted, true), false);
+        assert!(r.user_pause());
     }
 
     /// Change `m4-unlock-every-pause`, D2: a closed gate brings back no pause of the user.
