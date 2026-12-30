@@ -96,7 +96,7 @@ If you know the password, **Factory reset**, on the **Firmware** page, erases ev
 
 There is no way to read it or change it from the page, and open pages do not help: **Access** still asks for the password. You have to erase the charger with [the button of its Wi-Fi board](#the-button-of-the-wi-fi-board), then do [the first setup](#first-setup) again. All settings are lost.
 
-The same button helps if Nova says the installer credentials are unreadable. If it does not work, the Wi-Fi board must be connected to a computer by USB, erased, and Nova installed again.
+The same button helps if Nova says the installer credentials are unreadable. But if Nova also shows **Storage is read-only**, do not open the charger for it: the button cannot erase anything. In that case, or if the button does not work, the Wi-Fi board must be connected to a computer by USB, erased, and Nova installed again.
 
 ## The button of the Wi-Fi board
 
@@ -127,7 +127,7 @@ This erases every setting, password, badge, energy total and the history, for go
 5. Do [the first setup](#first-setup) **at once**: until then, the charger's Wi-Fi has its factory password, `openevse`, and anyone nearby can choose the installer password.
 6. If the **Charging** screen then shows a pause, tap **Resume** before the first charge.
 
-If the charger has not restarted after 2 minutes, switch it off and on at the breaker. If it then asks for the first setup, it was erased. If not, it refused: a car was plugged in, a fault was shown, an update was running, or the charger's controller did not answer. It may then be in **Off**: choose the mode again, and start over without a car. If it still refuses, only the USB method above is left.
+If the charger has not restarted after 2 minutes, switch it off and on at the breaker. If it then asks for the first setup, it was erased. If not, it refused: a car was plugged in, a fault was shown, an update was running, the storage was read-only, or the charger's controller did not answer. It may then be in **Off**: choose the mode again, and start over without a car. If it still refuses, only the USB method above is left.
 
 ## If something is wrong
 

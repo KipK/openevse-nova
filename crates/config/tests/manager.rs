@@ -1075,8 +1075,6 @@ fn scenario_reset_completed() {
     assert_eq!(n.h.ch.state(n.now()).requested, ControllerTarget::Pause);
 }
 
-/// After every step of a reset, a restart is never commissioned and unclaimed, and never
-/// charges: Off while the installer record exists, gate closed after.
 /// Lost credentials, damaged or missing, with every other record there: at each step of the reset the
 /// unit takes no first PIN as long as a record is left, and it starts in Off once Off is stored.
 #[test]
@@ -1111,6 +1109,8 @@ fn reset_with_lost_credentials_opens_no_claim_before_its_end() {
     }
 }
 
+/// After every step of a reset, a restart is never commissioned and unclaimed, and never
+/// charges: Off while the installer record exists, gate closed after.
 #[test]
 fn reset_interrupted_after_any_step_is_safe() {
     for done in 0..=RESET_ORDER.len() {

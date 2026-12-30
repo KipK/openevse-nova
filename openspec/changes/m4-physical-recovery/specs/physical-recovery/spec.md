@@ -61,15 +61,19 @@ Nova SHALL then apply Off and, within 10000 ms of its reply, obtain the confirme
 - **THEN** nothing is erased, other commands are accepted again by the deadline and Off stays applied
 
 ### Requirement: One ordered factory reset
-Once approved, the physical reset SHALL use the same command latch, erase order, retries, warnings and restart holds as the HTTP factory reset. It SHALL grant no session and SHALL never reveal or replace the password in isolation.
+Once approved, the physical reset SHALL use the same command latch, erase order, retries, warnings and restart holds as the HTTP factory reset; with lost credentials, which that reset refuses, the erase order of "A reset with lost credentials erases the installer record last" applies. It SHALL grant no session and SHALL never reveal or replace the password in isolation.
 
 #### Scenario: Forgotten password
 - **WHEN** the unit is unplugged, pause is confirmed, the fresh check passes and all erases succeed
 - **THEN** after restart the unit requires first setup, former credentials, badges and HTTP input token do not work, energy and history are cleared and no charge is requested before commissioning
 
 #### Scenario: Interrupted erase
-- **WHEN** power fails after Off is stored and before installer settings are erased
+- **WHEN** the credentials are readable and power fails after Off is stored and before installer settings are erased
 - **THEN** after restart the commissioned unit remains claimed in Off and no gesture resumes
+
+#### Scenario: Interrupted erase with lost credentials
+- **WHEN** power fails after Off is stored and before the last record is erased
+- **THEN** after restart the unit is in "recovery required" and in Off, and no gesture resumes
 
 #### Scenario: Remote request during confirmation
 - **WHEN** an HTTP factory reset arrives without a PIN while the physical reset is armed

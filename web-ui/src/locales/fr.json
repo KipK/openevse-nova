@@ -302,7 +302,7 @@
   "auth.revoked": "Le changement de mot de passe ferme toutes les sessions installateur.",
   "auth.wait": "Nouvel essai dans {duration}",
   "auth.busy": "Veuillez patienter…",
-  "auth.recovery_required": "Les identifiants installateur sont illisibles. Pour récupérer l’accès, il faut effacer la borne avec le bouton de sa carte Wi-Fi, ou par USB.",
+  "auth.recovery_required": "Les identifiants installateur sont illisibles. Pour récupérer l’accès, il faut effacer la borne avec le bouton de sa carte Wi-Fi ou par USB (voir le guide d’installation).",
   "auth.unclaimed": "Définissez le mot de passe installateur lors de la configuration initiale.",
   "auth.wrong": "Mot de passe incorrect.",
   "auth.ended": "Session terminée. Reconnectez-vous.",

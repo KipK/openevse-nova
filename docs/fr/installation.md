@@ -96,7 +96,7 @@ Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **F
 
 La page ne permet ni de le relire ni de le changer, et les pages ouvertes n’y changent rien : **Accès** demande toujours le mot de passe. Il faut effacer la borne avec [le bouton de sa carte Wi-Fi](#le-bouton-de-la-carte-wi-fi), puis refaire [la première configuration](#première-configuration). Tous les réglages sont perdus.
 
-Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. S’il ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis réinstaller Nova.
+Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. Mais si Nova affiche aussi **Stockage en lecture seule**, n’ouvrez pas la borne pour lui : il ne peut rien effacer. Dans ce cas, ou si le bouton ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis réinstaller Nova.
 
 ## Le bouton de la carte Wi-Fi
 
@@ -127,7 +127,7 @@ Cela efface définitivement tous les réglages, mots de passe, badges, totaux d�
 5. Refaites **tout de suite** [la première configuration](#première-configuration) : d’ici là, le Wi-Fi de la borne a son mot de passe d’usine, `openevse`, et toute personne proche peut choisir le mot de passe installateur.
 6. Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre** avant la première charge.
 
-Si la borne n’a pas redémarré au bout de 2 minutes, coupez puis remettez son alimentation au disjoncteur. Si elle demande alors la première configuration, elle a été effacée. Sinon, elle a refusé : une voiture était branchée, un défaut était affiché, une mise à jour était en cours ou le contrôleur de la borne ne répondait pas. Elle peut alors être en mode **Arrêt** : choisissez de nouveau le mode, puis recommencez sans voiture. Si elle refuse encore, il ne reste que la méthode par USB ci-dessus.
+Si la borne n’a pas redémarré au bout de 2 minutes, coupez puis remettez son alimentation au disjoncteur. Si elle demande alors la première configuration, elle a été effacée. Sinon, elle a refusé : une voiture était branchée, un défaut était affiché, une mise à jour était en cours, le stockage était en lecture seule ou le contrôleur de la borne ne répondait pas. Elle peut alors être en mode **Arrêt** : choisissez de nouveau le mode, puis recommencez sans voiture. Si elle refuse encore, il ne reste que la méthode par USB ci-dessus.
 
 ## En cas de problème
 

@@ -302,7 +302,7 @@
   "auth.revoked": "Changing the password ends all installer sessions.",
   "auth.wait": "Try again in {duration}",
   "auth.busy": "Please wait…",
-  "auth.recovery_required": "The installer credentials are unreadable. Recovery requires erasing the charger with the button of its Wi-Fi board, or via USB.",
+  "auth.recovery_required": "The installer credentials are unreadable. Recovery requires erasing the charger with the button of its Wi-Fi board or via USB (see the installation guide).",
   "auth.unclaimed": "Set the installer password during initial setup.",
   "auth.wrong": "Incorrect password.",
   "auth.ended": "Session ended. Log in again.",

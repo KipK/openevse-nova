@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A reset with lost credentials erases the installer record last
-In "recovery required", a factory reset SHALL follow the order of "Factory reset erases in a safe order", except that the installer record goes last, after the credentials. Until it is erased the unit SHALL stay in "recovery required" across restarts, and request no charge once mode Off is stored.
+In "recovery required", a factory reset SHALL follow the order of "Factory reset erases in a safe order", except that the installer record goes last, after the credentials. Until it is erased the unit SHALL stay in "recovery required" across restarts, and request no charge by itself once mode Off is stored. For this reset, this prevails over the "claimed" and "never recovery_required" of the scenarios on an interrupted reset or credentials erase.
 
 #### Scenario: Power cut during the reset
 - **WHEN** the credentials record is missing or damaged, and power is lost after any step of the reset

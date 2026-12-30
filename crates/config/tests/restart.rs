@@ -920,7 +920,9 @@ impl Sim {
         check_flash(&self.flash, allowed);
         assert_eq!(SettingsFields::of(&self.m), self.settings);
         assert!(!(self.m.is_commissioned() && self.m.pin_status() == PinStatus::Unclaimed));
-        self.m.reset_complete()
+        let complete = self.m.reset_complete();
+        allowed.lost_credentials_reset &= !complete;
+        complete
     }
 
     fn advance(&mut self, ms: u64, mut budget: usize, allowed: &mut Allowed) -> bool {
