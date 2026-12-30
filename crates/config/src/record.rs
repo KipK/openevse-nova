@@ -18,8 +18,8 @@ use crate::error::{DecodeError, FieldError};
 use crate::pages::Pages;
 use crate::rfid::{Badge, RfidSettings};
 use crate::schema::{
-    self, CredentialsEntries, EnergyEntries, InstallerEntries, MqttEntries, ProvisioningEntries,
-    RfidEntries, SystemEntries, UserEntries, VehicleEntries,
+    self, CredentialsEntries, EnergyEntries, InputTokenEntries, InstallerEntries, MqttEntries,
+    ProvisioningEntries, RfidEntries, SystemEntries, UserEntries, VehicleEntries,
 };
 use crate::secret::Secret;
 use crate::validate::{
@@ -29,8 +29,8 @@ use crate::validate::{
     SystemInput, EXTRA_HOST_NAMES_MAX, HOST_NAME_MAX_LEN,
 };
 
-/// The version of `key`'s record that this firmware writes and reads: the one of the schema. A
-/// higher one reads as unreadable (`NewerVersion`).
+/// The highest version of `key`'s record that this firmware writes and reads: the one of the schema.
+/// A higher one reads as unreadable (`NewerVersion`).
 pub const fn current_version(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => schema::User::VERSION,
@@ -42,6 +42,7 @@ pub const fn current_version(key: RecordKey) -> u8 {
         RecordKey::Mqtt => schema::Mqtt::VERSION,
         RecordKey::Vehicle => schema::Vehicle::VERSION,
         RecordKey::Rfid => schema::Rfid::VERSION,
+        RecordKey::InputToken => schema::InputToken::VERSION,
     }
 }
 
@@ -90,10 +91,13 @@ pub enum RecordKey {
     /// The access settings and the badges (m4-rfid D5). Optional, as the vehicle topics: an
     /// unreadable one blocks access, never the image mark.
     Rfid = 9,
+    /// The verifier of the input token (m3-http-inputs D3). Optional: without a readable one no
+    /// report is accepted, and the image mark goes on.
+    InputToken = 10,
 }
 
 impl RecordKey {
-    pub const ALL: [RecordKey; 9] = [
+    pub const ALL: [RecordKey; 10] = [
         RecordKey::User,
         RecordKey::Installer,
         RecordKey::System,
@@ -103,15 +107,20 @@ impl RecordKey {
         RecordKey::Mqtt,
         RecordKey::Vehicle,
         RecordKey::Rfid,
+        RecordKey::InputToken,
     ];
 
     /// An unreadable record of this kind keeps a new image from being marked valid. Not the
     /// meter (m2-phases-energy-meter D4) nor the MQTT settings (m2-mqtt-client D7), the vehicle
-    /// topics and the badges (m4-rfid D5): an optional feature never blocks the mark.
+    /// topics, the badges (m4-rfid D5) and the input token: an optional feature never blocks the mark.
     pub const fn gates_image_mark(self) -> bool {
         !matches!(
             self,
-            RecordKey::Energy | RecordKey::Mqtt | RecordKey::Vehicle | RecordKey::Rfid
+            RecordKey::Energy
+                | RecordKey::Mqtt
+                | RecordKey::Vehicle
+                | RecordKey::Rfid
+                | RecordKey::InputToken
         )
     }
 
@@ -170,6 +179,9 @@ pub struct MqttMeasurements {
     /// Home battery power and solar power for the car (m2-solar-divert D8).
     pub battery_power_topic: MqttTopic,
     pub solar_power_topic: MqttTopic,
+    /// The readings that come over HTTP, which have no topic: bit n for the n-th of
+    /// [`Self::topics`].
+    pub http_inputs: u8,
 }
 
 impl MqttMeasurements {
@@ -205,6 +217,8 @@ pub struct VehicleSettings {
     pub charge_time_left_topic: MqttTopic,
     /// Where the car stops by itself.
     pub charge_limit_topic: MqttTopic,
+    /// The readings that come over HTTP, as in [`MqttMeasurements`].
+    pub http_inputs: u8,
 }
 
 impl VehicleSettings {
@@ -455,6 +469,19 @@ pub struct Credentials {
     pub open_pages: Pages,
 }
 
+/// What is stored of the input token: the SHA-256 of its random bytes. No `PartialEq`, for the reason
+/// of [`PinRecord`].
+#[derive(Clone)]
+pub struct InputVerifier {
+    pub digest: [u8; 32],
+}
+
+impl fmt::Debug for InputVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InputVerifier(<redacted>)")
+    }
+}
+
 /// The provisioning record: the WPA2 password of Nova's own access point. Absent until
 /// staged; erased by a factory reset, which brings back the default (firmware-integration D8, owner question Q1).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -533,6 +560,7 @@ pub enum Record {
     Mqtt(MqttSettings),
     Vehicle(VehicleSettings),
     Rfid(RfidSettings),
+    InputToken(InputVerifier),
 }
 
 impl Record {
@@ -547,6 +575,7 @@ impl Record {
             Record::Mqtt(_) => RecordKey::Mqtt,
             Record::Vehicle(_) => RecordKey::Vehicle,
             Record::Rfid(_) => RecordKey::Rfid,
+            Record::InputToken(_) => RecordKey::InputToken,
         }
     }
 }
@@ -618,10 +647,14 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
         Record::Energy(e) => encode_energy(e),
         Record::Mqtt(m) => {
             let (fixed, entries) = stored_mqtt(m)?;
-            codec::encode(&fixed, &entries)
+            codec::encode_with_http_inputs(&fixed, m.measurements.http_inputs, &entries)
         }
         Record::Vehicle(v) => encode_vehicle(v),
         Record::Rfid(r) => encode_rfid(r),
+        Record::InputToken(v) => {
+            let stored = schema::InputToken { digest: v.digest };
+            codec::encode(&stored, &InputTokenEntries {})
+        }
     }
 }
 
@@ -638,6 +671,7 @@ pub fn decode(key: RecordKey, bytes: &[u8]) -> Result<Record, DecodeError> {
         RecordKey::Mqtt => decode_mqtt(bytes).map(Record::Mqtt),
         RecordKey::Vehicle => decode_vehicle(bytes).map(Record::Vehicle),
         RecordKey::Rfid => decode_rfid(bytes).map(Record::Rfid),
+        RecordKey::InputToken => decode_input_token(bytes).map(Record::InputToken),
     }
 }
 
@@ -1096,13 +1130,13 @@ fn stored_mqtt(m: &MqttSettings) -> Result<(schema::Mqtt<'_>, MqttEntries), Fiel
 #[inline(never)]
 pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
     let (fixed, entries) = stored_mqtt(m)?;
-    codec::size(&fixed, &entries)
+    codec::size_with_http_inputs(&fixed, m.measurements.http_inputs, &entries)
 }
 
 /// The MQTT record. A record that breaks the validation rules is unreadable, like any other.
 #[inline(never)]
 pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
-    let (m, MqttEntries {}) = codec::decode::<schema::Mqtt>(bytes)?;
+    let (m, http_inputs, MqttEntries {}) = codec::decode_with_http_inputs::<schema::Mqtt>(bytes)?;
     let settings = MqttSettings {
         enabled: m.enabled,
         host: text(m.host)?,
@@ -1124,6 +1158,7 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
             grid_power_limit_topic: text(m.grid_power_limit_topic)?,
             battery_power_topic: text(m.battery_power_topic)?,
             solar_power_topic: text(m.solar_power_topic)?,
+            http_inputs,
         },
     };
     validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;
@@ -1143,19 +1178,21 @@ fn encode_vehicle(v: &VehicleSettings) -> Result<RecordBytes, FieldError> {
         charge_time_left_topic: &v.charge_time_left_topic,
         charge_limit_topic: &v.charge_limit_topic,
     };
-    codec::encode(&stored, &VehicleEntries {})
+    codec::encode_with_http_inputs(&stored, v.http_inputs, &VehicleEntries {})
 }
 
 /// The vehicle record. A record that breaks the validation rules is unreadable, like any other.
 #[inline(never)]
 pub fn decode_vehicle(bytes: &[u8]) -> Result<VehicleSettings, DecodeError> {
-    let (v, VehicleEntries {}) = codec::decode::<schema::Vehicle>(bytes)?;
+    let (v, http_inputs, VehicleEntries {}) =
+        codec::decode_with_http_inputs::<schema::Vehicle>(bytes)?;
     let settings = VehicleSettings {
         soc_topic: text(v.soc_topic)?,
         range_topic: text(v.range_topic)?,
         range_unit: v.range_unit.into(),
         charge_time_left_topic: text(v.charge_time_left_topic)?,
         charge_limit_topic: text(v.charge_limit_topic)?,
+        http_inputs,
     };
     validate_vehicle_fields(&settings).map_err(DecodeError::Invalid)?;
     Ok(settings)
@@ -1202,6 +1239,15 @@ pub fn decode_rfid(bytes: &[u8]) -> Result<RfidSettings, DecodeError> {
     }
     validate_rfid(&settings).map_err(DecodeError::Invalid)?;
     Ok(settings)
+}
+
+// ---- input token ----
+
+/// The verifier of the input token. Any digest is valid.
+#[inline(never)]
+pub fn decode_input_token(bytes: &[u8]) -> Result<InputVerifier, DecodeError> {
+    let (t, InputTokenEntries {}) = codec::decode::<schema::InputToken>(bytes)?;
+    Ok(InputVerifier { digest: t.digest })
 }
 
 /// A stored text longer than its field makes the record unreadable.

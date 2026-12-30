@@ -114,9 +114,9 @@
 //!     the source adds to *needed*, so the rule still holds. A newest MQTT version on that
 //!     source needs a second fault, bit rot of
 //!     the source during a migration that had not copied it yet: MQTT then reads absent
-//!     (disabled). The same double fault on the vehicle topics or the RFID record, both not
-//!     required either, reads them as absent: for the latter that is free access (accepted,
-//!     m4-rfid D5). The required kinds latch.
+//!     (disabled). The same double fault on the vehicle topics, the RFID record or the input
+//!     token, not required either, reads them as absent: for the RFID record that is free access
+//!     (accepted, m4-rfid D5). The required kinds latch.
 //!     The rule repairs a cut in the source's erase that leaves both page markers written,
 //!     a plain power cut, while MQTT has no item;
 //!   - its erase began (a marker reads unwritten, or bytes are left on an open page): the
@@ -168,15 +168,15 @@
 //! crate's repair inside the store) is followed by the check again, `Ok` or not: every other
 //! record must keep its newest item (data CRC and length) or be a suspect. If one does not (lost,
 //! or an older version copied forward), the map latches with [`RecordMap::storage_fault`] set,
-//! and a changed user, installer or RFID record (`NEUTRALIZED_ON_REGRESSION`, owner decision
-//! 2026-12-13) has its newest item neutralized like a damaged one; the store is reported stored
+//! and a changed user, installer, RFID or input token record (`NEUTRALIZED_ON_REGRESSION`, owner
+//! decision 2026-12-13) has its newest item neutralized like a damaged one; the store is reported stored
 //! if it reads back (or its read-back keeps failing), `Corrupted` otherwise. The latch keeps the
 //! settings in RAM; the next boot reads a lost record as missing and a neutralized one as
 //! unreadable (both fail safe, m1-config "Unreadable or missing records fail safe"). Residual: an
 //! RFID record lost altogether reads as absent, which is free access: no poison is written, since
 //! the flash just failed and the map is latched. A regressed
-//! system, credentials or provisioning record keeps its older value, as does a user, installer or
-//! RFID record whose neutralization was refused or cut before it programmed (design D17 residual).
+//! system, credentials or provisioning record keeps its older value, as does one of the four above
+//! whose neutralization was refused or cut before it programmed (design D17 residual).
 //! A check that proves
 //! corruption is `Corrupted`; one whose reads keep failing latches with the fault and leaves the
 //! store's own outcome.
@@ -240,8 +240,8 @@ const _: () = assert!(largest_items() <= 4088);
 /// The six two-of-four-bit codes are taken (0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C). The seventh
 /// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them
 /// (m2-mqtt-client task 0.4); any other two-of-eight code would too. The vehicle topics take 0x60,
-/// which shares no bit with the others, and the access settings and badges 0x90. `check::Keys` holds
-/// keys up to 16.
+/// the access settings and badges 0x90, and the verifier of the input token 0xC0, which shares a bit
+/// with those two only (m3-http-inputs D3). `check::Keys` holds keys up to 16.
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,
@@ -253,6 +253,7 @@ pub const fn map_code(key: RecordKey) -> u8 {
         RecordKey::Mqtt => 0x11,
         RecordKey::Vehicle => 0x60,
         RecordKey::Rfid => 0x90,
+        RecordKey::InputToken => 0xC0,
     }
 }
 
@@ -308,13 +309,18 @@ pub enum MapError<E> {
 
 /// The records the collection guard neutralizes when a collection changed them (design D17,
 /// owner decision 2026-12-13): unreadable, the user record boots Off, the installer record at
-/// 0 mA with its gate closed, and the access settings closed (m4-rfid D5: an older badge list, or
-/// free access, must not come back). Never the others, which keep the older value under the latch
+/// 0 mA with its gate closed, the access settings closed (m4-rfid D5: an older badge list, or
+/// free access, must not come back), and no input token (m3-http-inputs D3: a retired one must not
+/// come back). Never the others, which keep the older value under the latch
 /// and its `storage_read_only` warning: unreadable credentials put the unit in "recovery
 /// required", which only a physical erase clears, and an unreadable provisioning record brings
 /// back the public default AP password, weaker than an older one the installer chose.
-const NEUTRALIZED_ON_REGRESSION: [RecordKey; 3] =
-    [RecordKey::User, RecordKey::Installer, RecordKey::Rfid];
+const NEUTRALIZED_ON_REGRESSION: [RecordKey; 4] = [
+    RecordKey::User,
+    RecordKey::Installer,
+    RecordKey::Rfid,
+    RecordKey::InputToken,
+];
 
 /// Checks the collection guard tries before it gives up on flash errors (design D17).
 const GUARD_TRIES: u32 = 3;
@@ -1067,9 +1073,9 @@ const fn word<F: NorFlash>() -> usize {
 
 #[cfg(test)]
 mod size_tests {
-    /// m4-rfid D5: the newest item of every kind at its largest, headers included.
+    /// m3-http-inputs D3: the newest item of every kind at its largest, headers included.
     #[test]
-    fn the_largest_items_take_3280_bytes() {
-        assert_eq!(super::largest_items(), 3_280);
+    fn the_largest_items_take_3360_bytes() {
+        assert_eq!(super::largest_items(), 3_360);
     }
 }

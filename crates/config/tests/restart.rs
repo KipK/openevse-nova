@@ -153,10 +153,10 @@ fn action() -> impl Strategy<Value = Action> {
         2 => (0..HOSTS.len()).prop_map(Action::System),
         1 => (0u64..=100_000).prop_map(|s| Action::Clock(BUILD_S + s)),
         2 => (1u8..=3).prop_map(Action::Pin),
-        2 => Just(Action::FactoryReset),
+        3 => Just(Action::FactoryReset),
         2 => any::<u8>().prop_map(Action::Fail),
         4 => (0usize..=3).prop_map(Action::Flush),
-        4 => (0u64..=35_000, 0usize..=8).prop_map(|(ms, n)| Action::Advance(ms, n)),
+        4 => (0u64..=35_000, 0usize..=11).prop_map(|(ms, n)| Action::Advance(ms, n)),
         4 => prop_oneof![
             Just(Outcome::Completes),
             Just(Outcome::Dropped),
@@ -652,6 +652,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Mqtt => "write mqtt",
             RecordKey::Vehicle => "write vehicle",
             RecordKey::Rfid => "write rfid",
+            RecordKey::InputToken => "write input token",
         },
         Op::Erase { key } => match key {
             RecordKey::User => "erase user",
@@ -663,6 +664,7 @@ fn op_kind(op: &Op) -> &'static str {
             RecordKey::Mqtt => "erase mqtt",
             RecordKey::Vehicle => "erase vehicle",
             RecordKey::Rfid => "erase rfid",
+            RecordKey::InputToken => "erase input token",
         },
     }
 }
@@ -835,6 +837,8 @@ impl Sim {
             RecordKey::Vehicle => panic!("the vehicle topics are never staged here"),
             // Nor this one (tests/rfid.rs).
             RecordKey::Rfid => panic!("badges are never staged here"),
+            // Nor this one (tests/input_token.rs).
+            RecordKey::InputToken => panic!("the input token is never staged here"),
             RecordKey::Mqtt => {
                 assert!(self.marked, "MQTT store before the image mark");
                 assert!(!self.m.is_resetting(), "MQTT store during a factory reset");

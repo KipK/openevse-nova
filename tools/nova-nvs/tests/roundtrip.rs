@@ -705,24 +705,44 @@ fn scenario_inspect_reports_whether_the_mqtt_record_decodes_never_a_value() {
     assert!(lines.contains("Mqtt: unreadable"), "{lines}");
 }
 
+/// `inspect` on the default image with this record.
+fn inspect_with(key: RecordKey, record: &[u8]) -> Vec<String> {
+    let mut flash = RamFlash::new(build_image(&Spec::default(), SIZE).unwrap());
+    {
+        let mut map = RecordMap::new(&mut flash, 0..SIZE).unwrap();
+        map.keep_every_kind();
+        let mut store = pin!(map.store(key, record));
+        let stored = store.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(stored, Poll::Ready(Ok(()))));
+    }
+    inspect_image(flash.bytes()).unwrap()
+}
+
 /// m4-rfid 2.4: `inspect` says that the badge record decodes, no number, name nor option.
 #[test]
 fn inspect_shows_no_badge_number_nor_name() {
     let golden = include_bytes!("../../../crates/config/tests/golden/rfid_80.bin");
-    let mut image = build_image(&Spec::default(), SIZE).unwrap();
-    let mut flash = RamFlash::new(std::mem::take(&mut image));
-    {
-        let mut map = RecordMap::new(&mut flash, 0..SIZE).unwrap();
-        map.keep_every_kind();
-        let mut store = pin!(map.store(RecordKey::Rfid, golden));
-        let stored = store.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(matches!(stored, Poll::Ready(Ok(()))));
-    }
-    let lines = inspect_image(flash.bytes()).unwrap();
+    let lines = inspect_with(RecordKey::Rfid, golden);
     assert!(
         lines.contains(&"Rfid: ok, 0x80 (520 B)".to_string()),
         "{lines:?}"
     );
+}
+
+/// m3-http-inputs 1.2: `inspect` says that the input token record decodes, not its verifier, and the
+/// version of a record with HTTP inputs.
+#[test]
+fn inspect_shows_no_verifier() {
+    let golden = include_bytes!("../../../crates/config/tests/golden/input_token_80.bin");
+    let lines = inspect_with(RecordKey::InputToken, golden);
+    assert!(
+        lines.contains(&"InputToken: ok, 0x80 (38 B)".to_string()),
+        "{lines:?}"
+    );
+    let golden = include_bytes!("../../../crates/config/tests/golden/vehicle_81.bin");
+    let lines = inspect_with(RecordKey::Vehicle, golden);
+    let vehicle = |l: &String| l.starts_with("Vehicle: ok, 0x81 (44 B)");
+    assert!(lines.iter().any(vehicle), "{lines:?}");
 }
 
 /// m4-rfid 3.2: `--rfid` writes the access record with the two test badges, which a boot reads

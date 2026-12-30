@@ -183,7 +183,7 @@ fn scenario_unreadable_record() {
         damaged(good.clone()),
         vehicle_bytes(TOPICS, 2),
         vehicle_bytes(["car/#", "", "", ""], 0),
-        envelope(8, 0x81, payload_of(&good)),
+        envelope(8, 0x82, payload_of(&good)),
     ] {
         let mut flash = installed();
         flash.insert(8, bytes);
@@ -556,6 +556,7 @@ proptest! {
                         range_unit: RangeUnit::Km,
                         charge_time_left_topic: topic(time_left),
                         charge_limit_topic: topic(limit),
+                        http_inputs: 0,
                     };
                     r.m.stage_vehicle(car.clone())
                 }

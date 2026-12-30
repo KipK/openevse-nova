@@ -15,10 +15,15 @@ use super::{
 };
 
 /// The kinds the first recovery rule asks for only when the map shows an item of them
-/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings, vehicle topics and access
-/// settings, which have no item until the first store after the image mark. Every other kind is
-/// required.
-const NOT_REQUIRED: [RecordKey; 3] = [RecordKey::Mqtt, RecordKey::Vehicle, RecordKey::Rfid];
+/// (m2-mqtt-client D7 "First recovery rule"): the optional MQTT settings, vehicle topics, access
+/// settings and input token, which have no item until the first store after the image mark. Every
+/// other kind is required.
+const NOT_REQUIRED: [RecordKey; 4] = [
+    RecordKey::Mqtt,
+    RecordKey::Vehicle,
+    RecordKey::Rfid,
+    RecordKey::InputToken,
+];
 
 const fn lists(kinds: &[RecordKey], key: RecordKey) -> bool {
     let mut i = 0;
@@ -1053,7 +1058,7 @@ mod tests {
     /// The codes in use, the optional kinds last (m2-mqtt-client task 0.4, A8): every damage rule
     /// of the module doc that depends on the codes is proved below over all of them, each beside
     /// every other.
-    const CODES: [u8; 9] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11, 0x60, 0x90];
+    const CODES: [u8; 10] = [0x03, 0x05, 0x06, 0x09, 0x0A, 0x0C, 0x11, 0x60, 0x90, 0xC0];
     const MQTT: usize = 6;
     const VEHICLE: usize = 7;
     const NONE_NAMED: [bool; CODES.len()] = [false; CODES.len()];
@@ -1102,6 +1107,7 @@ mod tests {
                 .without(RecordKey::Mqtt)
                 .without(RecordKey::Vehicle)
                 .without(RecordKey::Rfid)
+                .without(RecordKey::InputToken)
         );
         let table: [u8; 6] = CODES[..MQTT].try_into().unwrap();
         for b0 in 0..=0xFFu8 {
@@ -1171,7 +1177,7 @@ mod tests {
                     let named = named_codes(&[b0, b1, PAD, PAD, TRAILER], &CODES);
                     assert!(named[i], "{c:02x}: {b0:02x} {b1:02x}");
                     if b0 & c != c || b1 & c != c {
-                        assert_eq!(named, [true; 9], "{c:02x}: {b0:02x} {b1:02x}");
+                        assert_eq!(named, [true; CODES.len()], "{c:02x}: {b0:02x} {b1:02x}");
                     }
                 }
             }
@@ -1202,15 +1208,15 @@ mod tests {
         assert_eq!(named, only(MQTT));
         // A user item's 0x03 damaged to 0x13 twice: User and MQTT.
         let named = named_codes(&[0x13, 0x13, PAD, PAD, TRAILER], &CODES);
-        assert_eq!(
-            named,
-            [true, false, false, false, false, false, true, false, false]
-        );
-        // The vehicle code shares no bit with another: one more bit in both key bytes names it alone.
+        assert_eq!(named, core::array::from_fn(|i| i == 0 || i == MQTT));
+        // One more bit in both key bytes of a vehicle item: it names no other record, but for the
+        // one that completes the code of the input token, which then reads as unreadable.
         for bit in 0..8 {
             let b = CODES[VEHICLE] | 1 << bit;
             let named = named_codes(&[b, b, PAD, PAD, TRAILER], &CODES);
-            assert_eq!(named, only(VEHICLE), "{b:02x}");
+            let token = |i| b == 0xE0 && CODES[i] == 0xC0;
+            let expected = core::array::from_fn(|i| i == VEHICLE || token(i));
+            assert_eq!(named, expected, "{b:02x}");
         }
     }
 

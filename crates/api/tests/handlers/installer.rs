@@ -432,8 +432,8 @@ impl Rig {
 
     /// Runs the flash writer until nothing is due now.
     pub fn flash_all(&mut self, ok: bool) {
-        // The longest: an Off, then a factory reset of the eight records.
-        for _ in 0..12 {
+        // The longest: an Off, then a factory reset of the ten records.
+        for _ in 0..13 {
             if !self.flash(ok) {
                 return;
             }

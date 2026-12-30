@@ -1205,6 +1205,10 @@ fn records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
             RecordKey::Rfid,
             include_bytes!("../../config/tests/golden/rfid_80.bin").to_vec(),
         ),
+        (
+            RecordKey::InputToken,
+            include_bytes!("../../config/tests/golden/input_token_80.bin").to_vec(),
+        ),
     ]
 }
 
@@ -1469,6 +1473,7 @@ fn new_records() -> [(RecordKey, Vec<u8>); RecordKey::ALL.len()] {
         (RecordKey::Mqtt, vec![0x71; 550]),
         (RecordKey::Vehicle, vec![0x62; 70]),
         (RecordKey::Rfid, vec![0x93; 520]),
+        (RecordKey::InputToken, vec![0xC3; 38]),
     ]
 }
 
@@ -2086,10 +2091,16 @@ fn item_keys_walks_past_a_neutralized_header() {
 }
 
 /// The kinds the rollback target does not know: the MQTT settings (key 7), the vehicle topics
-/// (key 8) and the badges (key 9), written after the image mark only (m3-vehicle-data I6).
-const NEW_KINDS: [RecordKey; 3] = [RecordKey::Mqtt, RecordKey::Vehicle, RecordKey::Rfid];
+/// (key 8), the badges (key 9) and the input token (key 10), written after the image mark only
+/// (m3-vehicle-data I6).
+const NEW_KINDS: [RecordKey; 4] = [
+    RecordKey::Mqtt,
+    RecordKey::Vehicle,
+    RecordKey::Rfid,
+    RecordKey::InputToken,
+];
 
-/// Whether `image` holds an item of a new kind (code 0x11, 0x60 or 0x90) in either key byte.
+/// Whether `image` holds an item of a new kind (code 0x11, 0x60, 0x90 or 0xC0) in either key byte.
 fn holds_new_kind(image: &[u8]) -> bool {
     item_keys(image)
         .iter()
@@ -2117,7 +2128,7 @@ fn boot_older(image: Vec<u8>) -> (Map, Result<Seen, MapError<nvs_map::RamFlashEr
 }
 
 /// Task 2.7: before the mark, a user store on a blank map writes the tombstones of kinds 1 to
-/// 6 and no item of kinds 7 and 8, and an erase of their absent records writes nothing; after the
+/// 6 and no item of the others, and an erase of their absent records writes nothing; after the
 /// mark, the first store writes their tombstones, and their records still read absent.
 #[test]
 fn before_the_mark_no_store_or_erase_writes_an_item_of_a_new_kind() {
@@ -2167,7 +2178,7 @@ fn a_record_of_a_new_kind_already_on_flash_is_read_and_copied_before_the_mark() 
 }
 
 fn read_and_copied_before_the_mark(new: RecordKey) {
-    let value = vec![0x77; 550];
+    let value = vec![0x77; config::max_record_len(new)];
     let mut map = blank();
     map.keep_every_kind();
     store(&mut map, new, &value).unwrap();

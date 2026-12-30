@@ -616,6 +616,11 @@ pub fn with_entries(record: &[u8], entries: &[u8]) -> Vec<u8> {
     stored(record[0], &[payload_of(record), entries].concat())
 }
 
+/// The MQTT or vehicle record of version 0x80 `record`, with these HTTP inputs (m3-http-inputs D3).
+pub fn with_http_inputs(record: &[u8], mask: u8) -> Vec<u8> {
+    envelope(record[0], 0x81, &[payload_of(record), &[mask]].concat())
+}
+
 /// The broker host (second field) of an MQTT record, parsed without the crate's decoder; `None`
 /// when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {

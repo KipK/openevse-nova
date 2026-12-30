@@ -21,7 +21,7 @@ use evse_core::charger::{LimitValue, Mode, TemporarySetting, UserSettings};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
-const KEYS: [RecordKey; 9] = RecordKey::ALL;
+const KEYS: [RecordKey; 10] = RecordKey::ALL;
 const CASES: u32 = 10_000;
 const FLOOR_S: u64 = 1_767_225_600;
 
@@ -88,10 +88,16 @@ fn assert_valid(rec: &Record) {
             assert!(!m.password.is_set() || !m.user.is_empty());
             assert!((1..=32).contains(&m.base_topic.len()));
             assert_topics(&m.topics());
+            assert_http_inputs(m.measurements.http_inputs, &m.topics());
         }
         // Its rules: `rfid.rs`.
         Record::Rfid(r) => assert!(!r.required() || r.badges().next().is_some()),
-        Record::Vehicle(v) => assert_topics(&v.topics()),
+        Record::Vehicle(v) => {
+            assert_topics(&v.topics());
+            assert_http_inputs(v.http_inputs, &v.topics());
+        }
+        // Any digest is a valid verifier.
+        Record::InputToken(_) => {}
     }
     let bytes = encode(rec).expect("a decoded record re-encodes");
     assert!(bytes.len() <= MAX_RECORD_LEN);
@@ -104,6 +110,15 @@ fn assert_topics(topics: &[(&str, &str)]) {
         assert!(t.len() <= 52);
         assert!(!t.contains(['+', '#', '\0']) && !t.starts_with(['$', '/']));
         assert!(t.is_empty() || (!t.ends_with('/') && topics[..n].iter().all(|(_, o)| o != t)));
+    }
+}
+
+/// Bit n: no topic n, and no bit past the last one.
+fn assert_http_inputs(mask: u8, topics: &[(&str, &str)]) {
+    for bit in 0..8 {
+        if mask & (1 << bit) != 0 {
+            assert_eq!(topics.get(bit).map(|(_, t)| *t), Some(""));
+        }
     }
 }
 
@@ -408,6 +423,7 @@ fn without_entries(key: RecordKey) -> Vec<u8> {
         RecordKey::Vehicle => golden("vehicle_80.bin"),
         // Full to its largest: no room for an entry.
         RecordKey::Rfid => golden("rfid_80.bin"),
+        RecordKey::InputToken => golden("input_token_80.bin"),
     }
 }
 
@@ -662,6 +678,9 @@ fn oracle_runs_on_valid_records() {
         ("energy_80.bin", RecordKey::Energy),
         ("mqtt_80.bin", RecordKey::Mqtt),
         ("vehicle_80.bin", RecordKey::Vehicle),
+        ("mqtt_81.bin", RecordKey::Mqtt),
+        ("vehicle_81.bin", RecordKey::Vehicle),
+        ("input_token_80.bin", RecordKey::InputToken),
     ] {
         let rec = decode(key, &golden(name)).unwrap();
         assert_valid(&rec);

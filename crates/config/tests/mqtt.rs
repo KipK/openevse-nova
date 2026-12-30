@@ -136,8 +136,8 @@ fn other_versions_and_layouts_are_unreadable() {
     assert!(decode_mqtt(&good).is_ok());
     // scenario_record_from_a_newer_firmware, and the layouts before version 0x80.
     assert_eq!(
-        decode_mqtt(&envelope(7, 0x81, p)),
-        Err(DecodeError::NewerVersion(0x81))
+        decode_mqtt(&envelope(7, 0x82, p)),
+        Err(DecodeError::NewerVersion(0x82))
     );
     for version in [0, 1, 5, 0x7F] {
         assert_eq!(
@@ -1007,7 +1007,7 @@ fn a_store_in_flight_when_a_reset_starts_is_not_applied() {
 #[test]
 fn scenario_record_from_a_newer_firmware() {
     let bytes = mqtt_bytes(&MqttFields::BASIC);
-    let m = load(&flash_of(envelope(7, 0x81, payload_of(&bytes))));
+    let m = load(&flash_of(envelope(7, 0x82, payload_of(&bytes))));
     assert!(matches!(
         m.boot_status(RecordKey::Mqtt),
         RecordStatus::Unreadable(_)

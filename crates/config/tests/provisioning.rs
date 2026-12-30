@@ -181,6 +181,7 @@ fn reset_erases_provisioning_and_the_default_applies() {
             RecordKey::Mqtt,
             RecordKey::Vehicle,
             RecordKey::Rfid,
+            RecordKey::InputToken,
             RecordKey::Provisioning,
             RecordKey::Credentials
         ]

@@ -296,6 +296,21 @@ entries! { RecordKey::Energy, version FIRST_VERSION, Energy, EnergyEntries {
     1 => session_started_at_s: u32 = 0, if dropped "the history lists the open session without its date";
 } }
 
+// ---- keys 7 and 8: where the readings come from ----
+
+/// The version of the two records that may hold HTTP inputs.
+const HTTP_INPUTS_VERSION: u8 = FIRST_VERSION + 1;
+
+/// The fixed part of that version: the one of the first version, then one byte. Without an HTTP
+/// input the first version is written.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct WithHttpInputs<T> {
+    pub record: T,
+    /// The readings that come over HTTP and have no topic: bit n for the n-th topic of `record`, the
+    /// first being 0.
+    pub http_inputs: u8,
+}
+
 // ---- key 7: the MQTT client ----
 
 /// The only record that can be too long: the texts share 560 bytes with its entries.
@@ -334,7 +349,7 @@ pub(crate) enum MqttProtocol {
     V3_1_1,
 }
 
-entries! { RecordKey::Mqtt, version FIRST_VERSION, Mqtt<'_>, MqttEntries {} }
+entries! { RecordKey::Mqtt, version HTTP_INPUTS_VERSION, Mqtt<'_>, MqttEntries {} }
 
 // ---- key 8: what the car says of itself ----
 
@@ -356,7 +371,7 @@ pub(crate) enum RangeUnit {
     Mi,
 }
 
-entries! { RecordKey::Vehicle, version FIRST_VERSION, Vehicle<'_>, VehicleEntries {} }
+entries! { RecordKey::Vehicle, version HTTP_INPUTS_VERSION, Vehicle<'_>, VehicleEntries {} }
 
 // ---- key 9: who may charge ----
 
@@ -381,6 +396,16 @@ pub(crate) struct BadgeSlot {
 }
 
 entries! { RecordKey::Rfid, version FIRST_VERSION, Rfid, RfidEntries {} }
+
+// ---- key 10: who may send readings ----
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct InputToken {
+    /// SHA-256 of the 32 random bytes of the token, which is not stored.
+    pub digest: [u8; 32],
+}
+
+entries! { RecordKey::InputToken, version FIRST_VERSION, InputToken, InputTokenEntries {} }
 
 #[cfg(test)]
 mod tests {
@@ -419,6 +444,10 @@ mod tests {
         assert_eq!(ProvisioningEntries::NUMBERS, NONE);
         // Access.
         assert_eq!(RfidEntries::NUMBERS, NONE);
+        assert_eq!(InputTokenEntries::NUMBERS, NONE);
+        // The inputs of load shedding.
+        assert_eq!(MqttEntries::NUMBERS, NONE);
+        assert_eq!(VehicleEntries::NUMBERS, NONE);
         // The open pages, whose loss closes every page but Schedule.
         assert_eq!(CredentialsEntries::NUMBERS, [1]);
         // A limit on a session, which only stops a charge, and the random start window, without

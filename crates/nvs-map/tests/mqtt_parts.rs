@@ -173,3 +173,33 @@ fn scenario_power_cut_during_a_store_of_the_vehicle_topics() {
     assert_eq!(decode_vehicle(&after), Ok(next));
     cut_on_fresh_and_collecting_maps(RecordKey::Vehicle, &before, &[&after]);
 }
+
+/// Config spec "Interrupted switch" (m3-http-inputs): from a topic to HTTP and back, the record of
+/// before or that of after, and never both sources for one reading.
+#[test]
+fn scenario_interrupted_switch() {
+    let over_mqtt = settings("broker.lan", "meter/power");
+    let mut over_http = over_mqtt.clone();
+    over_http.measurements.grid_power_topic.clear();
+    over_http.measurements.http_inputs = 0b1;
+    let records = [&over_mqtt, &over_http].map(|s| encode(&Record::Mqtt(s.clone())).expect("fits"));
+    for (from, to, settings) in [(0, 1, &over_http), (1, 0, &over_mqtt)] {
+        let after = staged(RecordKey::Mqtt, &records[from], |m| {
+            m.stage_mqtt_measurements(settings.measurements.clone())
+                .expect("staged")
+        });
+        assert_eq!(after, records[to][..]);
+        cut_on_fresh_and_collecting_maps(RecordKey::Mqtt, &records[from], &[&after]);
+    }
+
+    let over_mqtt = vehicle("car/soc", "car/range", "km");
+    let mut over_http = over_mqtt.clone();
+    over_http.soc_topic.clear();
+    over_http.http_inputs = 0b1;
+    let before = encode(&Record::Vehicle(over_mqtt)).expect("fits");
+    let after = staged(RecordKey::Vehicle, &before, |m| {
+        m.stage_vehicle(over_http.clone()).expect("staged")
+    });
+    assert_eq!(decode_vehicle(&after), Ok(over_http));
+    cut_on_fresh_and_collecting_maps(RecordKey::Vehicle, &before, &[&after]);
+}

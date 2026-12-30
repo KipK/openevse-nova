@@ -1055,6 +1055,7 @@ fn scenario_reset_completed() {
             (RecordKey::Mqtt, true),
             (RecordKey::Vehicle, true),
             (RecordKey::Rfid, true),
+            (RecordKey::InputToken, true),
             (RecordKey::Provisioning, true),
             (RecordKey::Credentials, true)
         ]
@@ -1337,6 +1338,7 @@ fn reset_stores_off_before_the_erases() {
             (RecordKey::Mqtt, None),
             (RecordKey::Vehicle, None),
             (RecordKey::Rfid, None),
+            (RecordKey::InputToken, None),
             (RecordKey::Provisioning, None),
             (RecordKey::Credentials, None),
         ]

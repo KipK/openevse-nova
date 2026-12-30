@@ -582,7 +582,8 @@ fn check_host(field: &'static str, s: &str) -> Result<(), FieldError> {
     }
 }
 
-/// The unvalidated measurement part ([`MqttMeasurements`]).
+/// The unvalidated measurement part ([`MqttMeasurements`]). Its HTTP inputs are set on the validated
+/// value, once the fields that a client left out are filled in: staging checks them.
 #[derive(Clone, Copy, Default)]
 pub struct MqttMeasurementsInput<'a> {
     pub grid_power_topic: &'a str,
@@ -664,7 +665,8 @@ pub(crate) fn validate_rfid(r: &RfidSettings) -> Result<(), FieldError> {
     Ok(())
 }
 
-/// Unvalidated vehicle settings as submitted by a client (m3-vehicle-data D6).
+/// Unvalidated vehicle settings as submitted by a client (m3-vehicle-data D6). The HTTP inputs are set
+/// later, as for [`MqttMeasurementsInput`].
 #[derive(Clone, Copy, Default)]
 pub struct VehicleInput<'a> {
     pub soc_topic: &'a str,
@@ -685,6 +687,7 @@ pub fn validate_vehicle(i: &VehicleInput<'_>) -> Result<VehicleSettings, FieldEr
             .ok_or_else(|| FieldError::format("range_unit", "\"km\" or \"mi\""))?,
         charge_time_left_topic: bounded("charge_time_left_topic", i.charge_time_left_topic, 0)?,
         charge_limit_topic: bounded("charge_limit_topic", i.charge_limit_topic, 0)?,
+        http_inputs: 0,
     };
     validate_vehicle_fields(&settings)?;
     Ok(settings)
@@ -692,7 +695,8 @@ pub fn validate_vehicle(i: &VehicleInput<'_>) -> Result<VehicleSettings, FieldEr
 
 /// The rules of [`validate_vehicle`] on a built value: used on write and on read.
 pub(crate) fn validate_vehicle_fields(v: &VehicleSettings) -> Result<(), FieldError> {
-    check_topics(&v.topics(), &[], None)
+    check_topics(&v.topics(), &[], None)?;
+    check_http_inputs(v.http_inputs, &v.topics())
 }
 
 /// The rules of [`validate_vehicle`], and those against the MQTT settings in force (m3-vehicle-data
@@ -701,7 +705,8 @@ pub(crate) fn check_vehicle_beside(
     v: &VehicleSettings,
     mqtt: &MqttSettings,
 ) -> Result<(), FieldError> {
-    check_topics(&v.topics(), &mqtt.topics(), Some(&mqtt.base_topic))
+    check_topics(&v.topics(), &mqtt.topics(), Some(&mqtt.base_topic))?;
+    check_http_inputs(v.http_inputs, &v.topics())
 }
 
 /// The topics of valid MQTT settings against the vehicle ones in force: names a measurement on a
@@ -722,6 +727,7 @@ fn bounded_measurements(i: &MqttMeasurementsInput<'_>) -> Result<MqttMeasurement
         grid_power_limit_topic: bounded("grid_power_limit_topic", i.grid_power_limit_topic, 0)?,
         battery_power_topic: bounded("battery_power_topic", i.battery_power_topic, 0)?,
         solar_power_topic: bounded("solar_power_topic", i.solar_power_topic, 0)?,
+        http_inputs: 0,
     })
 }
 
@@ -843,7 +849,21 @@ pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
         return Err(FieldError::length("base_topic", 1, 32));
     }
     check_topic("base_topic", &m.base_topic)?;
-    check_topics(&m.topics(), &[], Some(&m.base_topic))
+    check_topics(&m.topics(), &[], Some(&m.base_topic))?;
+    check_http_inputs(m.measurements.http_inputs, &m.topics())
+}
+
+/// Each bit stands for one of `topics`, which is then empty: a reading never has two sources.
+fn check_http_inputs(http_inputs: u8, topics: &[(&'static str, &str)]) -> Result<(), FieldError> {
+    let allowed = |n: usize| topics.get(n).is_some_and(|(_, topic)| topic.is_empty());
+    if (0..8).all(|n| http_inputs & (1 << n) == 0 || allowed(n)) {
+        Ok(())
+    } else {
+        Err(FieldError::format(
+            "http_inputs",
+            "readings that have no topic",
+        ))
+    }
 }
 
 /// Each set topic is valid, not under `base_topic` when one is given, and unlike the ones before it

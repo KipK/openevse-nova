@@ -54,6 +54,12 @@
 //!
 //! The access settings and the badges (m4-rfid D5) are one list, changed by one small job at a
 //! time: the record is built when its store starts, and the list changes when that store succeeds.
+//!
+//! The input token (m3-http-inputs D2, D3) is known by its verifier, which works once its store
+//! succeeded. A revocation works at once and for good, stored or not; one that could not be stored
+//! says so, because the token would be back after a restart. A store during which the storage turned
+//! read-only ([`ConfigManager::storage_turned_read_only`]) counts as failed, whatever the map says of
+//! it: nothing tells which verifier the next start will read, so none is accepted until then.
 use evse_core::charger::{
     ChargerConfig, EnergyCounters, Mode, RfidPolicy, SessionLimit, UserSettings, MIN_LIMIT_MA,
 };
@@ -68,10 +74,11 @@ use crate::error::{DecodeError, FieldError};
 use crate::formats::{holds_current, RecordFormat, ROLLBACK_SAFE};
 use crate::history::{History, HistoryOp, HistoryResult, HistoryStorage, HISTORY_SECTORS};
 use crate::record::{
-    charger_config, decode_credentials, decode_energy, decode_installer, decode_mqtt,
-    decode_provisioning, decode_rfid, decode_system, decode_user_record, decode_vehicle, encode,
-    mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
-    MqttSettings, Provisioning, Record, RecordKey, SystemConfig, UserRecord, VehicleSettings,
+    charger_config, decode_credentials, decode_energy, decode_input_token, decode_installer,
+    decode_mqtt, decode_provisioning, decode_rfid, decode_system, decode_user_record,
+    decode_vehicle, encode, mqtt_record_len, Credentials, EnergyBoot, EnergyRecord, InputVerifier,
+    Installer, MqttMeasurements, MqttSettings, Provisioning, Record, RecordKey, SystemConfig,
+    UserRecord, VehicleSettings,
 };
 use crate::rfid::{Badge, RfidError, RfidJob, RfidSettings};
 use crate::secret::Secret;
@@ -111,8 +118,8 @@ pub const ENERGY_CLOSE_SAVE_MIN_SPACING_MS: u64 = 60_000;
 ///
 /// The MQTT settings (a broker password) go before the access-point password and the
 /// credentials (m2-mqtt-client D7), so the claim order is unchanged. The vehicle topics follow them,
-/// then the access settings and the badges (m4-rfid D5).
-pub const RESET_ORDER: [RecordKey; 9] = [
+/// then the access settings and the badges (m4-rfid D5), then the verifier of the input token.
+pub const RESET_ORDER: [RecordKey; 10] = [
     RecordKey::Energy,
     RecordKey::Installer,
     RecordKey::User,
@@ -120,6 +127,7 @@ pub const RESET_ORDER: [RecordKey; 9] = [
     RecordKey::Mqtt,
     RecordKey::Vehicle,
     RecordKey::Rfid,
+    RecordKey::InputToken,
     RecordKey::Provisioning,
     RecordKey::Credentials,
 ];
@@ -299,6 +307,10 @@ pub enum Completion {
     RfidStored,
     /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
     RfidRefused,
+    /// The new verifier of the input token is stored and in force, or its revocation is stored.
+    InputTokenStored,
+    /// Not stored for sure, or dropped by a factory reset: report a storage error, never the token.
+    InputTokenRefused,
     /// The staged meter reset or import is stored and applied (m2-phases-energy-meter D7).
     EnergyStored {
         ticket: EnergyTicket,
@@ -325,8 +337,8 @@ pub enum StageError {
     Busy,
     /// A factory reset is running.
     Resetting,
-    /// This change waits for the image mark: shedding, solar and MQTT settings, vehicle topics, and
-    /// the limits over an installer record that was unreadable at boot (evolve-nvs-config D4).
+    /// This change waits for the image mark: shedding, solar and MQTT settings, vehicle topics, input
+    /// token, and the limits over an installer record that was unreadable at boot (evolve-nvs-config D4).
     /// Nothing was queued; the API answers 409 `image_not_confirmed`.
     ImageNotConfirmed,
     /// Shedding or solar settings while no installer maximum is accepted, or while the installer
@@ -457,6 +469,57 @@ impl MqttJob {
     }
 }
 
+#[derive(Clone, Debug)]
+enum InputTokenJob {
+    Issue(InputVerifier),
+    Revoke,
+}
+
+/// The input token (module doc).
+#[derive(Clone, Debug)]
+struct InputToken {
+    /// What a report is checked against; `None` accepts none.
+    verifier: Option<InputVerifier>,
+    /// A verifier is stored, for what the last stores told. Without `verifier`: its revocation is not
+    /// stored.
+    configured: bool,
+    /// The flash may hold something of this record, readable or not. A revocation writes only then.
+    on_flash: bool,
+    job: Option<InputTokenJob>,
+}
+
+impl InputToken {
+    fn boot(stored: Option<Result<InputVerifier, DecodeError>>) -> InputToken {
+        let on_flash = stored.is_some();
+        let verifier = stored.and_then(Result::ok);
+        InputToken {
+            configured: verifier.is_some(),
+            verifier,
+            on_flash,
+            job: None,
+        }
+    }
+
+    /// The store of `job` ended: whether it is in force.
+    fn stored(&mut self, job: InputTokenJob, ok: bool, turned_read_only: bool) -> bool {
+        // Also after a failure: part of it may be there.
+        self.on_flash |= matches!(job, InputTokenJob::Issue(_));
+        if turned_read_only {
+            self.verifier = None;
+            return false;
+        }
+        if ok {
+            self.verifier = match job {
+                InputTokenJob::Issue(verifier) => Some(verifier),
+                InputTokenJob::Revoke => None,
+            };
+            self.configured = self.verifier.is_some();
+            self.on_flash = self.configured;
+        }
+        ok
+    }
+}
+
 // No allocator in this crate: boxing the system record is not available.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
@@ -483,6 +546,11 @@ enum InFlight {
     Mqtt(MqttJob),
     /// The job, not the list, which changes only when its store is done.
     Rfid(RfidJob),
+    InputToken {
+        job: InputTokenJob,
+        /// See [`ConfigManager::storage_turned_read_only`].
+        turned_read_only: bool,
+    },
     ResetOff,
     Erase(RecordKey),
     /// A meter store: the values (`ticket: None`) or a staged reset or import.
@@ -509,6 +577,7 @@ impl InFlight {
             InFlight::Provisioning(_) => RecordKey::Provisioning,
             InFlight::Mqtt(job) => job.key(),
             InFlight::Rfid(_) => RecordKey::Rfid,
+            InFlight::InputToken { .. } => RecordKey::InputToken,
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
             InFlight::HistoryRow(_) | InFlight::HistoryErase => return None,
@@ -869,7 +938,7 @@ impl Reset {
 /// redact theirs).
 #[derive(Debug)]
 pub struct ConfigManager {
-    statuses: [RecordStatus; 9],
+    statuses: [RecordStatus; 10],
     /// The saved meter at boot (D4).
     energy_boot: EnergyBoot,
     energy: EnergyWriter,
@@ -897,6 +966,7 @@ pub struct ConfigManager {
     rfid_remote_start_rev: u32,
     /// Places emptied since [`ConfigManager::take_rfid_revoked`], one bit each.
     rfid_revoked: u16,
+    input_token: InputToken,
     pin: PinStatus,
     warnings: Warnings,
     system_job: Option<SystemConfig>,
@@ -907,9 +977,9 @@ pub struct ConfigManager {
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
     /// Completions of jobs dropped by a factory reset: at most one per record kind with jobs
-    /// (installer, system, credentials, provisioning, energy, MQTT or vehicle, RFID;
+    /// (installer, system, credentials, provisioning, energy, MQTT or vehicle, RFID, input token;
     /// m2-phases-energy-meter A13).
-    reports: Deque<Completion, 7>,
+    reports: Deque<Completion, 8>,
     /// The running image is marked valid, or cannot be rolled back. Never undone.
     confirmed: bool,
     /// What may be written before that: [`ROLLBACK_SAFE`], but in tests.
@@ -927,6 +997,7 @@ fn status_index(key: RecordKey) -> usize {
         RecordKey::Mqtt => 6,
         RecordKey::Vehicle => 7,
         RecordKey::Rfid => 8,
+        RecordKey::InputToken => 9,
     }
 }
 
@@ -972,6 +1043,8 @@ impl ConfigManager {
         let vehicle = find(RecordKey::Vehicle).map(decode_vehicle);
         // Unreadable blocks access; no older list is used.
         let rfid = find(RecordKey::Rfid).map(decode_rfid);
+        // Unreadable reads as no token; the status tells the firmware to log it.
+        let input_token = find(RecordKey::InputToken).map(decode_input_token);
         let statuses = [
             status_of(&user),
             status_of(&installer),
@@ -982,6 +1055,7 @@ impl ConfigManager {
             status_of(&mqtt),
             status_of(&vehicle),
             status_of(&rfid),
+            status_of(&input_token),
         ];
         let system = match system {
             Some(Ok(s)) => s,
@@ -1083,6 +1157,7 @@ impl ConfigManager {
             rfid_required_rev: 0,
             rfid_remote_start_rev: 0,
             rfid_revoked: 0,
+            input_token: InputToken::boot(input_token),
             pin,
             warnings,
             system_job: None,
@@ -1359,6 +1434,58 @@ impl ConfigManager {
         let job = job?;
         job.apply(&self.rfid, self.rfid_damaged)?;
         self.rfid_job = Some(job);
+        Ok(())
+    }
+
+    /// What the token of a report is checked against, in constant time (m3-http-inputs D2). `None`
+    /// accepts no report: no token, a revoked one, or a unit that is not claimed. It says nothing of a
+    /// factory reset: see [`ConfigManager::is_resetting`].
+    pub fn input_verifier(&self) -> Option<&InputVerifier> {
+        (self.input_token.verifier.as_ref()).filter(|_| self.pin == PinStatus::Claimed)
+    }
+
+    /// Whether a verifier is stored, for the installer. Still true, without
+    /// [`ConfigManager::input_verifier`], after a revocation that could not be stored: a restart would
+    /// bring the token back.
+    pub fn input_token_configured(&self) -> bool {
+        self.input_token.configured
+    }
+
+    /// What refuses any change of the input token, now: for a check before the PIN one.
+    /// Staging checks it again.
+    pub fn input_token_stage_allowed(&self) -> Result<(), StageError> {
+        if self.reset.is_some() {
+            return Err(StageError::Resetting);
+        }
+        if self.pin != PinStatus::Claimed {
+            return Err(StageError::NotClaimed);
+        }
+        // Also what keeps the map from getting an item that the previous image cannot read.
+        if !self.confirmed {
+            return Err(StageError::ImageNotConfirmed);
+        }
+        if self.input_token.job.is_some()
+            || matches!(self.in_flight, Some(InFlight::InputToken { .. }))
+        {
+            return Err(StageError::Busy);
+        }
+        Ok(())
+    }
+
+    /// Stage a new token: stored, then in force on [`Completion::InputTokenStored`]. The one before
+    /// works until then, and still does if the store fails.
+    pub fn stage_input_token(&mut self, verifier: InputVerifier) -> Result<(), StageError> {
+        self.input_token_stage_allowed()?;
+        self.input_token.job = Some(InputTokenJob::Issue(verifier));
+        Ok(())
+    }
+
+    /// Stage the revocation: no report is accepted from now on, whatever becomes of the store. The
+    /// completion comes without a flash operation when there is nothing to erase.
+    pub fn stage_input_token_revocation(&mut self) -> Result<(), StageError> {
+        self.input_token_stage_allowed()?;
+        self.input_token.verifier = None;
+        self.input_token.job = Some(InputTokenJob::Revoke);
         Ok(())
     }
 
@@ -1911,6 +2038,10 @@ impl ConfigManager {
                 .map(|_| Completion::ProvisioningRefused),
             self.mqtt_job.take().map(|job| job.refused()),
             self.rfid_job.take().map(|_| Completion::RfidRefused),
+            self.input_token
+                .job
+                .take()
+                .map(|_| Completion::InputTokenRefused),
             self.energy_job_dropped(),
         ];
         for c in dropped.into_iter().flatten() {
@@ -2046,6 +2177,7 @@ impl ConfigManager {
             // Staged only after the image mark.
             || self.mqtt_job.is_some()
             || self.rfid_job.is_some()
+            || self.input_token.job.is_some()
             || self.installer.settings_job.is_some()
         {
             return Some(0);
@@ -2072,6 +2204,18 @@ impl ConfigManager {
             return Some(0);
         }
         self.energy.save_due_ms()
+    }
+
+    /// The storage turned read-only during the operation in flight: call it before
+    /// [`ConfigManager::done`]. The map reports a write that it could not read back as stored, which
+    /// is wrong for a token.
+    pub fn storage_turned_read_only(&mut self) {
+        if let Some(InFlight::InputToken {
+            turned_read_only, ..
+        }) = &mut self.in_flight
+        {
+            *turned_read_only = true;
+        }
     }
 
     /// The result of the operation in flight. `key` is a consistency check: a key that
@@ -2140,6 +2284,18 @@ impl ConfigManager {
             } else {
                 Completion::RfidRefused
             }),
+            // As for the MQTT settings, a store that ends after a reset began is not applied.
+            InFlight::InputToken {
+                job,
+                turned_read_only,
+            } => {
+                let ok = ok && self.reset.is_none();
+                Some(if self.input_token.stored(job, ok, turned_read_only) {
+                    Completion::InputTokenStored
+                } else {
+                    Completion::InputTokenRefused
+                })
+            }
             InFlight::ResetOff => {
                 let r = self.reset.as_mut()?;
                 if ok {
@@ -2238,8 +2394,9 @@ impl ConfigManager {
         completion
     }
 
-    /// The next operation, or the completion of a job that cannot be encoded (unreachable:
-    /// every job was validated when staged).
+    /// The next operation, or the completion of a job without one: the revocation of a token that is
+    /// not stored, or a job that cannot be encoded (unreachable: every job was validated when
+    /// staged).
     // One caller: out of line for the image size only (change `shared-locks`).
     #[inline(never)]
     fn next_op(&mut self, now_ms: u64) -> Option<Result<(InFlight, Op), Completion>> {
@@ -2308,6 +2465,9 @@ impl ConfigManager {
         if let Some(job) = self.rfid_job.take() {
             return Some(self.rfid_op(job));
         }
+        if let Some(job) = self.input_token.job.take() {
+            return Some(self.input_token_op(job));
+        }
         if let Some(job) = self.mqtt_job.take() {
             return Some(match write(&job.record()) {
                 Some(op) => Ok((InFlight::Mqtt(job), op)),
@@ -2332,6 +2492,25 @@ impl ConfigManager {
             .and_then(|(next, _)| write(&Record::Rfid(next)))
             .map(|op| (InFlight::Rfid(job), op))
             .ok_or(Completion::RfidRefused)
+    }
+
+    fn input_token_op(&self, job: InputTokenJob) -> Result<(InFlight, Op), Completion> {
+        let op = match &job {
+            InputTokenJob::Issue(verifier) => {
+                write(&Record::InputToken(verifier.clone())).ok_or(Completion::InputTokenRefused)?
+            }
+            InputTokenJob::Revoke if !self.input_token.on_flash => {
+                return Err(Completion::InputTokenStored)
+            }
+            InputTokenJob::Revoke => Op::Erase {
+                key: RecordKey::InputToken,
+            },
+        };
+        let in_flight = InFlight::InputToken {
+            job,
+            turned_read_only: false,
+        };
+        Ok((in_flight, op))
     }
 
     /// The energy store due now, if any: the staged reset or import, else the values.

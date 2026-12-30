@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::crc::crc32;
 use crate::error::{DecodeError, FieldError};
 use crate::record::RecordKey;
+use crate::schema::WithHttpInputs;
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
 pub const MAX_RECORD_LEN: usize = 560;
@@ -21,6 +22,7 @@ pub const fn max_record_len(key: RecordKey) -> usize {
             MAX_RECORD_LEN
         }
         RecordKey::User => 384,
+        RecordKey::InputToken => 64,
         RecordKey::Installer
         | RecordKey::Credentials
         | RecordKey::Provisioning
@@ -151,14 +153,37 @@ pub(crate) const fn ascend_from_one(numbers: &[u8]) -> bool {
 pub(crate) fn decode<'a, R: Stored + Deserialize<'a>>(
     bytes: &'a [u8],
 ) -> Result<(R, R::Entries), DecodeError> {
-    let body = open(R::KEY, R::VERSION, bytes)?;
+    parts(open(R::KEY, R::VERSION, bytes)?)
+}
+
+/// [`decode`] for a record of [`WithHttpInputs`]: the middle value is its HTTP inputs, none in a
+/// record of the first version.
+pub(crate) fn decode_with_http_inputs<'a, R: Stored + Deserialize<'a>>(
+    bytes: &'a [u8],
+) -> Result<(R, u8, R::Entries), DecodeError> {
+    if let (FIRST_VERSION, body) = intact(R::KEY, bytes)? {
+        let (fixed, entries) = parts(body)?;
+        return Ok((fixed, 0, entries));
+    }
+    let (fixed, entries) = parts(open(R::KEY, R::VERSION, bytes)?)?;
+    let WithHttpInputs {
+        record,
+        http_inputs,
+    } = fixed;
+    Ok((record, http_inputs, entries))
+}
+
+/// The fixed part and the entries of the body of a record.
+fn parts<'a, T: Deserialize<'a>, E: Entries + Default>(
+    body: &'a [u8],
+) -> Result<(T, E), DecodeError> {
     let (fixed, rest) = postcard::take_from_bytes(body).map_err(|_| DecodeError::Payload)?;
-    let mut entries = R::Entries::default();
+    let mut entries = E::default();
     read_entries(rest, &mut entries)?;
     Ok((fixed, entries))
 }
 
-/// The fixed part and the entries of an intact record of `version`.
+/// What follows the version of an intact record of `version`.
 fn open(key: RecordKey, version: u8, bytes: &[u8]) -> Result<&[u8], DecodeError> {
     match intact(key, bytes)? {
         (v, body) if v == version => Ok(body),
@@ -227,15 +252,41 @@ pub(crate) fn encode<R: Stored + Serialize>(
     fixed: &R,
     entries: &R::Entries,
 ) -> Result<RecordBytes, FieldError> {
+    encode_as::<R, R>(R::VERSION, fixed, entries)
+}
+
+/// [`encode`] for a record of [`WithHttpInputs`]: of the first version without HTTP inputs, so that
+/// a record that was full still fits.
+pub(crate) fn encode_with_http_inputs<R: Stored + Serialize>(
+    record: &R,
+    http_inputs: u8,
+    entries: &R::Entries,
+) -> Result<RecordBytes, FieldError> {
+    if http_inputs == 0 {
+        return encode_as::<R, R>(FIRST_VERSION, record, entries);
+    }
+    let fixed = WithHttpInputs {
+        record,
+        http_inputs,
+    };
+    encode_as::<R, _>(R::VERSION, &fixed, entries)
+}
+
+/// The record of the kind of `R`, in `version`, whose fixed part is `fixed`.
+fn encode_as<R: Stored, T: Serialize>(
+    version: u8,
+    fixed: &T,
+    entries: &R::Entries,
+) -> Result<RecordBytes, FieldError> {
     let mut out = RecordBytes::new();
     // Cannot fail: under its capacity. The CRC comes after.
     out.resize(max_record_len(R::KEY) - CRC_LEN, 0)
         .map_err(|_| too_long())?;
-    let [key, version, room @ ..] = &mut out[..] else {
+    let [key, stored_version, room @ ..] = &mut out[..] else {
         return Err(too_long());
     };
     *key = R::KEY as u8;
-    *version = R::VERSION;
+    *stored_version = version;
     let used = postcard::to_slice(fixed, room)
         .map_err(|_| too_long())?
         .len();
@@ -279,12 +330,14 @@ fn seal(out: &mut RecordBytes, len: usize) -> Result<(), FieldError> {
         .map_err(|_| too_long())
 }
 
-/// The length [`encode`] needs, above [`max_record_len`] or not.
-pub(crate) fn size<R: Stored + Serialize>(
-    fixed: &R,
+/// The length [`encode_with_http_inputs`] needs, above [`max_record_len`] or not.
+pub(crate) fn size_with_http_inputs<R: Stored + Serialize>(
+    record: &R,
+    http_inputs: u8,
     entries: &R::Entries,
 ) -> Result<usize, FieldError> {
-    Ok(HEADER_LEN + value_size(fixed)? + entries.size()? + CRC_LEN)
+    let http_inputs_len = usize::from(http_inputs != 0);
+    Ok(HEADER_LEN + value_size(record)? + http_inputs_len + entries.size()? + CRC_LEN)
 }
 
 fn value_size<T: Serialize>(value: &T) -> Result<usize, FieldError> {
@@ -442,8 +495,13 @@ mod tests {
             newer_entries(80, false),
             newer_entries(80, true),
         ] {
-            let bytes = encode(&NEWER, &entries).unwrap();
-            assert_eq!(size(&NEWER, &entries), Ok(bytes.len()));
+            for http_inputs in [0, 1, 0xFF] {
+                let bytes = encode_with_http_inputs(&NEWER, http_inputs, &entries).unwrap();
+                assert_eq!(
+                    size_with_http_inputs(&NEWER, http_inputs, &entries),
+                    Ok(bytes.len())
+                );
+            }
         }
         // Also above the largest record.
         let big = BigEntries {
@@ -451,7 +509,10 @@ mod tests {
             ..BigEntries::default()
         };
         // Header, fixed part, entry (number, length, a 2-byte count, 600 bytes), CRC.
-        assert_eq!(size(&Big { limit_ma: 1 }, &big), Ok(2 + 1 + 3 + 602 + 4));
+        assert_eq!(
+            size_with_http_inputs(&Big { limit_ma: 1 }, 0, &big),
+            Ok(2 + 1 + 3 + 602 + 4)
+        );
     }
 
     type Text = Vec<u8, 600>;

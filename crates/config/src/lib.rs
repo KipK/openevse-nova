@@ -39,12 +39,12 @@ pub use manager::{
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use pages::Pages;
 pub use record::{
-    charger_config, current_version, decode, decode_credentials, decode_energy, decode_installer,
-    decode_mqtt, decode_provisioning, decode_rfid, decode_system, decode_user, decode_user_record,
-    decode_vehicle, encode, Credentials, EnergyBoot, EnergyRecord, Installer, MqttMeasurements,
-    MqttProtocol, MqttSettings, MqttTopic, PinRecord, Provisioning, Record, RecordKey,
-    SystemConfig, SystemView, UserRecord, VehicleSettings, DEFAULT_NOMINAL_VOLTAGE_MV,
-    MQTT_TOPIC_MAX_LEN,
+    charger_config, current_version, decode, decode_credentials, decode_energy, decode_input_token,
+    decode_installer, decode_mqtt, decode_provisioning, decode_rfid, decode_system, decode_user,
+    decode_user_record, decode_vehicle, encode, Credentials, EnergyBoot, EnergyRecord,
+    InputVerifier, Installer, MqttMeasurements, MqttProtocol, MqttSettings, MqttTopic, PinRecord,
+    Provisioning, Record, RecordKey, SystemConfig, SystemView, UserRecord, VehicleSettings,
+    DEFAULT_NOMINAL_VOLTAGE_MV, MQTT_TOPIC_MAX_LEN,
 };
 pub use rfid::{RfidError, RfidSettings, RfidShare, BADGES, BADGE_NAME_MAX, BADGE_NUMBER_MAX};
 pub use secret::Secret;
