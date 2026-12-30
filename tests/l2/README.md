@@ -463,7 +463,8 @@ share the build cache key `fw-<os>-<kind>-<chip>-<hash>`. **Artifacts**, uploade
 
 | Artifact | Workflow | Content |
 |---|---|---|
-| `firmware-release-esp32`, `firmware-test-esp32s3`, `firmware-emu-esp32` (30 days) | `firmware.yml` | `ci-out/size-report.txt` (one line per build from `build.sh` via `NOVA_SIZE_REPORT`, then `ls -l dist/`), and for the two smoke jobs `tests/l2/artifacts/` |
+| `nova-esp32-update`, `nova-esp32-usb-first-install` (90 days) | `firmware.yml` | the release image named after its commit: the one for the Firmware page of Nova (OTA), and the full flash image for a first install by USB. Only when the build passed |
+| `reports-release-esp32`, `reports-test-esp32s3`, `reports-emu-esp32` (30 days) | `firmware.yml` | `ci-out/size-report.txt` (one line per build from `build.sh` via `NOVA_SIZE_REPORT`, then `ls -l dist/`), and for the two smoke jobs `tests/l2/artifacts/` |
 | `nightly-test-esp32s3-<i>-8`, `nightly-emu-esp32-1-1` (14 days) | `nightly.yml` | the same per shard, plus `junit.xml` (duration of each test); the whole of `tests/l2/artifacts/` |
 | `nightly-build-<kind>-<chip>` (14 days) | `nightly.yml` | `build.log` and the size report |
 | `l2-fw-nostd-esp32s3-tls`, `l2-fw-std-esp32s3-tls` (30 days) | `l2.yml` | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log`, `relay.out` |

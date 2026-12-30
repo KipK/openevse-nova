@@ -132,6 +132,34 @@ jobs:
           # are built by nightly.yml only: the PR smoke (PR_SMOKE) runs none of those tests.
           firmware/esp32/build.sh ${{ matrix.kind }} ${{ matrix.chip }}
 
+      # The images to download from the run page, copied before the later steps build again into `dist/`.
+      - name: Name the images after the commit
+        if: matrix.kind == 'release'
+        run: |
+          set -euo pipefail
+          mkdir -p ci-images/update ci-images/usb
+          name=nova-${{ matrix.chip }}-${GITHUB_SHA::8}
+          cp firmware/esp32/dist/nova-release-${{ matrix.chip }}.bin "ci-images/update/$name.bin"
+          cp firmware/esp32/dist/nova-release-${{ matrix.chip }}.merged.bin "ci-images/usb/$name-usb.bin"
+
+      - name: Upload the update image (Firmware page of Nova)
+        if: matrix.kind == 'release'
+        uses: actions/upload-artifact@v5
+        with:
+          name: nova-${{ matrix.chip }}-update
+          path: ci-images/update/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload the USB image (first install)
+        if: matrix.kind == 'release'
+        uses: actions/upload-artifact@v5
+        with:
+          name: nova-${{ matrix.chip }}-usb-first-install
+          path: ci-images/usb/
+          if-no-files-found: error
+          retention-days: 90
+
       # The classic-chip bench image (L3: the `test` kind on esp32 serves /debug/*). Only its link is checked here: on
       # esp32 the main stack is what DRAM leaves after the statics and the heap, and the linker refuses it below
       # 32 KiB (`.cargo/esp-config.toml`), so a static that fits the release image can still break this one.
@@ -201,7 +229,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: firmware-${{ matrix.kind }}-${{ matrix.chip }}
+          name: reports-${{ matrix.kind }}-${{ matrix.chip }}
           path: |
             tests/l2/artifacts/
             !tests/l2/artifacts/**/*.bin
