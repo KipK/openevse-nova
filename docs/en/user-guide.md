@@ -37,7 +37,7 @@ The charger waits at least 30 seconds after a pause. Tap **Stay paused** during 
 
 ## Start each charge yourself
 
-Do you prefer the car to wait until you say so? Open **Settings** > **Vehicle** (installer password), tick **Wait for Start**, then **Save** just below. It is off at first.
+Do you prefer the car to wait until you say so? Open **Settings** > **Vehicle** (installer password), tick **Manual start**, then **Save** just below. It is off at first.
 
 Example: you plug in at 6 pm. The screen says **Press Start to charge.** You tap **Start** and the car charges until you unplug it. The next time, it waits again.
 

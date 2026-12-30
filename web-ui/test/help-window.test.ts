@@ -120,7 +120,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Accepted grid power (W or VA)', 'accepted_grid_power'], ['Help: Keep charging when the sun drops (seconds)', 'solar_hold'],
     ['Help: Meter value is too old after (seconds)', 'refresh_delay'],
   ],
-  '#vehicle': [['Help: Wake the car', 'wake'], ['Help: Short charge at plug-in', 'wake'], ['Help: Wait for Start', 'wake'], ['Help: Vehicle', 'vehicle']],
+  '#vehicle': [['Help: Wake the car', 'wake'], ['Help: Short charge at plug-in', 'wake'], ['Help: Manual start', 'wake'], ['Help: Vehicle', 'vehicle']],
   '#network': [['Help: Extra host names', 'extra_host_names']],
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
   '#access': [['Help: Badges', 'badge'], ['Help: HTTP token', 'input_token']],

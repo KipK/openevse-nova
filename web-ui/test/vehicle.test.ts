@@ -456,7 +456,7 @@ describe('the Vehicle section', () => {
     const options = { wake_vehicle: true, short_charge: true, manual_start: true };
     fake.http.on('PUT', wake, json(200, options));
     await section(doc({ mqtt_state: 'disabled' }));
-    const switches = ['Wake the car', 'Short charge at plug-in', 'Wait for Start'].map(name =>
+    const switches = ['Wake the car', 'Short charge at plug-in', 'Manual start'].map(name =>
       screen.getByRole<HTMLInputElement>('checkbox', { name }));
     for (const field of switches) {
       expect(field.checked).toBe(false);

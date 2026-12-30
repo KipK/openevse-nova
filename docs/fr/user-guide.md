@@ -37,7 +37,7 @@ La borne attend au moins 30 secondes après une pause. Pendant le compte à rebo
 
 ## Démarrer chaque charge vous-même
 
-Vous préférez que la voiture attende votre accord ? Ouvrez **Réglages** > **Véhicule** (mot de passe installateur), cochez **Attendre Démarrer**, puis **Enregistrer** juste en dessous. L’option est désactivée au départ.
+Vous préférez que la voiture attende votre accord ? Ouvrez **Réglages** > **Véhicule** (mot de passe installateur), cochez **Démarrage manuel**, puis **Enregistrer** juste en dessous. L’option est désactivée au départ.
 
 Exemple : vous branchez à 18 h. L’écran dit **Appuyez sur Démarrer pour charger.** Vous appuyez sur **Démarrer** et la voiture charge jusqu’au débranchement. La fois suivante, elle attend de nouveau.
 

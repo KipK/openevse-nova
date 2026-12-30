@@ -207,7 +207,7 @@ With MQTT 3.1.1, a message over 512 bytes cuts the connection, and load shedding
 
 ## Charging does not resume
 
-The third switch there, **Wait for Start**, is something else: see [Start each charge yourself](user-guide.md#start-each-charge-yourself).
+The third switch there, **Manual start**, is something else: see [Start each charge yourself](user-guide.md#start-each-charge-yourself).
 
 If charging resumes normally, leave both options off. Otherwise, check the car’s own timer and charge limit first. If the car only starts again when you unlock it or plug it back in, it may have fallen asleep.
 

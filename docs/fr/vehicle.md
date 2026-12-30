@@ -207,7 +207,7 @@ En MQTT 3.1.1, un message de plus de 512 octets coupe la connexion, et le déles
 
 ## La charge ne reprend pas
 
-Le troisième interrupteur, **Attendre Démarrer**, sert à autre chose : voyez [Démarrer chaque charge vous-même](user-guide.md#démarrer-chaque-charge-vous-même).
+Le troisième interrupteur, **Démarrage manuel**, sert à autre chose : voyez [Démarrer chaque charge vous-même](user-guide.md#démarrer-chaque-charge-vous-même).
 
 Si la charge reprend normalement, laissez les deux options désactivées. Sinon, vérifiez d’abord les horaires et la limite de charge réglés dans la voiture. Si elle ne repart que lorsque vous la déverrouillez ou que vous la rebranchez, elle s’est peut-être mise en veille.
 
