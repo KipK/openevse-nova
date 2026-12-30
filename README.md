@@ -342,7 +342,8 @@ features have also been checked in the emulator or on hardware.
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
 - [x] Nova alone decides when the charger pauses: it releases the controller's start lock during every pause, without starting a charge, and a controller found asleep for no known reason stays paused until someone asks for the charge; checked in the emulator, and on a test charger without a vehicle
 - [x] A pause asked by the user no longer ends when the controller wakes by itself, or restarts unseen while the link comes back; checked by host tests
-- [ ] Installer backup and restore of portable settings in JSON, excluding secrets
+- [x] The settings can be saved as a file from the Firmware page, and restored with a list of what will change; passwords, badges and the controller's own settings stay out of it ([guide](docs/en/installation.md#save-and-restore-the-settings)); checked on a dev board and a test charger
+- [x] A controller is recognised by its version number, whatever its build (9.4.3 included), and lowering its maximum current never puts the old current back; checked by host tests, the display on a charger with 9.4.3
 - [ ] Security review of the integrated firmware and its interfaces
 - [ ] Long-run tests of charge control, reconnection, memory and flash wear
 - [ ] User and installer documentation, migration guide from upstream

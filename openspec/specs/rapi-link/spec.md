@@ -916,7 +916,7 @@ During this resync the heartbeat SHALL stay as verified before until `$GY` is an
 - **THEN** `$SC 10 V` is sent after the resync, whatever current was applied before
 
 ### Requirement: The current is put back right after a write that changes it
-After `$SC <n>`, `$SL 1` or `$SL 2`, answered, refused or timed out, the next frame SHALL be `$SC <x> V`, before the resync, and never `$FS`. x SHALL be the lowest of the current of the target (during a pause, the permitted current), the permitted current when the frame leaves, and the last current read before the write. It SHALL be 6 A at least, and 6 A without a fresh target or a current read.
+After `$SC <n>`, `$SL 1` or `$SL 2`, answered, refused or timed out, the next frame SHALL be `$SC <x> V`, before the resync, and never `$FS`. x SHALL be the lowest of the current of the target (during a pause, the permitted current), the permitted current when the frame leaves, the last current read before the write, and `n` after `$SC <n>`. It SHALL be 6 A at least, and 6 A without a fresh target or a current read.
 
 #### Scenario: Persistent maximum
 - **WHEN** `$SC 32` is submitted with a live grant, without a vehicle, with a target and a last current read of 16 A
@@ -945,6 +945,10 @@ After `$SC <n>`, `$SL 1` or `$SL 2`, answered, refused or timed out, the next fr
 #### Scenario: Permitted current lowered meanwhile
 - **WHEN** the target is 16 A, the permitted current falls to 8 A while `$SC 32` waits for its answer
 - **THEN** the next frame is `$SC 8 V`
+
+#### Scenario: Maximum lowered
+- **WHEN** the target and the last current read are 32 A, and `$SC 16` is answered, or its answer is lost
+- **THEN** the next frame is `$SC 16 V`, also on `9.4.3.core.lcd`, which would accept `$SC 32 V`
 
 ### Requirement: The current put back is confirmed
 Only an answer that gives the current in force SHALL end this step. Any other answer, or none, SHALL count as a failed attempt, and `$SC 6 V` SHALL be sent before any other frame, until the link is down after 3 failed attempts in a row, the write included.

@@ -127,7 +127,7 @@ Nova SHALL decode the replies of `GV`, `GS`, `GG`, `GU`, `GC`, `GE`, `GF`, `GP`,
 - **THEN** that sensor decodes as absent, not as −256.0 °C
 
 ### Requirement: Controller variant detection
-Nova SHALL derive the controller generation and build variant from the `GV` reply: three numbers, then a suffix `.T2`, `.core`, `.legacy`, `.SAMD`, `.noWIFI`, `.EU` or none. An unrecognised suffix SHALL keep the generation, minor and patch. One leading `D` (development build) SHALL be ignored for this from generation 9 on, and kept in the version shown. Any other string SHALL decode as "unknown variant", without failing.
+Nova SHALL derive the controller generation and build variant from the `GV` reply: three numbers separated by dots, then a suffix `.T2`, `.core`, `.legacy`, `.SAMD`, `.noWIFI`, `.EU` or none. Any other text after the three numbers SHALL be an unrecognised suffix, which keeps them. One leading `D` (development build) SHALL be ignored for this from generation 9 on, and kept in the version shown. Any other string SHALL decode as "unknown variant", without failing.
 
 #### Scenario: EmonEVSE v8
 - **WHEN** the reply to `GV` is `$OK 8.2.3.T2 5.2.1`
@@ -156,6 +156,10 @@ Nova SHALL derive the controller generation and build variant from the `GV` repl
 #### Scenario: Other prefix
 - **WHEN** the reply to `GV` is `$OK X9.0.0 6.0.0`
 - **THEN** it decodes as "unknown variant", without failing
+
+#### Scenario: Other text after the numbers
+- **WHEN** the reply to `GV` is `$OK 9.4.3.core.lcd 6.0.0` or `$OK 9.4.3-rc1 6.0.0`
+- **THEN** the variant is generation 9, minor 4, patch 3, with an unrecognised suffix, tested
 
 ### Requirement: Robust decoding
 Decoding SHALL never panic and SHALL use bounded memory for any input byte sequence. Malformed frames SHALL produce a decode error.

@@ -7,11 +7,15 @@ Defines what Nova reports about the controller's own protections: which safety c
 ## Requirements
 
 ### Requirement: Each safety check has a reported state
-Nova SHALL report each safety check of the controller (diode, ventilation, ground, stuck relay, GFCI self-test, temperature, over-current, boot lock) as on, off or not reported, from the settings flags read at the last sync or feature change. A flag that says disabled SHALL give off. A flag that does not SHALL give on only for a tested controller version whose build has the check, otherwise not reported.
+Nova SHALL report each safety check of the controller (diode, ventilation, ground, stuck relay, GFCI self-test, temperature, over-current, boot lock) as on, off or not reported, from the settings flags last read. A flag that says disabled SHALL give off. Any other SHALL give on when the version starts with three numbers and its build has the check, whatever its suffix; otherwise not reported.
 
 #### Scenario: All checks on
 - **WHEN** a v9 controller reports no disabled check
 - **THEN** the eight checks are on
+
+#### Scenario: Newer version or build
+- **WHEN** the controller is `9.4.3.core.lcd` or `10.0.0` and reports only the ground check disabled
+- **THEN** the ground check is off and the seven others are on
 
 #### Scenario: Older controller
 - **WHEN** the controller is of generation 8
@@ -22,7 +26,7 @@ Nova SHALL report each safety check of the controller (diode, ventilation, groun
 - **THEN** the boot lock is not reported and the seven others are on
 
 #### Scenario: Untested version
-- **WHEN** the version is unreadable or of an untested generation, and only the ground check is reported disabled
+- **WHEN** the version does not start with three numbers, and only the ground check is reported disabled
 - **THEN** the ground check is off, with its warning, and the seven others are not reported
 
 #### Scenario: Before the first sync

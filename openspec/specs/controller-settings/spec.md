@@ -165,7 +165,7 @@ Nova SHALL send the write within 3000 ms of the request or not at all, and SHALL
 - **THEN** the response is 503 `busy` and nothing is written
 
 ### Requirement: Cable detection is offered where the controller can switch it
-Nova SHALL report the cable detection as changeable on controllers of generation 9. On generation 8 it SHALL be reported as not changeable: on for the builds that always read the cable, off for the others. A write there SHALL be refused with 409 `command_refused` and send nothing.
+Nova SHALL report the cable detection as changeable on controllers of generation 9 and later. On generation 8 it SHALL be reported as not changeable: on for the builds that always read the cable, off for the others. A write there SHALL be refused with 409 `command_refused` and send nothing.
 
 #### Scenario: Version 8 controller that reads the cable
 - **WHEN** the controller reports `8.2.3.T2`
@@ -174,6 +174,10 @@ Nova SHALL report the cable detection as changeable on controllers of generation
 #### Scenario: Version 8 controller without it
 - **WHEN** the controller reports `8.2.3.EU`
 - **THEN** the detection reads off and cannot be changed
+
+#### Scenario: Cable detection on newer controllers
+- **WHEN** the controller reports `9.4.3.core.lcd` or `10.0.0`
+- **THEN** the detection can be changed
 
 ### Requirement: Turning the cable detection off needs a confirmation
 A request that turns the detection off SHALL be refused with 422 `confirmation_required`, and send nothing, unless its member `confirm` names this setting.
@@ -351,7 +355,7 @@ An installer SHALL be able to choose a colour or a monochrome backlight for the 
 - **THEN** the response is 409 `command_refused` and the type shown is unchanged
 
 ### Requirement: Reset of the fault counters
-An installer SHALL be able to reset the three fault counters of the controller, with a confirmation, on controllers of generation 9 only. The value 0 SHALL be the only one accepted. When a new reading shows the three at 0, the response SHALL be 200 and nothing sent. Nova's own energy meter SHALL NOT change.
+An installer SHALL be able to reset the three fault counters of the controller, with a confirmation, on controllers of generation 9 and later. The value 0 SHALL be the only one accepted. When a new reading shows the three at 0, the response SHALL be 200 and nothing sent. Nova's own energy meter SHALL NOT change.
 
 #### Scenario: Reset
 - **WHEN** the counters read 0, 14 and 0 and the installer confirms the reset on a v9 controller
