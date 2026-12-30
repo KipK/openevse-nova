@@ -11,6 +11,9 @@
    60 s; then mode Off under that load. Only one of the seven connections is free: a refused one is tried again, as a
    real client does, and the time to an answer counts the tries.
 
+4. `test_scenario_reports_during_an_update` (task 6.2): the same sender for both groups across a real upload beside two
+   streams and the restart into the new image, which finds the token and the sources and no reading.
+
 Oracles: the pilot (`$SC`, `$FS` at the relay), the stores of the console, the worst RAPI gap, the pulses at the relay,
 the lowest free heap. Figures in `artifacts/http-inputs-load/figures.txt`.
 
@@ -33,15 +36,19 @@ import pytest
 
 import test_solar
 from console_support import JSON, api, emu_log, pytest_missing, sim, stats, stats_reset, wait_kind
-from http_input_support import METER, OK, code, issue, report, sources
-from mqtt_support import (STACK_BOUND, TOPICS, Broker, Feeder, main_stack_high_water, nvs_args, readings_of, wait_state)
-from ota_chain import ChainEmu, relay_state, sim_state, wait_lock_released
-from shedding_support import Relay, wait_uptime
+from http_input_support import CAR, METER, OK, TOKEN, VEHICLE, code, issue, report, sources, token_status
+from mqtt_support import (MEASUREMENTS, MQTT, STACK_BOUND, TOPICS, Broker, Feeder, get, main_stack_high_water, nvs_args,
+                          put_resource, readings_of, wait_state)
+from nvs_support import TEST_PIN
+from ota_chain import (ChainEmu, DIST, banners, login_token, optional_image, park_vehicle, pulses, relay_state, run_upload,
+                       sim_state, tx_stamps, wait_confirmed_boot, wait_lock_released, worst_gap)
+from shedding_support import SHEDDING, Relay, put_shedding, wait_uptime
 from test_flash_churn import DROPPED, OFF_STORED_BOUND_MS, stored_after, stores
 from test_http import STATION, http_request, wait_until
 from test_mqtt_off_store import _Stream
 from test_reset import BANNER, CHARGE_WAIT_S, chain_unit
-from test_shedding import ASLEEP
+from test_shedding import ASLEEP, _input, _shedding
+from test_vehicle_http import NO_TOPIC
 from ws_client import HandshakeRefused
 
 pytestmark = [
@@ -55,6 +62,7 @@ STREAMS = 4
 HEAP_FLOOR = 32 * 1024  # `HEAP_FLOOR_BYTES` of http.rs
 MODE, PAUSE, RESUME = "/api/v1/commands/mode", "/api/v1/commands/pause", "/api/v1/commands/resume"
 PERMANENT = "/api/v1/commands/permanent-limit"
+UPLOAD_RATE = "30k"
 OVER_HTTP = ("grid_power", "battery_power")
 OVER_MQTT = {k: v for k, v in TOPICS.items() if k != "grid_power_topic"}
 
@@ -130,7 +138,7 @@ class _KeepAlive:
         started = time.monotonic()
         while True:
             try:
-                status, body = self._post()
+                answer = self._post(METER, {"grid_power_w": 1000 + self.sent})
                 break
             except (OSError, http.client.HTTPException) as e:
                 self.failed.append(repr(e))
@@ -138,16 +146,16 @@ class _KeepAlive:
                 assert time.monotonic() - started < 30, f"no answer in 30 s: {self.failed[-3:]}"
                 time.sleep(0.1)
         self.ms.append((time.monotonic() - started) * 1000)
-        assert (status, body) == OK, (status, body)
+        assert answer == OK, answer
         self.accepted += 1
 
-    def _post(self) -> tuple[int, dict]:
-        self.conn.request("POST", METER, body=json.dumps({"grid_power_w": 1000 + self.sent}).encode(), headers={
+    def _post(self, path: str, body: dict) -> tuple[int, dict]:
+        self.conn.request("POST", path, body=json.dumps(body).encode(), headers={
             **JSON, "Host": STATION, "Connection": "keep-alive", "Authorization": f"Bearer {self.unit['token']}"})
         response = self.conn.getresponse()  # drops the connection of an answer that says `close`
-        body = json.loads(response.read())
+        doc = json.loads(response.read())
         self.told_to_close += self.conn.sock is None
-        return response.status, body
+        return response.status, doc
 
     def figures(self) -> dict:
         ordered = sorted(self.ms)
@@ -374,3 +382,147 @@ def test_scenario_load_and_an_off(unit):
     wait_until(lambda: sim_state(ChainEmu(unit)) == ASLEEP, timeout_s=10, what="the controller asleep")
     assert wait_kind(unit, "paused", 5)["mode"] == "off"
     wait_state(unit, "connected", 10)
+
+
+# --- an update (task 6.2) ---------------------------------------------------------------------------------------------
+
+class _Both(_KeepAlive):
+    """The keep-alive sender with a report of the meter then one of the car, one per second in turn. `meter` off, the
+    meter is silent. `failed_at` has the time of each connection that failed: those of the restart are expected."""
+
+    def __init__(self, unit):
+        super().__init__(unit)
+        self.meter = True
+        self.failed_at: list[float] = []
+        self.accepted_at: list[tuple[float, str]] = []
+
+    def step(self) -> None:
+        self.sent += 1
+        path, body = (METER, {"grid_power_w": 1000 + self.sent}) if self.sent % 2 else (CAR, {"soc_pct": 40 + self.sent % 50})
+        if path == METER and not self.meter:
+            return
+        started = time.monotonic()
+        while True:
+            try:
+                answer = self._post(path, body)
+                break
+            except (OSError, http.client.HTTPException):
+                self.failed_at.append(time.monotonic())
+                self.conn.close()
+                assert time.monotonic() - started < 60, "no answer in 60 s"
+                time.sleep(0.2)
+        assert answer == OK, (path, answer)
+        self.accepted_at.append((time.monotonic(), path))
+
+
+def _settings_now(unit) -> dict:
+    """What an update must keep: every setting of the inputs, of MQTT and of load shedding, and the token's status."""
+    out = {"token": token_status(unit)}
+    for path in (MEASUREMENTS, VEHICLE, MQTT, SHEDDING):
+        status, doc = api(unit, "GET", path, session=True)
+        assert status == 200, (path, status, doc)
+        out[path] = {k: v for k, v in doc.items() if k not in ("readings", "status", "mqtt_state")}
+    return out
+
+
+def test_scenario_reports_during_an_update(unit):
+    """Task 6.2. Reports are accepted all along an upload beside two streams, while MQTT yields: the meter over HTTP stays
+    live, silent it falls back after the refresh delay, and it is back with the reports. No pulse is late, the heap keeps
+    its floor, the update ends. The new image finds the sources and the token, but no reading: it falls back until two
+    reports 5 s apart. Until it is marked valid, no source and no token can be changed."""
+    emu, image = ChainEmu(unit), optional_image("NOVA_L2_OTA_B", DIST / "nova-test-esp32s3-b.bin")
+    assert _answered(lambda: api(unit, "POST", MODE, {"mode": "normal"}), [])[0] == 200
+    park_vehicle(emu, plugged=False)
+    wait_lock_released(emu)
+    put_resource(unit, VEHICLE, {**NO_TOPIC, "http_inputs": ["soc"]})
+    put_shedding(unit, _shedding())
+    wait_state(unit, "connected", 90)
+    kept, count, start, before = _settings_now(unit), banners(emu), len(emu_log(unit)), relay_state(emu)
+    stats_reset(unit)
+    streams = [_Stream(unit["port"]) for _ in range(2)]
+    sender, feeder = _Both(unit), Feeder(unit["broker"], list(OVER_MQTT.values()))
+    clocks = [_Clock(1.0, sender.step), _Clock(1.0, feeder.tick)]
+    seen: list[dict] = []
+
+    def poll() -> dict | None:
+        """The state during the upload, kept with the readings and the heap; None once it is over."""
+        try:
+            state, readings, now = api(unit, "GET", "/api/v1/state")[1], get(unit)["status"], stats(unit)
+        except (OSError, http.client.HTTPException):
+            return None
+        if not state.get("firmware_update"):
+            return None
+        seen.append({"at": time.monotonic(), "state": state, "mqtt": readings["state"], "stats": now})
+        return state
+
+    def shed(wanted: str) -> bool:
+        state = poll()
+        return bool(state) and state["shedding"]["state"] == wanted
+
+    try:
+        wait_until(lambda: api(unit, "GET", "/api/v1/state")[1]["shedding"]["state"] == "active", timeout_s=30,
+                   what="shedding on the meter", step_s=0.5)
+        started = time.monotonic()
+        # Slow enough for a silence and a return within it.
+        upload = run_upload(emu, image, login_token(emu), extra=("--limit-rate", UPLOAD_RATE))
+        wait_until(poll, timeout_s=20, what="the upload admitted", step_s=0.2)
+        for _ in range(8):
+            assert shed("active"), seen[-1]["state"]["shedding"]
+            time.sleep(1)
+        sender.meter, silent = False, time.monotonic()
+        wait_until(lambda: shed("fallback"), timeout_s=20, what="the fallback of a silent meter", step_s=0.3)
+        fallback_s = time.monotonic() - silent
+        reason = seen[-1]["state"]["shedding"]["reason"]
+        sender.meter, back = True, time.monotonic()
+        wait_until(lambda: shed("active"), timeout_s=20, what="shedding active again", step_s=0.3)
+        recovery_s = time.monotonic() - back
+        while "status" not in upload:
+            poll()
+            time.sleep(1)
+        ended = time.monotonic()
+        assert upload["status"] == 202, upload
+        wait_until(lambda: banners(emu) > count, timeout_s=60, what="the restart")
+        first = wait_until(lambda: api(unit, "GET", "/api/v1/state")[1], timeout_s=60, what="the new image", step_s=0.2)
+        source = {**{k: "" for k in TOPICS}, "grid_power_limit_topic": "", "http_inputs": []}
+        early = [code(api(unit, "PUT", MEASUREMENTS, source, session=True)),
+                 code(api(unit, "PUT", VEHICLE, {**NO_TOPIC, "http_inputs": []}, session=True)),
+                 code(api(unit, "POST", TOKEN, {"action": "revoke", "current_pin": TEST_PIN}, session=True))]
+        wait_until(lambda: api(unit, "GET", "/api/v1/state")[1]["shedding"]["state"] == "active", timeout_s=40,
+                   what="shedding on the reports of the new image", step_s=0.3)
+        wait_confirmed_boot(emu, count, "b")
+        time.sleep(3)
+    finally:
+        errors = []
+        for clock in clocks:
+            try:
+                clock.stop()
+            except Exception as e:  # noqa: BLE001 - every thread stops, then the first error shows
+                errors.append(e)
+        for closing in (*streams, feeder):
+            closing.close()
+    assert not errors, errors
+
+    during = emu_log(unit)[start:]
+    during = during[:during.find(BANNER)]
+    accepted = [at for at, _ in sender.accepted_at if started <= at <= ended]
+    figures = {"upload_s": round(ended - started, 1), "accepted_during": len(accepted),
+               "worst_wait_s": round(max(b - a for a, b in zip(accepted, accepted[1:])), 1),
+               "failed_before_the_restart": sum(at < ended for at in sender.failed_at),
+               "fallback_s": round(fallback_s, 1), "recovery_s": round(recovery_s, 1),
+               "restart_silence_s": round(max(b - a for (a, _), (b, _) in zip(sender.accepted_at, sender.accepted_at[1:])
+                                              if b > ended), 1),
+               "rapi_gap_ms": worst_gap([ms for ms, _ in tx_stamps(during)]), "pulse_gap_ms": worst_gap(pulses(during)),
+               "heap_min_free": min(s["stats"]["heap"]["min_free"] for s in seen), "mqtt": sorted({s["mqtt"] for s in seen}),
+               "first_state": first["shedding"]["state"]}
+    _figures("update", figures)
+    assert figures["failed_before_the_restart"] == 0 and figures["worst_wait_s"] <= 4, (figures, sender.failed_at)
+    assert reason == "input_stale" and 6 <= fallback_s <= 13 and 5 <= recovery_s <= 13, figures
+    assert figures["mqtt"][-1] == "yielded", figures
+    assert figures["rapi_gap_ms"] < 2000 and relay_state(emu)["hb_expired"] == before["hb_expired"], figures
+    assert 0 < figures["pulse_gap_ms"] < int(before["hb_interval"]) * 1000, figures
+    assert figures["heap_min_free"] >= HEAP_FLOOR, figures
+    assert first["shedding"]["state"] == "fallback" and _input(first)["status"] != "live", first["shedding"]
+    assert early == [(409, "image_not_confirmed")] * 3, early
+    assert _settings_now(unit) == kept
+    assert _answered(lambda: report(unit, {"soc_pct": 77}, CAR), []) == OK
+    assert api(unit, "GET", VEHICLE, session=True)[1]["readings"]["soc"]["value_milli"] == 77_000
