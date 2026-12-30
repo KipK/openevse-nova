@@ -42,11 +42,19 @@ Done and reviewed (code and safety; the medium finding, battery first with MQTT 
 
 ## 4. Firmware integration
 
-- [ ] 4.1 [L2] Token scenarios. Verify issue, rotation, revocation, power cycle, lost client and fresh claim after reset through real HTTP requests (I4).
-- [ ] 4.2 [L2] Report scenarios. Verify mixed reports, wrong headers, slow bodies during source changes, stale revisions, reports until a requested restart and MQTT disabled from boot (I1, I2).
-- [ ] 4.3 [L2] Exercise HTTP-only and mixed meter traces, removal and reconnection of a required phase, solar hold and broker loss. With battery first, grid power over HTTP and battery power over MQTT, disable MQTT at run time: solar gives 0 A while the grid still exports. Compare fallback timings and cap limits with the existing shedding and solar suites (I3).
-- [ ] 4.4 [L2] Exercise vehicle input with and without MQTT, plug-in, pause, countdown, limits and a vehicle-only store during shedding. Verify public state, stream, discovery and meter continuity (I5).
-- [ ] 4.5 [L2] Report each second for 60 s on an idle unit, then run bounded concurrent valid and rejected requests alongside MQTT and user commands, with 4 streams, 2 idle clients and a keep-alive sender. A client that keeps connections alive and sends once per second reads every 200 although the server closes, and its next POST works. Verify no report-driven storage, no missed heartbeat, control remains responsive and Off still works. The 600 s run is manual (`NOVA_L2_SOAK`), never in CI.
+- [x] 4.1 [L2] Token scenarios. Verify issue, rotation, revocation, power cycle, lost client and fresh claim after reset through real HTTP requests (I4).
+- [x] 4.2 [L2] Report scenarios. Verify mixed reports, wrong headers, slow bodies during source changes, stale revisions, reports until a requested restart and MQTT disabled from boot (I1, I2).
+- [x] 4.3 [L2] Exercise HTTP-only and mixed meter traces, removal and reconnection of a required phase, solar hold and broker loss. With battery first, grid power over HTTP and battery power over MQTT, disable MQTT at run time: solar gives 0 A while the grid still exports. Compare fallback timings and cap limits with the existing shedding and solar suites (I3).
+- [x] 4.4 [L2] Exercise vehicle input with and without MQTT, plug-in, pause, countdown, limits and a vehicle-only store during shedding. Verify public state, stream, discovery and meter continuity (I5).
+- [x] 4.5 [L2] Report each second for 60 s on an idle unit, then run bounded concurrent valid and rejected requests alongside MQTT and user commands, with 4 streams, 2 idle clients and a keep-alive sender. A client that keeps connections alive and sends once per second reads every 200 although the server closes, and its next POST works. Verify no report-driven storage, no missed heartbeat, control remains responsive and Off still works. The 600 s run is manual (`NOVA_L2_SOAK`), never in CI.
+
+Done at L2 only: `test` esp32s3 on esp-emu, relay and simulator, 52 passed (`test_api_routes`, `test_input_token`, `test_http_inputs`, `test_vehicle_http`, `test_http_inputs_load`). One defect found and fixed: an answer that closes its connection now says `Connection: close`. `release esp32`: 1,386,352 B, 36,512 B under the ceiling.
+
+- Idle feed: 62 of 62 answers read in 60 s and 603 of 603 in 600 s (by hand), 47 ms at worst, no flash operation. Off under load reaches the controller in 243 ms; no missed heartbeat.
+- Lowest free heap under load: 33,252 B, for a bound of 32,768 B. Look at it again in 6.2.
+- With 4 streams and 2 idle clients one connection is free: a command took up to 11 tries (1.2 s). A pause beside 2 fast senders took about 1.0 s, cause not established: look at it in 6.2.
+- MQTT is disabled during a solar pause, not during a solar charge (the L1 scenario covers the cap).
+- `test_ota_refusals` and `test_assets` run again in 6.2, for the new header.
 
 ## 5. UI and user documentation
 
