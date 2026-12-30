@@ -2,10 +2,10 @@
 //! with the input token. A report holds one or more values, each a number in the unit of the MQTT topic
 //! of the same quantity, or `null` for one that the sender lost.
 //!
-//! [`accept`] is all that happens after the body, in one synchronous call under the lock of the config
-//! manager: what it checks still holds when it stores the readings. All the values are stored at once
-//! with one receive time, or none is. It stores readings and does nothing else: no command, no RAPI, no
-//! flash (`tests/mqtt_never_acts.rs`).
+//! After the body, [`InputReport::read`] hashes the token and reads the values, then [`accept`] does the
+//! rest in one synchronous call under the lock of the config manager: what it checks still holds when it
+//! stores the readings. All the values are stored at once with one receive time, or none is. It stores
+//! readings and does nothing else: no command, no RAPI, no flash (`tests/mqtt_never_acts.rs`).
 
 use core::fmt;
 
@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::dto::{MeasurementsReport, VehicleReport};
 use crate::error::ApiError;
-use crate::input_token::{authorize, InputAuthorized};
+use crate::input_token::{authorize, InputAuthorized, ShownToken};
 use crate::installer::resetting;
 use crate::json::Milli;
 use crate::mqtt::dispatch::{http_bits, InputGroup, ReadingCells, Revisions};
@@ -27,7 +27,7 @@ use crate::route::parse;
 /// one, so that senders leave the connections of the commands free.
 pub const PATHS: &[u8] = b"/api/v1/inputs/";
 
-/// A report whose body is still closed: only the input token opens it.
+/// A report as it arrived.
 pub struct InputReport<'a> {
     group: InputGroup,
     body: &'a [u8],
@@ -44,22 +44,54 @@ impl<'a> InputReport<'a> {
         Self { group, body }
     }
 
+    /// All the work that needs no settings: the hash of the token and the shape of the body. It refuses
+    /// nothing, [`accept`] does, so that a bad body is told to the holder of the token only.
+    pub fn read(&self, authorization: Option<&[u8]>) -> ReadReport {
+        ReadReport {
+            shown: ShownToken::new(authorization),
+            body: match self.group {
+                InputGroup::Measurements => ReadBody::Measurements(parse(self.body)),
+                InputGroup::Vehicle => ReadBody::Vehicle(parse(self.body)),
+            },
+        }
+    }
+}
+
+/// A report read before the lock of the config manager is taken, for [`accept`].
+pub struct ReadReport {
+    shown: ShownToken,
+    body: ReadBody,
+}
+
+enum ReadBody {
+    Measurements(Result<MeasurementsReport, ApiError>),
+    Vehicle(Result<VehicleReport, ApiError>),
+}
+
+impl ReadBody {
+    fn group(&self) -> InputGroup {
+        match self {
+            ReadBody::Measurements(_) => InputGroup::Measurements,
+            ReadBody::Vehicle(_) => InputGroup::Vehicle,
+        }
+    }
+
     /// The values, all of them good: 400 for the shape of the body, then 422 for the first value, in the
     /// order of the quantities, that has another source or unit or is out of bounds.
-    fn open(
-        &self,
+    fn values(
+        self,
         _token: &InputAuthorized<'_>,
         config: &ConfigManager,
     ) -> Result<Values, ApiError> {
-        match self.group {
-            InputGroup::Measurements => {
+        match self {
+            ReadBody::Measurements(report) => {
                 let http_inputs = config.mqtt().measurements.http_inputs;
-                measurements(self.body, http_bits(http_inputs, Quantity::GridPower))
+                measurements(report?, http_bits(http_inputs, Quantity::GridPower))
             }
-            InputGroup::Vehicle => {
+            ReadBody::Vehicle(report) => {
                 let vehicle = config.vehicle();
                 let selected = http_bits(vehicle.http_inputs, Quantity::VehicleSoc);
-                car(self.body, selected, vehicle.range_unit)
+                car(report?, selected, vehicle.range_unit)
             }
         }
     }
@@ -73,20 +105,20 @@ pub fn accept(
     config: &ConfigManager,
     slots: &Slots,
     cells: &ReadingCells,
-    report: InputReport<'_>,
-    authorization: Option<&[u8]>,
+    report: ReadReport,
     admitted: Revisions,
     now_ms: u64,
 ) -> Result<(), ApiError> {
-    let token = authorize(config, authorization)?;
+    let token = authorize(config, &report.shown)?;
     if resetting(config, slots) {
         return Err(ApiError::Busy);
     }
-    if !admitted.same_for(report.group, cells.revisions()) {
+    let group = report.body.group();
+    if !admitted.same_for(group, cells.revisions()) {
         return Err(ApiError::InputsChanged);
     }
-    let Values { list, .. } = report.open(&token, config)?;
-    if !cells.commit_report(&token, report.group, admitted, &list, now_ms) {
+    let Values { list, .. } = report.body.values(&token, config)?;
+    if !cells.commit_report(&token, group, admitted, &list, now_ms) {
         return Err(ApiError::InputsChanged);
     }
     Ok(())
@@ -165,9 +197,8 @@ const CURRENT: i32 = 1_000_000;
 const PERCENT: i32 = 100_000;
 
 #[rustfmt::skip] // one value per line
-fn measurements(body: &[u8], selected: u16) -> Result<Values, ApiError> {
+fn measurements(r: MeasurementsReport, selected: u16) -> Result<Values, ApiError> {
     use Quantity::*;
-    let r: MeasurementsReport = parse(body)?;
     let mut values = Values::new(selected);
     values.add("grid_power_w", GridPower, r.grid_power_w, -POWER, POWER)?;
     values.add("grid_current_l1_a", GridCurrentL1, r.grid_current_l1_a, -CURRENT, CURRENT)?;
@@ -181,9 +212,8 @@ fn measurements(body: &[u8], selected: u16) -> Result<Values, ApiError> {
 }
 
 #[rustfmt::skip] // one value per line
-fn car(body: &[u8], selected: u16, unit: RangeUnit) -> Result<Values, ApiError> {
+fn car(r: VehicleReport, selected: u16, unit: RangeUnit) -> Result<Values, ApiError> {
     use Quantity::*;
-    let r: VehicleReport = parse(body)?;
     if r.range_km.is_some() && r.range_mi.is_some() {
         return Err(ApiError::InvalidBody);
     }

@@ -114,8 +114,7 @@ impl Rig {
             &self.config,
             &slots,
             &cells,
-            report,
-            authorization,
+            report.read(authorization),
             admitted,
             self.now_ms,
         )

@@ -1804,8 +1804,9 @@ paths:
         in memory, not that they changed the charge. They are never written to flash, so a restart loses
         them. They are judged like those of MQTT: send each needed input more often than the refresh delay.
 
-        The order of the refusals: 403, 404, 405, 413, 415, then 401, 503, 409, 400, 422. The connection
-        closes after every answer.
+        The order of the refusals: 403, 404, 405, 413, 415, then 401, 503, 409, 400, 422. Only a body that is
+        cut short or whose length cannot be trusted is 400 earlier, right after 403. The connection closes
+        after every answer.
       security:
         - inputToken: []
       requestBody:
@@ -6124,7 +6125,8 @@ components:
       description: |
         No reading changed. Not a JSON object, an empty one, an unknown or repeated member, a value
         that is neither a number nor `null`, an exponent, a number over 32 characters, or both
-        members of the range.
+        members of the range. Or, whatever the token, a body that is cut short or whose length cannot be
+        trusted: `Transfer-Encoding`, or a repeated or malformed `Content-Length`.
       content:
         application/json:
           schema:
@@ -6138,10 +6140,7 @@ components:
     InputUnauthorized:
       description: |
         No reading changed. No input token, another one, one replaced or revoked before the end of the
-        request, an installer session, or a unit without a password.
-      headers:
-        WWW-Authenticate:
-          $ref: "#/components/headers/WWW-Authenticate"
+        request, an installer session, or a unit without a password. No `WWW-Authenticate` header is sent.
       content:
         application/json:
           schema:
@@ -6190,7 +6189,7 @@ components:
                   code: invalid_field
                   field: range_km
     InputBusy:
-      description: No reading changed. A factory reset is running, or there is no memory for the request.
+      description: No reading changed. A factory reset is running.
       content:
         application/json:
           schema:
@@ -9950,7 +9949,10 @@ components:
         reason:
           type: [string, "null"]
           enum: [option_off, no_source, input_missing, input_stale, input_error, waiting_readings, null]
-          description: Why, in `no_data`; null otherwise.
+          description: |
+            Why, in `no_data`; null otherwise. `no_source`: no needed input has a source (a topic has none
+            while MQTT is off). `input_missing`: only some have one. While grid power comes over HTTP, a
+            battery power topic still counts with MQTT off: `waiting_readings`, never charged without it.
         hold_left_ms:
           type: [integer, "null"]
           minimum: 0

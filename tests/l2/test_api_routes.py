@@ -33,8 +33,8 @@ import pytest
 
 from mqtt_support import STACK_BOUND
 from nvs_support import REPO, TEST_PIN, copy_with_nvs, damage_last_item, nova_nvs_image
-from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, HOSTNAME, STATION, Emu, _info_ok, chip, http_request,  # noqa: F401
-                       http_request_retry, image, wait_until)
+from test_http import (AP_ADDRESS, DEFAULT_AP_PSK, HOSTNAME, SMUGGLED, STATION, Emu, _info_ok, chip,  # noqa: F401
+                       http_request, http_request_retry, image, raw_exchange, wait_until)
 from ws_client import WsClient
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set")
@@ -348,6 +348,19 @@ def test_a_report_takes_the_input_token_and_no_other(unit, token):
     readings = send(unit, "GET", "installer/measurements", token=token)[1]["readings"]
     assert readings["grid_power"]["value_milli"] == -2_300_500
     assert send(unit, "GET", "installer/vehicle", token=token)[1]["readings"]["soc"]["value_milli"] == 62_000
+
+    # The connection closes after a 200 and after a 401: a second request sent with the report has no answer. The same
+    # two requests on another route have two.
+    def answers(path: str, bearer: str, body: dict) -> list[bytes]:
+        raw = json.dumps(body)
+        request = (f"POST {API}{path} HTTP/1.1\r\nHost: {STATION}\r\nContent-Type: application/json\r\n"
+                   f"Authorization: Bearer {bearer}\r\nContent-Length: {len(raw)}\r\n\r\n{raw}{SMUGGLED}")
+        return re.findall(rb"HTTP/1\.1 (\d{3}) ", raw_exchange(unit.port, request.encode()))
+
+    for path, body in REPORTS.items():
+        assert answers(path, input_token, body) == [b"200"], path
+        assert answers(path, "0" * 64, body) == [b"401"], path
+    assert answers("auth/login", input_token, {}) == [b"400", b"200"]
 
 
 def test_an_upgrade_is_taken_on_the_event_stream_only(unit, token):

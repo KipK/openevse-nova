@@ -25,7 +25,13 @@
 //!    `crates/api/src/input_report.rs`, and for `firmware/esp32/src/report_path.rs`, whose `crate::` paths
 //!    are in [`REPORT_ALLOWED`]. Neither has an `async` or an `.await`, so what the checks of a report
 //!    found still holds when its readings are stored; `commit_report` has one call, [`COMMIT`], in no
-//!    other file; and the answer is rendered before it, so that nothing can fail after.
+//!    other file; and the answer is rendered before it, so that nothing can fail after. The token is
+//!    hashed and the body parsed before the lock of the config manager is taken, and `http.rs` takes the
+//!    revisions of the settings once, before the body.
+//!
+//! 6. **A token retired in the flash is retired in the memory** before anything else runs on core 0
+//!    (`m3-http-inputs` D4): `write_due` of `config_task.rs` has no `.await` from the completion of a
+//!    store to its delivery, nor has `deliver`.
 //!
 //! In 1, an [`EXACT`] name must match a whole identifier; a [`WORDS`] name also matches a word of one
 //! (split on `_` and on a lower-to-upper case change): `RapiLink`, `command_queue` fail, `rapid` and
@@ -116,7 +122,7 @@ const REPORT_ALLOWED: &[&str] = &[
     "shared::SLOTS",
 ];
 /// The only call that stores a report.
-const COMMIT: &str = "if !cells.commit_report(&token, report.group, admitted, &list, now_ms) {";
+const COMMIT: &str = "if !cells.commit_report(&token, group, admitted, &list, now_ms) {";
 
 fn forbidden(file: &str, ident: &str) -> bool {
     EXACT.contains(&ident)
@@ -255,10 +261,49 @@ fn a_report_is_stored_as_it_was_checked(decoder: &str, glue: &str) -> Result<(),
         return Err(format!("out of reach: {outside:?}"));
     }
     let code = strip_comments(glue);
-    match (code.find("render_accepted("), code.find("::accept(")) {
-        (Some(render), Some(accept)) if render < accept => Ok(()),
-        found => Err(format!("not rendered before it is stored: {found:?}")),
+    let steps = [
+        "render_accepted(",
+        "report.read(",
+        "read_config(",
+        "::accept(",
+    ];
+    if !in_this_order(&code, &steps) {
+        return Err(format!("not once each and in this order: {steps:?}"));
     }
+    Ok(())
+}
+
+/// Whether `code` has each of `steps` once, in this order.
+fn in_this_order(code: &str, steps: &[&str]) -> bool {
+    let once = steps.iter().all(|step| code.matches(step).count() == 1);
+    once && steps.iter().map(|step| code.find(step)).is_sorted()
+}
+
+/// Rule 5 on the source of `http.rs`: a store of the settings while the body arrives is seen.
+fn takes_the_revisions_before_the_body(src: &str) -> bool {
+    in_this_order(
+        &strip_comments(src),
+        &[
+            "let admitted = MQTT_READINGS.revisions();",
+            "read_body(&mut body_connection).await",
+            "self.answer(routed, request.authorization, arrived_ms, admitted, buf)",
+        ],
+    )
+}
+
+/// Rule 6 on the source of `config_task.rs`.
+fn delivers_at_once(src: &str) -> bool {
+    const DELIVER: &str = "\nfn deliver(completion: Completion) {";
+    let code = strip_comments(src);
+    if !code.contains(DELIVER) || !in_this_order(&code, &["c.done(", " deliver(c)"]) {
+        return false;
+    }
+    let runs_through = |from: &str, to: &str| {
+        let (_, rest) = code.split_once(from).unwrap();
+        let (part, _) = rest.split_once(to).unwrap();
+        !part.contains(".await") && !part.contains("block_on")
+    };
+    runs_through("c.done(", " deliver(c)") && runs_through(DELIVER, "\n}\n")
 }
 
 fn decoder() -> String {
@@ -289,6 +334,10 @@ fn files_that_commit() -> Vec<String> {
     }
     files.sort();
     files
+}
+
+fn firmware(file: &str) -> String {
+    fs::read_to_string(root().join("firmware/esp32/src").join(file)).unwrap()
 }
 
 fn command_path() -> String {
@@ -354,6 +403,13 @@ fn a_report_over_http_only_stores_its_readings() {
     let checked = a_report_is_stored_as_it_was_checked(&decoder(), &glue());
     assert_eq!(checked, Ok(()));
     assert_eq!(files_that_commit(), ["dispatch.rs", "input_report.rs"]);
+    assert!(takes_the_revisions_before_the_body(&firmware("http.rs")));
+}
+
+/// `m3-http-inputs` I4: no report between the store of a new token, or of a revocation, and its effect.
+#[test]
+fn a_stored_completion_is_delivered_at_once() {
+    assert!(delivers_at_once(&firmware("config_task.rs")));
 }
 
 /// The state document is read for the MQTT task as for HTTP: nothing in it can store a setting.
@@ -515,6 +571,39 @@ fn faults_planted_in_the_reports_are_caught() {
         "    let reply = input_report::render_accepted(buf).map_err(|_| ApiError::Busy)?;\n";
     let late = plant(&glue.replace(render, ""), "    Ok(reply)", render);
     assert!(caught(&decoder, &late));
+    // The hash and the parse under the lock.
+    let read = "    let report = report.read(authorization);\n";
+    let locked = plant(
+        &glue.replace(read, ""),
+        "        input_report::accept(",
+        read,
+    );
+    assert!(caught(&decoder, &locked));
+
+    let http = firmware("http.rs");
+    let admitted = "        let admitted = MQTT_READINGS.revisions();\n";
+    let after = "        let close = path.starts_with(";
+    let late = plant(&http.replace(admitted, ""), after, admitted);
+    assert!(!takes_the_revisions_before_the_body(&late));
+    assert!(!takes_the_revisions_before_the_body(&plant(
+        &http, after, admitted
+    )));
+}
+
+/// Rule 6: each fault planted in the real source.
+#[test]
+fn faults_planted_in_the_delivery_are_caught() {
+    let src = firmware("config_task.rs");
+    for at in [
+        "                OP_IN_FLIGHT.store(false, Ordering::Release);",
+        "        if let Some(c) = completion {\n",
+        "    INSTALLER_AUTH.lock(|a| {\n        if let Some(auth) = a.borrow_mut().as_mut() {\n            auth.completed(",
+    ] {
+        let planted = plant(&src, at, "yield_now().await;\n");
+        assert!(!delivers_at_once(&planted), "{at}");
+    }
+    let waits = src.replace("\nfn deliver(", "\nasync fn deliver(");
+    assert!(waits != src && !delivers_at_once(&waits));
 }
 
 #[test]

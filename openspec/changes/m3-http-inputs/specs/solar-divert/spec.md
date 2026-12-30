@@ -74,3 +74,22 @@ Nova SHALL judge the latest reading of each needed input, whether MQTT or HTTP, 
 #### Scenario: Mixed feeds
 - **WHEN** car first needs battery power over MQTT and grid power over HTTP and only the grid reports continue
 - **THEN** grid updates never refresh the battery input and the normal missing-data hold and pause rules apply
+
+### Requirement: Battery first uses the battery power when it has it
+With battery first, the battery power SHALL be optional. When it is configured it SHALL be a needed input, and a discharge SHALL count as grid import. While grid power comes over HTTP, a battery power topic SHALL count as configured with MQTT disabled too.
+
+#### Scenario: No battery power
+- **WHEN** the setting is battery first and the battery power is not configured
+- **THEN** Nova works from the grid power alone and reports no missing input
+
+#### Scenario: Battery emptying into the grid
+- **WHEN** the battery power is configured, the grid reads -3000 W and the battery +3300 W
+- **THEN** charging does not start
+
+#### Scenario: Battery supplying the car
+- **WHEN** the battery power is configured, the vehicle draws 16000 mA and the battery reads +2500 W with the grid at 0 W
+- **THEN** the solar cap is 6000 mA at this reading and the hold starts
+
+#### Scenario: MQTT turned off with battery first
+- **WHEN** the setting is battery first, grid power comes over HTTP and battery power over MQTT, the grid reads -3000 W and the battery +3300 W, and MQTT is then disabled while the grid reports continue
+- **THEN** the solar cap stays at 0 mA with the reason that Nova waits for readings, and charging does not start

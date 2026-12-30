@@ -33,12 +33,20 @@ fn listed(values: Result<Values, ApiError>) -> Result<List, ApiError> {
     values.map(|v| v.list.into_iter().collect())
 }
 
+fn meter_values(body: &[u8], selected: u16) -> Result<Values, ApiError> {
+    parse(body).and_then(|report| measurements(report, selected))
+}
+
+fn car_values(body: &[u8], selected: u16, unit: RangeUnit) -> Result<Values, ApiError> {
+    parse(body).and_then(|report| car(report, selected, unit))
+}
+
 fn meter(body: &str) -> Result<List, ApiError> {
-    listed(measurements(body.as_bytes(), ALL))
+    listed(meter_values(body.as_bytes(), ALL))
 }
 
 fn vehicle(body: &str, unit: RangeUnit) -> Result<List, ApiError> {
-    listed(car(body.as_bytes(), ALL, unit))
+    listed(car_values(body.as_bytes(), ALL, unit))
 }
 
 /// One member alone, on its route.
@@ -185,9 +193,9 @@ fn an_input_with_another_source_is_named_even_for_null() {
         for value in ["null", &decimal(min), "9999999999"] {
             let body = format!(r#"{{"{member}":{value}}}"#);
             let got = if Quantity::VEHICLE.contains(&quantity) {
-                car(body.as_bytes(), others, RangeUnit::Km)
+                car_values(body.as_bytes(), others, RangeUnit::Km)
             } else {
-                measurements(body.as_bytes(), others)
+                meter_values(body.as_bytes(), others)
             };
             assert_eq!(listed(got), names(member), "{body}");
         }
@@ -246,7 +254,7 @@ proptest! {
         let object = format!("{{{}}}", members.join(","));
         let unit = if miles { RangeUnit::Mi } else { RangeUnit::Km };
         for body in [object.as_bytes(), &noise] {
-            for got in [measurements(body, selected), car(body, selected, unit)] {
+            for got in [meter_values(body, selected), car_values(body, selected, unit)] {
                 match listed(got) {
                     Ok(list) => {
                         prop_assert!(!list.is_empty());

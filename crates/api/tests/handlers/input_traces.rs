@@ -503,6 +503,33 @@ fn scenario_mixed_feeds() {
     assert_ne!(unit.rig.h.status(), ChargeStatus::Charging);
 }
 
+/// The battery empties into the grid, which only its power tells: once MQTT is off, that power is still
+/// waited for and the export of the grid alone starts nothing.
+#[test]
+fn scenario_mqtt_turned_off_with_battery_first() {
+    let first = Solar {
+        battery: Battery::BatteryFirst,
+        ..SUN
+    };
+    let http = bits(&[GridPower]);
+    let mut unit = in_the_sun(first, http, bits(&[BatteryPower]));
+    let grid = one(GridPower, "-3000");
+    let both = [grid.clone(), one(BatteryPower, "3300")].concat();
+    // The controller charged at the start: the hold first.
+    feed(&mut unit, &both, http, 310_000);
+    assert_eq!(unit.rig.h.solar_cap_ma(), Some(0));
+
+    crate::installer_mqtt::turn_off(&mut unit.rig);
+    crate::installer_mqtt::apply(&unit.rig, &unit.cells, &Ok(()));
+    for _ in 0..60 {
+        feed(&mut unit, &grid, http, 5_000);
+        assert_eq!(unit.rig.h.solar_cap_ma(), Some(0));
+    }
+    let waiting = State::NoData(solar::Reason::Input(Reason::WaitingReadings));
+    assert_eq!(solar_state(&unit), waiting);
+    assert_ne!(unit.rig.h.status(), ChargeStatus::Charging);
+}
+
 // ---- The vehicle (task 3.6) --------------------------------------------------------------------
 
 /// A car that charges and tells its values over HTTP, or over MQTT.

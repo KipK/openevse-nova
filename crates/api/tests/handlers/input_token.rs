@@ -3,7 +3,7 @@
 //! made of a repeated byte.
 use api::auth::Access;
 use api::error::ApiError;
-use api::input_token::{authorize, change_allowed, render_status, stored_result};
+use api::input_token::{authorize, change_allowed, render_status, stored_result, ShownToken};
 use api::installer_auth::{PinPoll, TokenCheckStep};
 use api::lockout::LEASE_MS;
 use api::render::{self, ERROR_BUF};
@@ -37,7 +37,7 @@ pub fn header(byte: u8) -> Vec<u8> {
 }
 
 fn accepts(rig: &Rig, authorization: &[u8]) -> bool {
-    match authorize(&rig.config, Some(authorization)) {
+    match authorize(&rig.config, &ShownToken::new(Some(authorization))) {
         Ok(_) => true,
         Err(e) => {
             assert_eq!(e, ApiError::Unauthorized);
@@ -276,7 +276,7 @@ fn only_the_token_in_force_authorizes_a_report() {
     ];
     let open = rig.with_every_page_open();
     for rig in [&rig, &open] {
-        assert!(authorize(&rig.config, None).is_err());
+        assert!(authorize(&rig.config, &ShownToken::new(None)).is_err());
         assert!(!accepts(rig, &session));
         for header in &refused {
             assert!(!accepts(rig, header.as_bytes()), "{header:?}");

@@ -108,6 +108,13 @@ pub fn with_password(rig: &mut Rig) {
     assert_eq!(ex.status, 200, "{}", ex.body);
 }
 
+/// MQTT turned off, its other settings kept.
+pub fn turn_off(rig: &mut Rig) {
+    let off = doc("").replace(r#""enabled":true"#, r#""enabled":false"#);
+    let ex = put(rig, &off, true, &mut Vec::new());
+    assert_eq!(ex.status, 200, "{}", ex.body);
+}
+
 fn invalid_field_body(field: &str, rule: Option<(u32, u32)>) -> String {
     match rule {
         Some((min, max)) => format!(

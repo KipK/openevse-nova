@@ -172,8 +172,7 @@ impl Unit {
                 config,
                 slots,
                 &self.cells,
-                report,
-                authorization,
+                report.read(authorization),
                 admitted,
                 now,
             )

@@ -329,15 +329,24 @@ impl ReadingCells {
 
 /// One bit per measurement (`1 << Quantity::index`) that has a source under `settings`: HTTP, or a
 /// topic, which counts only while MQTT is enabled. 0 for an unconfigured or unreadable record.
+///
+/// One topic counts with MQTT disabled too: that of the battery power beside a grid power over HTTP.
+/// Solar charging with battery first works without a battery that has no source, and would take for
+/// sun what the battery gives. Waited for, it charges nothing.
 pub fn configured_bits(settings: &MqttSettings) -> u16 {
     // `topics()` is in `Quantity` order: the same pairing as the subscribe list.
     let topics = settings.topics().into_iter().map(|(_, topic)| topic);
-    let subscribed = if settings.enabled {
-        bits_of(topics.zip(Quantity::ALL))
+    let topics = bits_of(topics.zip(Quantity::ALL));
+    let http = http_bits(settings.measurements.http_inputs, Quantity::GridPower);
+    let grid_over_http = http & (1 << Quantity::GridPower.index()) != 0;
+    let counted = if settings.enabled {
+        topics
+    } else if grid_over_http {
+        topics & (1 << Quantity::BatteryPower.index())
     } else {
         0
     };
-    subscribed | http_bits(settings.measurements.http_inputs, Quantity::GridPower)
+    counted | http
 }
 
 /// The `http_inputs` of a record, one bit per [`Quantity::index`]. `first`: the quantity of its bit 0.
@@ -406,7 +415,7 @@ pub fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input_token::authorize;
+    use crate::input_token::{authorize, ShownToken};
     use crate::mqtt::reconnect::Reconnect;
     use config::{encode, ConfigManager, Credentials, InputVerifier, Pages, PinRecord, Record};
     use proptest::prelude::*;
@@ -477,7 +486,8 @@ mod tests {
         let stored = records.each_ref().map(|(key, bytes)| (*key, &bytes[..]));
         let config = ConfigManager::load(&stored, [1, 2, 3]);
         let header = format!("Bearer {}", "11".repeat(32));
-        let witness = authorize(&config, Some(header.as_bytes())).unwrap();
+        let shown = ShownToken::new(Some(header.as_bytes()));
+        let witness = authorize(&config, &shown).unwrap();
         let power = [(Quantity::GridPower, Some(1_000))];
         let soc = [(Quantity::VehicleSoc, Some(62_000))];
 
@@ -970,6 +980,20 @@ mod tests {
         assert_eq!(configured_bits(&settings), others);
         settings.enabled = false;
         assert_eq!(configured_bits(&settings), 0);
+
+        // The battery power beside a grid power over HTTP, and no other topic.
+        let battery = 1 << Quantity::BatteryPower.index();
+        let m = &mut settings.measurements;
+        m.battery_power_topic.push_str("meter/battery").unwrap();
+        m.solar_power_topic.push_str("meter/solar").unwrap();
+        assert_eq!(configured_bits(&settings), 0);
+        settings.measurements.http_inputs = 1 << Quantity::SolarPower.index();
+        let solar = 1 << Quantity::SolarPower.index();
+        assert_eq!(configured_bits(&settings), solar);
+        settings.measurements.grid_power_topic.clear();
+        settings.measurements.http_inputs = 1 << Quantity::GridPower.index();
+        let grid = 1 << Quantity::GridPower.index();
+        assert_eq!(configured_bits(&settings), grid | battery);
     }
 
     const EVERY_TOPIC: [(&str, Quantity); 6] = [

@@ -40,9 +40,9 @@ One commit for the group: a key of `RecordKey::ALL` needs its map code, reset or
 
 - [ ] 4.1 [L2] Token scenarios. Verify issue, rotation, revocation, power cycle, lost client and fresh claim after reset through real HTTP requests (I4).
 - [ ] 4.2 [L2] Report scenarios. Verify mixed reports, wrong headers, slow bodies during source changes, stale revisions, reports until a requested restart and MQTT disabled from boot (I1, I2).
-- [ ] 4.3 [L2] Exercise HTTP-only and mixed meter traces, removal and reconnection of a required phase, solar hold and broker loss. Compare fallback timings and cap limits with the existing shedding and solar suites (I3).
+- [ ] 4.3 [L2] Exercise HTTP-only and mixed meter traces, removal and reconnection of a required phase, solar hold and broker loss. With battery first, grid power over HTTP and battery power over MQTT, disable MQTT at run time: solar gives 0 A while the grid still exports. Compare fallback timings and cap limits with the existing shedding and solar suites (I3).
 - [ ] 4.4 [L2] Exercise vehicle input with and without MQTT, plug-in, pause, countdown, limits and a vehicle-only store during shedding. Verify public state, stream, discovery and meter continuity (I5).
-- [ ] 4.5 [L2] Report each second for 60 s on an idle unit, then run bounded concurrent valid and rejected requests alongside MQTT and user commands, with 4 streams, 2 idle clients and a keep-alive sender. Verify no report-driven storage, no missed heartbeat, control remains responsive and Off still works. The 600 s run is manual (`NOVA_L2_SOAK`), never in CI.
+- [ ] 4.5 [L2] Report each second for 60 s on an idle unit, then run bounded concurrent valid and rejected requests alongside MQTT and user commands, with 4 streams, 2 idle clients and a keep-alive sender. A client that keeps connections alive and sends once per second reads every 200 although the server closes, and its next POST works. Verify no report-driven storage, no missed heartbeat, control remains responsive and Off still works. The 600 s run is manual (`NOVA_L2_SOAK`), never in CI.
 
 ## 5. UI and user documentation
 

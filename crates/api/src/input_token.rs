@@ -39,18 +39,28 @@ const TOKEN_LEN: usize = 2 * TOKEN_BYTES;
 #[derive(Debug)]
 pub struct InputAuthorized<'a>(PhantomData<&'a ConfigManager>);
 
-/// The `Authorization` of a report. One 401 for every refusal: no header, two of them, another
+/// The SHA-256 of the token that an `Authorization` holds, computed before the lock of the manager is
+/// taken. It proves nothing: [`authorize`] compares it. No `Debug`, as for the verifier.
+pub struct ShownToken(Option<[u8; 32]>);
+
+impl ShownToken {
+    pub fn new(authorization: Option<&[u8]>) -> Self {
+        let token = authorization.and_then(bearer_token).and_then(decode);
+        Self(token.map(|bytes| Sha256::digest(bytes).into()))
+    }
+}
+
+/// The check of a report. One 401 for every refusal: no header, two of them, another
 /// scheme, a malformed, replaced or revoked token, an installer session, a unit that is not claimed.
 /// It touches neither the sessions nor the lockout, and does not look at a factory reset.
 pub fn authorize<'a>(
     config: &'a ConfigManager,
-    authorization: Option<&[u8]>,
+    shown: &ShownToken,
 ) -> Result<InputAuthorized<'a>, ApiError> {
-    let token = authorization.and_then(bearer_token).and_then(decode);
-    let (Some(token), Some(verifier)) = (token, config.input_verifier()) else {
+    let (Some(digest), Some(verifier)) = (&shown.0, config.input_verifier()) else {
         return Err(ApiError::Unauthorized);
     };
-    if ct_eq(&Sha256::digest(token), &verifier.digest) {
+    if ct_eq(digest, &verifier.digest) {
         Ok(InputAuthorized(PhantomData))
     } else {
         Err(ApiError::Unauthorized)
