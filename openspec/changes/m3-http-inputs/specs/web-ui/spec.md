@@ -187,7 +187,7 @@ When it opens and no measurement source is selected, the MQTT section SHALL say 
 - **THEN** the page does not say it
 
 ### Requirement: The Vehicle section sets the sources
-The Vehicle section SHALL offer to an installer four independent choices of disabled, MQTT or HTTP, each with its latest value and age or what is wrong in plain words, and one line that says what they are for. It SHALL offer the unit of the range only with a range source. A store refused for a topic SHALL be shown on its field. A store while load shedding is on SHALL warn as one of the measurement settings does.
+The Vehicle section SHALL offer to an installer four independent choices of disabled, MQTT or HTTP, each with its latest value and age or what is wrong in plain words, and one line that says what they are for. It SHALL offer the unit of the range only with a range source. A store refused for a topic SHALL be shown on its field. A store while load shedding is on SHALL warn as one of the measurement settings does, unless no measurement comes over MQTT.
 
 #### Scenario: Nothing set
 - **WHEN** the installer opens the section with no source set
@@ -232,10 +232,72 @@ While a vehicle is connected and the state of charge is available, or else the r
 - **WHEN** a vehicle limit is in force or reached at 360×640 in French with every warning
 - **THEN** the screen does not scroll
 
+### Requirement: Each field keeps one short line
+Each field of the Measurements, MQTT, Load shedding and Solar sections SHALL have at most one explanation line, of at most 90 characters, in English and in French. The line SHALL say what to know to type the right value without Internet; the rest SHALL be in the help. Live values, states, warnings before a save, refusals, notices and lost settings SHALL stay whole.
+
+#### Scenario: Measurements without help
+- **WHEN** the installer opens Measurements without Internet
+- **THEN** grid power says W or VA and not kW, car included, positive when taken from the grid; each current says A, car included; the voltage says V, optional, what the charger receives, for example 230 or 240 and not 120 or 400
+
+#### Scenario: Received limit without help
+- **WHEN** the installer unfolds "Power limit received" without Internet
+- **THEN** with MQTT, its line says that it is optional, that it takes a topic and not a number, and that the value is in W or VA and sent as a retained message; with HTTP, that it is optional, in W or VA and sent once per change; and "Use retained values" says to leave it off even with a received limit
+
+#### Scenario: Load shedding without help
+- **WHEN** the installer turns load shedding on without Internet
+- **THEN** each limit has its example and says what it counts, the delay before a value is too old gives its example, the wait says to keep 60 because a shorter one can push the house over the limit, and the choice for a stopped meter says to pause if in doubt
+
+#### Scenario: Save without help
+- **WHEN** load shedding is on and the installer opens MQTT or Measurements without Internet
+- **THEN** the whole warning is shown before the save
+
+#### Scenario: Solar settings without help
+- **WHEN** the installer turns the solar option on without Internet
+- **THEN** every line and notice of "The installer configures solar charging" is shown, and each "?" says that the help is on the Internet
+
+### Requirement: Settings are split into sections
+Settings SHALL show Charger status, language and theme first, then Charge (Schedule, Solar, Load shedding, Vehicle), Connections (Network, MQTT, Measurements) and Charger (Electrical installation, Safety once it has a setting, Energy counter, Light and screen, Firmware, Access), then Developer. Every entry SHALL open a page that works: no placeholder.
+
+#### Scenario: No Home Assistant entry
+- **WHEN** the user opens Settings
+- **THEN** no entry is named Home Assistant, and its option stays on the MQTT page
+
+#### Scenario: Open MQTT
+- **WHEN** the installer opens MQTT
+- **THEN** the page offers the MQTT settings and the connection status
+
+#### Scenario: Open Measurements
+- **WHEN** the installer opens Measurements
+- **THEN** the page offers the measurement rows with their sources and values
+
+#### Scenario: Open Load shedding
+- **WHEN** the installer opens Load shedding
+- **THEN** the page offers the shedding settings and the shedding status
+
+#### Scenario: Open Solar
+- **WHEN** the installer opens Solar
+- **THEN** the page offers the solar option
+
+#### Scenario: Open Schedule
+- **WHEN** the user opens Schedule without an installer session, with the default protection
+- **THEN** the page offers the schedule option and no PIN
+
+#### Scenario: No Installer entry
+- **WHEN** the user opens Settings
+- **THEN** no entry is named Installer, and every setting of the former page is on one page of its subject
+
+#### Scenario: Open Vehicle
+- **WHEN** the installer opens Vehicle
+- **THEN** the page offers the four sources
+
+#### Scenario: Open Light
+- **WHEN** the installer opens Light and screen
+- **THEN** the page offers the brightness, the brightness at rest, the delay before rest and the text of the screen
+
 ## ADDED Requirements
 
 ### Requirement: HTTP input guidance
-Measurements and Vehicle SHALL show the endpoint, field name, unit and latest value or error with age for an HTTP selection. They SHALL explain where to issue the token and that null means unavailable. They SHALL ask for a topic only for MQTT. The retained option SHALL be marked as MQTT only. Both languages SHALL distinguish a silent HTTP sender from a disconnected broker.
+Measurements and Vehicle SHALL show the endpoint, field name, unit and latest value or error with age for an HTTP selection. They SHALL explain where to issue the token and that null means unavailable. They SHALL ask for a topic only for MQTT. A row SHALL keep one short line; the rest is in the help. The retained option SHALL be marked as MQTT only. Both languages SHALL distinguish a silent HTTP sender from a disconnected broker.
 
 #### Scenario: An HTTP meter without MQTT
 - **WHEN** only HTTP supplies grid power and a report explicitly marks it unavailable

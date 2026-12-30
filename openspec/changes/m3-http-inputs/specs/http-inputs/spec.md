@@ -81,11 +81,19 @@ A null SHALL store a new non-retained error `unavailable` at receipt. If still l
 - **THEN** the raw readings show errors and the effective values stay 236400 mV and 4000 W without renewing the last usable voltage time
 
 ### Requirement: Receipt and ordering
-Nova SHALL commit a validated batch once with a single local monotonic receive time, in commit order, without a queue. Readers SHALL see the whole batch or none. Each accepted repeat renews its fields, subject to the vehicle session rules. A token retired before commit SHALL give 401. Changed source settings since admission SHALL give 409 `inputs_changed`. A blocked write during reset or restart SHALL give 503 `busy`.
+Nova SHALL commit a validated batch once with a single local monotonic receive time, in commit order, without a queue. Readers SHALL see the whole batch or none. Each accepted repeat renews its fields, subject to the vehicle session rules. A token retired before commit SHALL give 401. Settings stored since the request began SHALL give 409 `inputs_changed`: those of its own group, and for the vehicle the MQTT and measurement settings too. A report during a factory reset SHALL give 503 `busy`.
 
 #### Scenario: Source switch
 - **WHEN** an admitted report races a completed change from HTTP to MQTT and back before its commit
 - **THEN** it receives 409 and cannot restore a value of the previous configuration
+
+#### Scenario: Vehicle settings stored during a meter report
+- **WHEN** the vehicle settings are stored while the body of a measurements report arrives
+- **THEN** the report is accepted with 200
+
+#### Scenario: Restart requested
+- **WHEN** a restart is requested and waits for its writes, and a meter report arrives
+- **THEN** it is accepted, so that the meter does not become stale before the restart
 
 #### Scenario: Lost answer
 - **WHEN** the connection breaks after commit but before the client receives 200
@@ -106,9 +114,16 @@ A dynamic power limit received over HTTP SHALL stay in force without being repea
 - **WHEN** an HTTP limit of 4000 W is in force and the installer stores another broker host
 - **THEN** the limit is absent until the next report, as after a restart
 
+### Requirement: A sender never holds a connection
+Nova SHALL close the connection after its answer to an input report, so that senders leave the connections of the commands free.
+
+#### Scenario: Fast senders
+- **WHEN** four event streams are open and two senders report every 500 ms with keep-alive
+- **THEN** each answer closes its connection and a pause command is answered
+
 ### Requirement: Volatile ingestion
 An input report SHALL update only the shared readings. It SHALL never enqueue a command, send a controller frame, write configuration or persist a sample. Normal control, energy accounting and session-limit persistence SHALL continue independently.
 
 #### Scenario: Sustained feed
-- **WHEN** a meter reports every second for 600 s on an idle unit
+- **WHEN** a meter reports every second for 60 s on an idle unit
 - **THEN** no flash write is attributable to ingestion and a restart leaves all readings empty

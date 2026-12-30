@@ -92,8 +92,19 @@ The source selection SHALL be a fixed part of each new measurement and vehicle r
 - **WHEN** a stored measurement record encodes a topic and HTTP for one input, or unknown source bits
 - **THEN** the record is unreadable, the MQTT configuration warning applies and required missing inputs trigger fallback
 
+### Requirement: Token changes are stored before they count
+A successful response to an issue or a revocation SHALL follow durable commit. A failed store with the old record intact SHALL preserve the previous authorization. An unreadable verifier SHALL NOT block the mark of a new image, and the status SHALL then read not configured. A revocation without a stored record SHALL write nothing.
+
+#### Scenario: Failed replacement
+- **WHEN** the write of a new verifier fails and the old record is intact
+- **THEN** the answer is an error without a secret, and the old token still works
+
+#### Scenario: Update with a damaged verifier
+- **WHEN** a new image starts with an unreadable verifier
+- **THEN** the image is marked valid like any other, no report is accepted and the status reads not configured
+
 ### Requirement: The verifier has its own record
-Only a verifier SHALL be persisted in a separate record. An absent, corrupt, regressed or unknown record SHALL disable input authorization without changing PIN access, unless the damage makes the whole storage unreadable (`config-storage`). No older secret SHALL regain access after a completed revocation or replacement, through a power cut or a single flipped bit. A successful response SHALL follow durable commit. A failed store with the old record intact SHALL preserve the previous authorization.
+Only a verifier SHALL be persisted in a separate record. An absent, corrupt, regressed or unknown record SHALL disable input authorization without changing PIN access, unless the damage makes the whole storage unreadable (`config-storage`). No older secret SHALL regain access after a completed revocation or replacement, through a power cut or a single flipped bit.
 
 #### Scenario: Damage after rotation
 - **WHEN** the data of the current verifier, the last item written, becomes unreadable after replacement and an older one remains on flash

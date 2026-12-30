@@ -17,6 +17,36 @@ Except for the two input POSTs, every route that is not open to all SHALL name t
 - **WHEN** Network is open and a client without a token puts a system document that carries `nominal_voltage_mv`
 - **THEN** the response is 400 "invalid_body" and the voltage is unchanged
 
+### Requirement: PIN guessing is throttled
+After 5 consecutive wrong PINs, Nova SHALL refuse every PIN check (login, PIN change, choice of the open pages, input token change, factory reset) for 30 s, doubling with each further failure up to 900 s, with 429 and Retry-After and without computing a hash. A correct PIN SHALL reset the count. Only one verification SHALL run at a time.
+
+#### Scenario: Fifth wrong PIN
+- **WHEN** 5 wrong PINs are submitted in a row
+- **THEN** the next attempt within 30 s gets 429 with retry_after_s, even with the correct PIN
+
+#### Scenario: Escalation
+- **WHEN** a wrong PIN is submitted just after the 30 s lock ends
+- **THEN** the next lock lasts 60 s
+
+#### Scenario: Concurrent attempts
+- **WHEN** a second login arrives while a verification is running
+- **THEN** it gets 429 without starting a second hash
+
+### Requirement: Three pages always ask for the password
+Access, Electrical installation and Safety SHALL never be open. Their routes SHALL need a live session whatever is stored: the installer limits, the nominal voltage, `installer/controller`, the extra host names, badge management and RFID policy, the choice of the open pages, the password change, the input token status, issue and revocation, the factory reset and the debug console commands.
+
+#### Scenario: Every other page open
+- **WHEN** all ten pages that can be open are and a client without a token reads or writes `installer/limits`, `installer/voltage`, `installer/controller` or `installer/host-names`, or writes `installer/access`
+- **THEN** each response is 401 "unauthorized" and nothing changes
+
+#### Scenario: Stored choice with unknown pages
+- **WHEN** the stored choice has every bit set, those of no known page included
+- **THEN** the ten pages are open and the routes of the three others still answer 401
+
+#### Scenario: Access stays private
+- **WHEN** a client without a session tries to list, enroll or remove badges, change either RFID setting or reset access, even with every selectable page open
+- **THEN** a claimed unit answers 401 and nothing changes
+
 ## ADDED Requirements
 
 ### Requirement: Input authorization is independent of page access
@@ -27,7 +57,7 @@ Only the two input POSTs SHALL accept a valid input token as authority. They SHA
 - **THEN** each attempt gives 401 and the charger receives nothing
 
 #### Scenario: No privilege escalation
-- **WHEN** the input token is used to change installer limits, issue a token or obtain an installer grant
+- **WHEN** the input token is used to change installer limits, issue a token or send an installer command of a page that is not open
 - **THEN** no installer privilege is granted and all three operations fail
 
 ### Requirement: One persistent input token
