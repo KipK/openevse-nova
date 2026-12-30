@@ -25,6 +25,8 @@
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/join-restart-delay {"s":5..=300}` | the unattended restart after a setup join comes that long after the joins that follow instead of 300 s (`m1-setup-network` task 3.5, for L2 4.2 and 4.4) |
+//! | `POST /debug/button {"hold_ms":0..=30000}` | only in the images without the board's button (404 on a classic ESP32 test image, which reads GPIO0): the simulated button is down until that long from now (`m4-physical-recovery` D1); the answer comes at once |
+//! | `POST /debug/ap-window {"s":5..=300}` | the access point asked for from the board's button stays that long after the requests that follow instead of 300 s (`m4-physical-recovery` 2.2) |
 //! | `POST /debug/rfid {"badge":"<hex>"\|null,"reader":"ok"\|"failed"\|"stalled"}` | only in the images with the simulated reader (`rfid::sim`; 404 on a classic ESP32 test image, which has the real one): replaces what is in front of the reader and how it behaves. `badge` is a number of 4, 7 or 10 bytes in hex, absent or `null` for an empty field; `reader` is `ok` when absent, `failed` fails every poll as a stuck bus line does (with its 50 ms of blocking), `stalled` never ends the poll. The number is not logged and not echoed |
 //! | `POST /debug/mqtt {"ack_delay_ms":0..=2000,"trace":0\|1}` | the MQTT task waits that long after each publish, as behind a broker that acknowledges late (`m3-mqtt-discovery` A23); with `trace` 1 it logs each publish's time (`mqtt: published in <us> us`) and each measurement message as it is decoded (`mqtt: decoded <payload>`) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
@@ -85,6 +87,31 @@ const DEADLINE_MOVING: u8 = 2;
 static DEADLINE_MODE: AtomicU8 = AtomicU8::new(DEADLINE_OFF);
 static DEADLINE_AT_MS: AtomicU32 = AtomicU32::new(0);
 static MOVING_LOOKS: AtomicU32 = AtomicU32::new(0);
+
+/// `/debug/button`: the simulated button is down until then.
+#[cfg(not(button_driver))]
+static BUTTON_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
+#[cfg(not(button_driver))]
+const BUTTON_HOLD_MAX_MS: u32 = 30_000;
+
+/// The level of the simulated button.
+#[cfg(not(button_driver))]
+pub fn button_pressed() -> bool {
+    now_ms() < BUTTON_UNTIL_MS.load(Relaxed)
+}
+
+/// `/debug/ap-window`, in seconds; 0: the 300 s of the release images.
+static AP_WINDOW_S: AtomicU32 = AtomicU32::new(0);
+const AP_WINDOW_MIN_S: u32 = 5;
+const AP_WINDOW_MAX_S: u32 = 300;
+
+/// The length of the access from the board for `WifiPolicy::set_ap_window_ms`.
+pub fn ap_window_ms() -> u64 {
+    match AP_WINDOW_S.load(Relaxed) {
+        0 => config::wifi::AP_WINDOW_MS,
+        s => u64::from(s) * 1000,
+    }
+}
 
 /// `/debug/join-restart-delay`, in seconds; 0: the 300 s of the release images.
 static JOIN_RESTART_DELAY_S: AtomicU32 = AtomicU32::new(0);
@@ -1190,10 +1217,13 @@ pub fn serve(
         | b"/debug/cache-lines"
         | b"/debug/heap-leave"
         | b"/debug/join-restart-delay"
+        | b"/debug/ap-window"
         | b"/debug/mqtt"
         | b"/debug/stats-reset" => true,
         #[cfg(not(rfid_driver))]
         b"/debug/rfid" => true,
+        #[cfg(not(button_driver))]
+        b"/debug/button" => true,
         b"/debug/stats" | b"/debug/log" | b"/debug/rng" | b"/debug/noise" => false,
         _ => return Err(ApiError::NotFound),
     };
@@ -1358,6 +1388,19 @@ pub fn serve(
             JOIN_RESTART_DELAY_S.store(s, Relaxed);
             info!("hooks: setup restart delay {} s for the next joins", s);
             json(200, buf, |o| write!(o, "{{\"join_restart_delay_s\":{s}}}"))
+        }
+        #[cfg(not(button_driver))]
+        b"/debug/button" => {
+            let ms = required(body, "hold_ms", 0, BUTTON_HOLD_MAX_MS)?;
+            BUTTON_UNTIL_MS.store(now_ms().saturating_add(ms), Relaxed);
+            info!("hooks: button held for {ms} ms");
+            json(200, buf, |o| write!(o, "{{\"hold_ms\":{ms}}}"))
+        }
+        b"/debug/ap-window" => {
+            let s = required(body, "s", AP_WINDOW_MIN_S, AP_WINDOW_MAX_S)?;
+            AP_WINDOW_S.store(s, Relaxed);
+            info!("hooks: access from the board lasts {s} s");
+            json(200, buf, |o| write!(o, "{{\"ap_window_s\":{s}}}"))
         }
         b"/debug/mqtt" => {
             let delay = required(body, "ack_delay_ms", 0, 2000)?;

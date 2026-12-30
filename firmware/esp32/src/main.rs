@@ -16,6 +16,7 @@ mod ap_dhcp_options;
 mod assets;
 mod auth;
 mod board;
+mod button;
 mod command_path;
 mod command_queue;
 mod config_task;
@@ -333,6 +334,15 @@ async fn main(spawner: Spawner) -> ! {
     #[cfg(not(rfid_driver))]
     let rfid_hardware = rfid::Hardware;
     spawner.spawn(rfid::rfid_task(rfid_hardware).expect("rfid task"));
+    // The board's button (`m4-physical-recovery`): GPIO0, or in the other images nothing but a
+    // test image's simulated level.
+    #[cfg(button_driver)]
+    let button_hardware = button::Hardware {
+        pin: peripherals.GPIO0,
+    };
+    #[cfg(not(button_driver))]
+    let button_hardware = button::Hardware;
+    spawner.spawn(button::button_task(button_hardware).expect("button task"));
 
     // The TRNG source is kept for the life of the firmware (esp32s3; none on the classic chip, whose
     // ADC2 the radio needs); draws wait for the radio (task 4.5, design D13): the network seed and

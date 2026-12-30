@@ -34,6 +34,7 @@ use log::info;
 #[cfg(feature = "test-hooks")]
 use rapi::link::Screen;
 
+use crate::button;
 use crate::config_task::read_config;
 use crate::net::{AP_ADDRESS, station_address_seen};
 use crate::rfid_path;
@@ -196,6 +197,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         )
     })
     .unwrap_or_default();
+    let recovery = button::stage();
     let light = Inputs {
         status: facts.status,
         controller_fault: facts.controller_fault(),
@@ -203,7 +205,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         network,
         settings,
         wake: WAKE.swap(false, Ordering::Relaxed),
-        recovery: None,
+        recovery,
     };
     let screen = screen::Inputs {
         text,
@@ -217,7 +219,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         access,
         unknown_badge_at_ms: UNKNOWN_BADGE_AT.lock(core::cell::Cell::get),
         addition: rfid_path::shown(),
-        recovery: None,
+        recovery,
     };
     (light, screen)
 }

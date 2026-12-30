@@ -10,12 +10,12 @@
 
 - [x] 1.1 [L1] `BoardButton` (D1). Test every threshold on both sides, bounce, gaps, startup held, stuck input, late confirmation, backwards time. Property-test I1 on arbitrary traces.
 - [x] 1.2 [L1] Stages in `StatusLed` and `ScreenMaker` (D4), both languages: transitions, 16 characters, rest, zero brightness, end of the gesture, I5 with faults and badge events.
-- [ ] 1.3 [L2] `button` task, `cfg(button_driver)` and the `/debug/button` hook, behind `hooks::installer_gate` like the others. Check the stages in the log, and that the release build has no hook.
+- [x] 1.3 [L2] `button` task, `cfg(button_driver)` and the `/debug/button` hook, behind `hooks::installer_gate` like the others. Check the stages in the log, and that the release build has no hook.
 
 ## 2. Temporary access
 
-- [ ] 2.1 [L1] Window in `WifiPolicy` (D2): repeat, expiry with and without a station, reconnection inside the window, end during an upload, setup join and its restart, fallback, no stored network, refused radio.
-- [ ] 2.2 [L2] Request with a connected station: access point up, password, station back, expiry, no restart; during a scan and during an upload. Record the time to open and the lowest free heap.
+- [x] 2.1 [L1] Window in `WifiPolicy` (D2): repeat, expiry with and without a station, reconnection inside the window, end during an upload, setup join and its restart, fallback, no stored network, refused radio.
+- [x] 2.2 [L2] Request with a connected station: access point up, password, station back, expiry, no restart; during a scan and during an upload. Record the time to open and the lowest free heap. (2026-12-30, esp32s3 in the emulator: open 462 ms after the release, station back 925 ms after it, closing 462 ms; lowest free heap 67,052 B. The emulator does not report the phone as a client; the password is proven by what is served.)
 
 ## 3. Physical reset
 

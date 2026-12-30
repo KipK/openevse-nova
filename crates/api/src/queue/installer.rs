@@ -96,6 +96,13 @@ impl Drop for Uploading<'_> {
 }
 
 impl Slots {
+    /// Something holds the command path: a factory reset, an update or a pending restart. What
+    /// the board's button asks for is then ignored, and an access point it opened stays as it is
+    /// (`m4-physical-recovery` design D2).
+    pub fn is_held(&self) -> bool {
+        self.with_table(|t| t.holds_installer())
+    }
+
     /// Handler, before it takes a grant: why a command asked at `now_ms` cannot go. `synced`: the
     /// link, as last published. A link that is not synced is said first, so that a controller that
     /// restarts again and again does not answer `Busy` for good; but the command that waits for it
@@ -283,5 +290,38 @@ impl Drop for InstallerWait<'_> {
                 Step::Asked(_) | Step::Ended(_) => t.installer = None,
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_held_under_a_reset_an_update_or_a_pending_restart() {
+        let slots = Slots::new();
+        assert!(!slots.is_held());
+        let off = evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off);
+        let reset = slots.submit_exclusive(off, 0).expect("a free slot");
+        assert!(slots.is_held(), "factory reset");
+        drop(reset);
+        assert!(!slots.is_held());
+        let upload = slots.begin_upload();
+        assert!(slots.is_held(), "upload");
+        drop(upload);
+        assert!(!slots.is_held());
+        let hold = slots.raise_hold(1);
+        assert!(slots.is_held(), "update hold");
+        drop(hold);
+        assert!(!slots.is_held());
+        slots.nova_restarts();
+        assert!(slots.is_held(), "pending restart");
+    }
+
+    #[test]
+    fn is_held_after_a_firmware_switch() {
+        let slots = Slots::new();
+        slots.enter_switched(1).expect("nothing under way");
+        assert!(slots.is_held());
     }
 }

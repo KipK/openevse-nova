@@ -10,6 +10,9 @@
 //!     (`cfg(led_driver)`, `build.rs`; `status_led`).
 //!   * Badge reader (PN532) on I2C0, SDA GPIO21 / SCL GPIO22, 100 kHz, pulled up on the board: every
 //!     classic image but the emulator's (`cfg(rfid_driver)`, `build.rs`; `rfid`).
+//!   * Board button on GPIO0, pressed = low, pull-up: every classic image but the emulator's
+//!     (`cfg(button_driver)`, `build.rs`; `button`). GPIO0 also selects the boot mode, so it is
+//!     configured after start only.
 //!
 //! `emu-console-uart0` (esp-emu only, never flashed on hardware): console on UART0/GPIO1, RAPI on
 //! UART1 GPIO17/18, because esp-emu captures only UART0.

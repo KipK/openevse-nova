@@ -11,6 +11,8 @@
 //!   drop the setup phone), and no station attempt ever;
 //! - a stored SSID and no station connection for 60 s: access point **and** station, retries
 //!   go on; the access point stops when the station connects;
+//! - a request from the board's button opens a window of [`AP_WINDOW_MS`] in which the access
+//!   point is up and stays up, station connected or not (`m4-physical-recovery` design D2);
 //! - whenever the access point is up the radio mode is access point and station: there is no
 //!   access-point-only mode (invariant F-I7, so [`Radio`] has no such variant).
 //!
@@ -51,6 +53,12 @@ pub const AP_MAX_CLIENTS: u16 = 4;
 /// After a join made with the access point up, the unit restarts this long after the join
 /// (`m1-setup-network` design D6, owner decision Q1).
 pub const SETUP_RESTART_MS: u64 = 300_000;
+/// How long the access point asked for from the board stays, from the latest request applied.
+pub const AP_WINDOW_MS: u64 = 300_000;
+/// A request from the board that waited longer than this for the radio is dropped.
+pub const ACCESS_REQUEST_MAX_AGE_MS: u64 = 30_000;
+/// How often a window that ended under a hold is looked at again: a hold gives no event.
+const AP_WINDOW_HELD_RECHECK_MS: u64 = 1_000;
 
 /// What the radio must be configured as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +111,13 @@ pub struct WifiPolicy {
     restart_due_ms: Option<u64>,
     /// The delay of that restart: [`SETUP_RESTART_MS`], shorter only on test images.
     setup_restart_ms: u64,
+    /// End of the window of the access point asked for from the board, `None` when there is
+    /// none. RAM only.
+    window_end_ms: Option<u64>,
+    /// The length of that window: [`AP_WINDOW_MS`], shorter only on test images.
+    window_ms: u64,
+    /// An update or a reset is under way: an ended window waits.
+    held: bool,
 }
 
 impl WifiPolicy {
@@ -125,6 +140,9 @@ impl WifiPolicy {
             keep_ap: false,
             restart_due_ms: None,
             setup_restart_ms: SETUP_RESTART_MS,
+            window_end_ms: None,
+            window_ms: AP_WINDOW_MS,
+            held: false,
         }
     }
 
@@ -164,6 +182,75 @@ impl WifiPolicy {
         self.setup_restart_ms = delay_ms.min(SETUP_RESTART_MS);
     }
 
+    /// The length of the windows opened from here on (test images only: the `/debug/ap-window`
+    /// hook). Never above [`AP_WINDOW_MS`].
+    pub fn set_ap_window_ms(&mut self, window_ms: u64) {
+        self.window_ms = window_ms.min(AP_WINDOW_MS);
+    }
+
+    /// The board's button asked at `asked_ms` for the access point (`m4-physical-recovery` design
+    /// D2): it is up until [`AP_WINDOW_MS`] after `now_ms`. A later request moves that end. False,
+    /// with nothing changed, when the request waited for more than
+    /// [`ACCESS_REQUEST_MAX_AGE_MS`]. Not to be asked during an attempt or a join, nor while
+    /// something holds the radio.
+    pub fn open_ap_window(&mut self, asked_ms: u64, now_ms: u64) -> bool {
+        if now_ms.saturating_sub(asked_ms) > ACCESS_REQUEST_MAX_AGE_MS {
+            return false;
+        }
+        self.window_end_ms = Some(now_ms.saturating_add(self.window_ms));
+        if self.want == Radio::StationOnly {
+            self.change_mode(now_ms, Radio::ApAndStation);
+        }
+        true
+    }
+
+    /// Whether something holds the radio as it is (an update, a reset, a pending restart), to be
+    /// said before each [`WifiPolicy::poll`]: a window that ends then is closed once it is over.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// The radio refused a configuration, which leaves the driver stopped. A window from the
+    /// board is dropped. True when that changes what is wanted: the station's configuration is
+    /// then to be applied at once; otherwise the refused one is asked for again.
+    pub fn radio_refused(&mut self, now_ms: u64) -> bool {
+        self.applied = None;
+        let restore = self.window_end_ms.take().is_some() && self.has_ssid && !self.keep_ap;
+        if restore {
+            self.change_mode(now_ms, Radio::StationOnly);
+        }
+        restore
+    }
+
+    /// A change of radio mode stops and starts Wi-Fi: no client stays, and a connected station
+    /// is a new outage, with its own clock.
+    fn change_mode(&mut self, now_ms: u64, radio: Radio) {
+        self.want = radio;
+        self.ap_clients = 0;
+        if self.link == Link::Up {
+            self.down_since_ms = now_ms;
+            self.first_attempt = true;
+            self.backoff_ms = STA_BACKOFF_FIRST_MS;
+        }
+        self.link = Link::Down;
+    }
+
+    /// An ended window: the access point stops at once when the station is connected, else by the
+    /// ordinary rule when it connects.
+    fn close_due_window(&mut self, now_ms: u64) {
+        if self.window_end_ms.is_none_or(|end| now_ms < end) {
+            return;
+        }
+        if self.held {
+            self.window_end_ms = Some(now_ms.saturating_add(AP_WINDOW_HELD_RECHECK_MS));
+            return;
+        }
+        self.window_end_ms = None;
+        if self.link == Link::Up && !self.keep_ap {
+            self.change_mode(now_ms, Radio::StationOnly);
+        }
+    }
+
     pub fn ap_client_joined(&mut self) {
         self.ap_clients = self.ap_clients.saturating_add(1).min(AP_MAX_CLIENTS);
     }
@@ -172,19 +259,15 @@ impl WifiPolicy {
         self.ap_clients = self.ap_clients.saturating_sub(1);
     }
 
-    /// The station associated. If the access point was up it stops (unless a setup join kept it,
-    /// `keep_ap`: the link is then just up and the access point stays until the restart): the radio is asked to become
-    /// station only, and that restart drops the association (a new outage, with its own clock).
+    /// The station associated. If the access point was up it stops, unless a setup join kept it
+    /// (`keep_ap`: until the restart) or a window from the board is open: the radio is asked to
+    /// become station only, and that restart drops the association.
     pub fn station_connected(&mut self, now_ms: u64) {
         self.backoff_ms = STA_BACKOFF_FIRST_MS;
         self.first_attempt = true;
-        if self.want == Radio::StationOnly || self.keep_ap {
-            self.link = Link::Up;
-        } else {
-            self.want = Radio::StationOnly;
-            self.ap_clients = 0;
-            self.down_since_ms = now_ms;
-            self.link = Link::Down;
+        self.link = Link::Up;
+        if self.want == Radio::ApAndStation && !self.keep_ap && self.window_end_ms.is_none() {
+            self.change_mode(now_ms, Radio::StationOnly);
         }
     }
 
@@ -285,6 +368,7 @@ impl WifiPolicy {
 
     /// What to do at `now_ms`; call after every event and at every deadline.
     pub fn poll(&mut self, now_ms: u64) -> Action {
+        self.close_due_window(now_ms);
         if self.applied != Some(self.want) {
             return Action::ApplyRadio(self.want);
         }
@@ -313,10 +397,14 @@ impl WifiPolicy {
     /// `take_restart_due` (between joins) as well as `poll`, or the loop would spin on a due
     /// deadline.
     pub fn next_deadline_ms(&self) -> Option<u64> {
-        match (self.link_deadline_ms(), self.restart_due_ms) {
-            (Some(link), Some(restart)) => Some(link.min(restart)),
-            (link, restart) => link.or(restart),
-        }
+        [
+            self.link_deadline_ms(),
+            self.restart_due_ms,
+            self.window_end_ms,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn link_deadline_ms(&self) -> Option<u64> {

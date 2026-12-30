@@ -69,6 +69,12 @@
 //! join gate closed. The timed restart after a setup join (D6) is taken from the policy in the main
 //! loop, between joins (R9), and dropped once any restart was requested.
 //!
+//! Access from the board (change `m4-physical-recovery`, design D2): [`request_access`] leaves a
+//! request with its time; it ends `wait()`, is taken from the main loop between operations, and
+//! the policy opens its window. It is ignored while a restart is pending or `Slots::is_held`; the
+//! same hold, said to the policy at each turn, keeps an ended window until it is over. A radio
+//! that refuses the access point gets the station back at once.
+//!
 //! Not here: the station's DHCP hostname (`net.rs`, 4.2), mDNS (`mdns.rs`, 4.3), SNTP (4.4).
 
 mod join_run;
@@ -81,8 +87,9 @@ use config::wifi::{
     ScanEnd, ScanEntry, ScanGate, ScanVerdict, Take, WifiPolicy,
 };
 use config::{DEFAULT_AP_PSK, Secret, SystemConfig};
-use embassy_futures::select::{Either4, select4};
+use embassy_futures::select::{Either, Either4, select, select4};
 use embassy_net::Stack;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_radio::wifi::event::EventInfo;
 use esp_radio::wifi::scan::{AccessPointInfo, ScanConfig};
@@ -93,7 +100,9 @@ use esp_radio::wifi::{
 use log::{info, warn};
 
 use crate::config_task::with_config;
+use crate::raw_lock::CriticalSectionRawMutex;
 use crate::scan::Port;
+use crate::shared::SLOTS;
 use crate::{join, restart, storage};
 use api::wifi_scan::ScanRecord;
 
@@ -104,10 +113,20 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 /// reach (about 120 B each, a crowded band has 50) and the 24 entries copied from it (about 90 B
 /// each), at their peak together.
 const SCAN_HEAP_MIN_BYTES: usize = crate::http::HEAP_FLOOR_BYTES + 12 * 1024;
+/// What a scan's answer has to leave the unit before a request from the board stops the radio.
+const SCAN_ANSWER_GRACE: Duration = Duration::from_millis(500);
 /// After a refused radio configuration.
 const RADIO_RETRY: Duration = Duration::from_secs(5);
 /// "channel 6 unless the station dictates" (design D10); the driver follows the station's channel.
 const AP_CHANNEL: u8 = 6;
+
+/// The request for the access point from the board's button, with its time: the latest one.
+static ACCESS_REQUEST: Signal<CriticalSectionRawMutex, u64> = Signal::new();
+
+/// The board's button asks for the access point at `now_ms`.
+pub fn request_access(now_ms: u64) {
+    ACCESS_REQUEST.signal(now_ms);
+}
 
 /// Stations associated to the access point, written only by the `wifi` task from the events it
 /// already receives (task 5.1). Shared through a static rather than a second event subscription:
@@ -360,10 +379,22 @@ async fn attempt(controller: &mut WifiController<'static>) -> bool {
     }
 }
 
+/// A request from the board, taken between two operations of the task.
+fn open_access(policy: &mut WifiPolicy, asked_ms: u64) {
+    if restart::requested() || SLOTS.is_held() {
+        info!("wifi: access from the board ignored: an update, a reset or a restart is under way");
+    } else if policy.open_ap_window(asked_ms, now_ms()) {
+        info!("wifi: access from the board");
+    } else {
+        info!("wifi: access from the board dropped, it waited too long");
+    }
+}
+
 /// Wait for the policy's next deadline, feeding it the events that change its inputs: a lost
 /// station, an access-point client joining or leaving. Returns when a deadline passed, when the
 /// policy needs the radio (a connection lost) or when a scan request arrived (the scan runs from
 /// the main loop: the event subscription borrows the controller and `scan_async` needs it `&mut`).
+/// A request from the board ends it too: it is returned, for the main loop to apply.
 async fn wait(
     controller: &WifiController<'static>,
     policy: &mut WifiPolicy,
@@ -371,7 +402,7 @@ async fn wait(
     gate: &ScanGate,
     scan: Port,
     join: join::Port,
-) {
+) -> Option<u64> {
     // The subscription borrows the controller, so it lives only here, between the `&mut` uses
     // (attempts and radio changes); events during those are not seen (known blind spot, module doc).
     let Ok(mut events) = controller.subscribe() else {
@@ -380,14 +411,14 @@ async fn wait(
         if policy.station_up() && !controller.is_connected() {
             policy.station_failed(now_ms());
         }
-        return;
+        return None;
     };
     loop {
         // A loss between the attempt's success and the subscription.
         if policy.station_up() && !controller.is_connected() {
             info!("wifi: station lost");
             policy.station_failed(now_ms());
-            return;
+            return None;
         }
         // The signal of a connected station, at once after it connects and every 10 s after.
         if policy.station_up() && now_ms() >= *rssi_due_ms {
@@ -409,14 +440,21 @@ async fn wait(
             .chain(rssi_due)
             .min()
             .map_or(Instant::MAX, Instant::from_millis);
-        match select4(
-            Timer::at(deadline),
-            events.next_event_pure(),
-            scan.requested(),
-            join.requested(),
+        let woke = match select(
+            select4(
+                Timer::at(deadline),
+                events.next_event_pure(),
+                scan.requested(),
+                join.requested(),
+            ),
+            ACCESS_REQUEST.wait(),
         )
         .await
         {
+            Either::First(woke) => woke,
+            Either::Second(asked_ms) => return Some(asked_ms),
+        };
+        match woke {
             // The policy's and the gate's deadlines end the wait (the gate's turns `idle` on, for
             // the handlers; the policy's include the timed restart); the signal read's does not.
             Either4::First(()) => {
@@ -424,14 +462,14 @@ async fn wait(
                 if policy_due.is_some_and(|due| now >= due)
                     || gate_due.is_some_and(|due| now >= due)
                 {
-                    return;
+                    return None;
                 }
             }
             Either4::Second(EventInfo::StationDisconnected { reason, .. }) => {
                 if policy.station_up() {
                     info!("wifi: station lost, reason {}", reason);
                     policy.station_failed(now_ms());
-                    return;
+                    return None;
                 }
             }
             Either4::Second(EventInfo::AccessPointStationConnected { .. }) => {
@@ -448,7 +486,7 @@ async fn wait(
                 info!("wifi: AP client left ({} associated)", policy.ap_clients());
             }
             Either4::Second(_) => {}
-            Either4::Third(()) | Either4::Fourth(()) => return,
+            Either4::Third(()) | Either4::Fourth(()) => return None,
         }
     }
 }
@@ -590,7 +628,15 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
     let mut rssi_due_ms = 0;
     // A scan needs a configured radio (the driver refuses one before the first configuration).
     let mut radio_ready = false;
+    // A request from the board that ended a `wait`.
+    let mut access = None;
     loop {
+        // Before the request is applied: the loop may have slept since the hook was set.
+        #[cfg(feature = "test-hooks")]
+        policy.set_ap_window_ms(crate::hooks::ap_window_ms());
+        if let Some(asked_ms) = access.take().or_else(|| ACCESS_REQUEST.try_take()) {
+            open_access(&mut policy, asked_ms);
+        }
         // The count also drops to 0 when the station connects and the access point stops.
         publish_ap_clients(&policy);
         publish_station(&policy);
@@ -613,6 +659,8 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
         scan.publish_idle(radio_ready && gate.is_idle(now));
         // No join once a restart is requested: it would be cut half-way.
         join.publish_idle(radio_ready && gate.join_idle(now) && !restart::requested());
+        // No await from here to the radio change: the hold read is the one in force then.
+        policy.set_held(SLOTS.is_held());
         match policy.poll(now_ms()) {
             Action::ApplyRadio(radio) => match apply_radio(&mut controller, radio, &creds) {
                 Ok(()) => {
@@ -634,6 +682,11 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
                 }
                 Err(e) => {
                     warn!("wifi: radio configuration {:?} refused: {:?}", radio, e);
+                    // The station's configuration is applied at once.
+                    if policy.radio_refused(now_ms()) {
+                        warn!("wifi: access from the board dropped");
+                        continue;
+                    }
                     gate.radio_retry_started();
                     scan.publish_idle(false);
                     join.publish_idle(false);
@@ -659,6 +712,15 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
             Action::Wait => {
                 if let Some(n) = scan.take_request() {
                     serve_scan(&mut controller, &mut gate, scan, join, n).await;
+                    // Its handler has not run yet: the radio change of a request that waited for
+                    // the scan would cut the answer.
+                    if ACCESS_REQUEST.signaled() {
+                        let grace = async {
+                            Timer::after(SCAN_ANSWER_GRACE).await;
+                            true
+                        };
+                        scan.refusing_meanwhile(pin!(grace)).await;
+                    }
                 } else if let Some(take) = take_join(join, &mut gate, &creds) {
                     // A refused take was answered from the slot: nothing runs.
                     if let Take::Run { n, via_station } = take {
@@ -680,7 +742,7 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
                         rssi_due_ms = 0;
                     }
                 } else {
-                    wait(
+                    access = wait(
                         &controller,
                         &mut policy,
                         &mut rssi_due_ms,

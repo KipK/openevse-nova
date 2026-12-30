@@ -39,6 +39,7 @@ fn main() {
     }
     select_led_driver();
     select_rfid_driver();
+    select_button_driver();
     export_version();
     if let Err(message) = generate_assets() {
         panic!("\n\nembedded UI assets: {message}\n");
@@ -135,6 +136,15 @@ fn select_rfid_driver() {
     println!("cargo:rustc-check-cfg=cfg(rfid_driver)");
     if feature("esp32") && !feature("emu-console-uart0") {
         println!("cargo:rustc-cfg=rfid_driver");
+    }
+}
+
+/// `cfg(button_driver)`: the image reads the board's button on GPIO0 (`m4-physical-recovery` D1),
+/// by the rule of [`select_rfid_driver`]. The other test images take a simulated level.
+fn select_button_driver() {
+    println!("cargo:rustc-check-cfg=cfg(button_driver)");
+    if feature("esp32") && !feature("emu-console-uart0") {
+        println!("cargo:rustc-cfg=button_driver");
     }
 }
 

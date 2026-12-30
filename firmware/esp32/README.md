@@ -21,6 +21,13 @@ Every classic ESP32 image for hardware (release and bench test) owns I2C0 and th
 reader (`POST /debug/rfid`), an `esp32s3` release image none. The console says `rfid: badge presented, known: B`
 (never a number), `rfid: the reader failed: ...` after 10 s without a completed poll and `rfid: the reader answers`.
 
+Board button (`src/button.rs`, change `m4-physical-recovery`): GPIO0, pressed = low, pull-up, sampled every 20 ms
+by the `button` task. Every classic ESP32 image for hardware reads the pin (`cfg(button_driver)`, `build.rs`),
+configured after start; the `esp32s3` and `emu` test images have a simulated level (`POST /debug/button
+{"hold_ms": n}`), and `POST /debug/ap-window {"s":5..=300}` shortens the 300 s of the access point it opens. A hold
+of 2 to 10 s asks for that access point. The console says `button: access point asked`, then
+`wifi: access from the board`. The longer gesture (factory reset) is recognised and only logged.
+
 Status LEDs (`src/status_led.rs`, change `m4-status-led`): every image runs the `led` task (what it shows is
 `evse_core::status_led`); only the hardware release image drives the 14 WS2812 on GPIO17 through the RMT
 (`cfg(led_driver)`, `build.rs`), since `esp32s3` and `emu` images have RAPI on that pin. Test images log

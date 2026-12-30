@@ -1,7 +1,8 @@
 //! L1: the Wi-Fi link policy (design D10, task 4.1, spec `network`), driven the way the firmware's
 //! `wifi` task drives it.
 use config::wifi::{
-    Action, Radio, WifiPolicy, AP_FALLBACK_MS, STA_AP_CLIENT_RETRY_MS, STA_BACKOFF_MAX_MS,
+    Action, Radio, WifiPolicy, ACCESS_REQUEST_MAX_AGE_MS, AP_FALLBACK_MS, AP_WINDOW_MS,
+    SETUP_RESTART_MS, STA_AP_CLIENT_RETRY_MS, STA_BACKOFF_MAX_MS,
 };
 
 /// Take the radio configuration the policy asks for first and report it applied.
@@ -233,6 +234,9 @@ enum Step {
     ClientLeaves,
     Loss,
     RadioRefused,
+    /// A request from the board, made that long ago.
+    BoardAsks(u16),
+    Held(bool),
 }
 
 mod invariants {
@@ -248,6 +252,8 @@ mod invariants {
             Just(Step::ClientLeaves),
             Just(Step::Loss),
             Just(Step::RadioRefused),
+            (0u16..40_000).prop_map(Step::BoardAsks),
+            any::<bool>().prop_map(Step::Held),
         ]
     }
 
@@ -263,6 +269,7 @@ mod invariants {
             let mut p = WifiPolicy::new(0, has_ssid);
             let mut now = 0u64;
             let mut connecting = false;
+            let mut held = false;
             for s in steps {
                 match s {
                     Step::Advance(ms) => now += u64::from(ms),
@@ -277,8 +284,16 @@ mod invariants {
                     Step::ClientJoins => p.ap_client_joined(),
                     Step::ClientLeaves => p.ap_client_left(),
                     Step::Loss => p.station_failed(now),
+                    // As the task asks: between operations, and not while held.
+                    Step::BoardAsks(age) if !connecting && !held => {
+                        let age = u64::from(age);
+                        let taken = p.open_ap_window(now.saturating_sub(age), now);
+                        prop_assert_eq!(taken, now.min(age) <= ACCESS_REQUEST_MAX_AGE_MS);
+                    }
+                    Step::Held(h) => held = h,
                     _ => {}
                 }
+                p.set_held(held);
                 let radio_refused = matches!(s, Step::RadioRefused);
                 match p.poll(now) {
                     Action::Connect => {
@@ -289,11 +304,18 @@ mod invariants {
                         if !has_ssid {
                             prop_assert_eq!(r, Radio::ApAndStation);
                         }
-                        if !radio_refused {
+                        if radio_refused {
+                            p.radio_refused(now);
+                        } else {
                             p.radio_applied();
                         }
                     }
-                    Action::Wait => {}
+                    Action::Wait => {
+                        // No busy loop: what the task sleeps to is ahead.
+                        if let Some(due) = p.next_deadline_ms() {
+                            prop_assert!(due > now, "deadline {} at {}", due, now);
+                        }
+                    }
                 }
                 if p.ap_up() {
                     prop_assert_eq!(p.radio(), Radio::ApAndStation);
@@ -316,4 +338,228 @@ fn missed_leaves_cannot_grow_the_client_count_past_the_radio_cap() {
     assert_eq!(p.ap_clients(), config::wifi::AP_MAX_CLIENTS);
     p.ap_client_left();
     assert_eq!(p.ap_clients(), config::wifi::AP_MAX_CLIENTS - 1);
+}
+
+// The temporary access from the board (`m4-physical-recovery` design D2).
+
+/// A configured unit with its station connected at `now`, radio applied.
+fn connected(now: u64) -> WifiPolicy {
+    let mut p = WifiPolicy::new(0, true);
+    apply_radio(&mut p, 0, Radio::StationOnly);
+    assert_eq!(p.poll(0), Action::Connect);
+    p.station_connected(now);
+    p
+}
+
+/// The board asks at `now`; the radio takes the access point and the station reconnects.
+fn open_and_reconnect(p: &mut WifiPolicy, now: u64) {
+    assert!(p.open_ap_window(now, now));
+    apply_radio(p, now, Radio::ApAndStation);
+    assert_eq!(p.poll(now), Action::Connect);
+    p.station_connected(now + 1_000);
+}
+
+/// Nothing is due just before `end`, and the access point stops at `end`.
+fn closes_at(p: &mut WifiPolicy, end: u64) {
+    assert_eq!(p.poll(end - 1), Action::Wait);
+    assert_eq!(p.next_deadline_ms(), Some(end));
+    apply_radio(p, end, Radio::StationOnly);
+}
+
+#[test]
+fn scenario_physical_access_with_the_station_connected() {
+    let mut p = connected(100);
+    assert!(p.open_ap_window(10_000, 10_000));
+    // The mode change drops the station: it reconnects at once, and the access point stays.
+    assert!(!p.station_up());
+    apply_radio(&mut p, 10_000, Radio::ApAndStation);
+    assert_eq!(p.poll(10_000), Action::Connect);
+    p.station_connected(12_000);
+    assert!(p.station_up() && p.ap_up());
+    closes_at(&mut p, 10_000 + AP_WINDOW_MS);
+}
+
+#[test]
+fn scenario_expiry_with_a_healthy_station() {
+    let mut p = connected(100);
+    open_and_reconnect(&mut p, 10_000);
+    // Another request 250 s later moves the end; the radio is left as it is.
+    assert!(p.open_ap_window(260_000, 260_000));
+    assert_eq!(p.poll(260_000), Action::Wait);
+    assert!(p.station_up());
+    assert_eq!(p.poll(10_000 + AP_WINDOW_MS), Action::Wait);
+    p.ap_client_joined();
+    closes_at(&mut p, 260_000 + AP_WINDOW_MS);
+    // The station reconnects, and nothing restarts the unit.
+    assert!(!p.station_up());
+    assert_eq!(p.ap_clients(), 0);
+    assert_eq!(p.restart_due_ms(), None);
+    assert_eq!(p.poll(260_000 + AP_WINDOW_MS), Action::Connect);
+    p.station_connected(262_000 + AP_WINDOW_MS);
+    assert!(p.station_up() && !p.ap_up());
+    assert_eq!(p.next_deadline_ms(), None);
+}
+
+#[test]
+fn a_station_that_reconnects_inside_the_window_keeps_the_access_point() {
+    let mut p = connected(100);
+    open_and_reconnect(&mut p, 10_000);
+    for loss in [20_000, 200_000] {
+        p.station_failed(loss);
+        assert_eq!(p.poll(loss), Action::Connect);
+        p.station_connected(loss + 1_000);
+        assert_eq!(p.poll(loss + 1_000), Action::Wait);
+        assert!(p.ap_up() && p.station_up());
+    }
+}
+
+#[test]
+fn scenario_network_still_absent() {
+    let mut p = connected(100);
+    assert!(p.open_ap_window(10_000, 10_000));
+    apply_radio(&mut p, 10_000, Radio::ApAndStation);
+    let mut changes = Vec::new();
+    let (starts, now) = run_failing(
+        &mut p,
+        10_000,
+        10_000 + AP_WINDOW_MS + 30_000,
+        500,
+        &mut changes,
+    );
+    assert!(changes.is_empty(), "the access point stays up: {changes:?}");
+    assert!(starts.len() > 10, "the station retries go on");
+    // It stops once the station connects.
+    let now = now.max(p.next_deadline_ms().unwrap());
+    assert_eq!(p.poll(now), Action::Connect);
+    p.station_connected(now + 500);
+    apply_radio(&mut p, now + 500, Radio::StationOnly);
+}
+
+#[test]
+fn scenario_no_stored_network() {
+    let mut p = WifiPolicy::new(0, false);
+    apply_radio(&mut p, 0, Radio::ApAndStation);
+    assert!(p.open_ap_window(1_000, 1_000));
+    assert_eq!(p.poll(1_000), Action::Wait, "no radio change");
+    assert_eq!(p.next_deadline_ms(), Some(1_000 + AP_WINDOW_MS));
+    assert_eq!(p.poll(1_000 + AP_WINDOW_MS), Action::Wait);
+    assert!(p.ap_up());
+    assert_eq!(
+        p.next_deadline_ms(),
+        None,
+        "no busy loop on the ended window"
+    );
+}
+
+#[test]
+fn the_fallback_access_point_asked_again_from_the_board() {
+    // The station has been absent for a minute: the access point is already up.
+    let mut p = WifiPolicy::new(0, true);
+    apply_radio(&mut p, 0, Radio::StationOnly);
+    let mut changes = Vec::new();
+    let (_, now) = run_failing(&mut p, 0, 70_000, 500, &mut changes);
+    assert_eq!(changes, [(AP_FALLBACK_MS, Radio::ApAndStation)]);
+    assert!(p.open_ap_window(now, now));
+    let next = p.next_deadline_ms().unwrap().max(now);
+    assert_eq!(p.poll(next), Action::Connect, "no radio change");
+    // The station comes back inside the window: the access point stays until its end.
+    p.station_connected(next + 500);
+    assert!(p.ap_up() && p.station_up());
+    closes_at(&mut p, now + AP_WINDOW_MS);
+}
+
+#[test]
+fn scenario_end_during_an_upload_waits() {
+    let mut p = connected(100);
+    open_and_reconnect(&mut p, 10_000);
+    let end = 10_000 + AP_WINDOW_MS;
+    p.set_held(true);
+    for now in [end, end + 1_000, end + 2_000] {
+        assert_eq!(
+            p.poll(now),
+            Action::Wait,
+            "the radio does not change at {now}"
+        );
+        // Looked at again a second later, never in a busy loop.
+        assert_eq!(p.next_deadline_ms(), Some(now + 1_000));
+        assert!(p.ap_up() && p.station_up());
+    }
+    // A loss and a reconnection under the hold keep the access point too.
+    p.station_failed(end + 2_100);
+    assert_eq!(p.poll(end + 2_100), Action::Connect);
+    p.station_connected(end + 2_600);
+    assert!(p.ap_up() && p.station_up());
+    p.set_held(false);
+    closes_at(&mut p, end + 3_000);
+}
+
+#[test]
+fn scenario_successful_setup_join_inside_the_window() {
+    let mut p = connected(100);
+    open_and_reconnect(&mut p, 10_000);
+    let joined = 10_000 + 280_000;
+    p.join_succeeded(joined);
+    assert_eq!(p.poll(10_000 + AP_WINDOW_MS), Action::Wait);
+    assert!(p.ap_up() && p.station_up(), "kept until the setup restart");
+    let due = joined + SETUP_RESTART_MS;
+    assert_eq!(p.restart_due_ms(), Some(due));
+    assert_eq!(p.next_deadline_ms(), Some(due));
+    assert!(p.take_restart_due(due).is_some());
+}
+
+#[test]
+fn a_request_that_waited_too_long_is_dropped() {
+    let mut p = connected(100);
+    let now = 100_000;
+    assert!(!p.open_ap_window(now - ACCESS_REQUEST_MAX_AGE_MS - 1, now));
+    assert_eq!(p.poll(now), Action::Wait);
+    assert!(p.station_up() && !p.ap_up());
+    assert_eq!(p.next_deadline_ms(), None);
+    assert!(p.open_ap_window(now - ACCESS_REQUEST_MAX_AGE_MS, now));
+    // From the time it is applied, not from the time it was asked.
+    apply_radio(&mut p, now, Radio::ApAndStation);
+    assert_eq!(p.poll(now), Action::Connect);
+    p.station_connected(now);
+    closes_at(&mut p, now + AP_WINDOW_MS);
+}
+
+#[test]
+fn a_refused_radio_restores_the_station_and_drops_the_request() {
+    let mut p = connected(100);
+    assert!(p.open_ap_window(10_000, 10_000));
+    assert_eq!(p.poll(10_000), Action::ApplyRadio(Radio::ApAndStation));
+    assert!(p.radio_refused(10_000), "a restore to apply at once");
+    // The station's configuration is applied again although it was the last one applied: the
+    // refusal left the driver stopped.
+    apply_radio(&mut p, 10_000, Radio::StationOnly);
+    assert_eq!(p.poll(10_000), Action::Connect);
+    p.station_connected(11_000);
+    assert!(p.station_up() && !p.ap_up());
+    assert_eq!(p.next_deadline_ms(), None, "no window left");
+    // A second refusal, of the restore, is the ordinary one.
+    assert!(!p.radio_refused(12_000));
+    assert_eq!(p.poll(12_000), Action::ApplyRadio(Radio::StationOnly));
+}
+
+#[test]
+fn a_refused_radio_without_a_stored_network_is_asked_again() {
+    let mut p = WifiPolicy::new(0, false);
+    assert!(p.open_ap_window(0, 0));
+    assert!(!p.radio_refused(0));
+    assert_eq!(p.poll(5_000), Action::ApplyRadio(Radio::ApAndStation));
+}
+
+#[test]
+fn the_window_length_of_a_test_image_is_never_longer() {
+    let mut p = connected(100);
+    p.set_ap_window_ms(5_000);
+    open_and_reconnect(&mut p, 10_000);
+    closes_at(&mut p, 15_000);
+    p.set_ap_window_ms(u64::MAX);
+    assert!(p.open_ap_window(20_000, 20_000));
+    assert_eq!(p.next_deadline_ms(), Some(0));
+    apply_radio(&mut p, 20_000, Radio::ApAndStation);
+    assert_eq!(p.poll(20_000), Action::Connect);
+    p.station_connected(20_000);
+    assert_eq!(p.next_deadline_ms(), Some(20_000 + AP_WINDOW_MS));
 }
