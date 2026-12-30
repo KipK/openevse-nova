@@ -95,8 +95,10 @@ Residual risks: plain HTTP on the local network with no replay protection, and a
 
 ## 7. Owner hardware checks
 
-- [ ] 7.1 [L3] On the owner's test charger, verify real meter signs, voltage, regular HTTP reports with MQTT disabled, sender loss and recovery at the configured fallback. Record the observed limits, timings and heap with MQTT re-enabled.
-- [ ] 7.2 [L3] Verify car data, SOC target, repeated pre-plug sample and reconnect with the owner's vehicle. Confirm token replacement and reboot with the owner's automation, recording no secret.
+- [x] 7.1 [L3] On the owner's test charger, verify real meter signs, voltage, regular HTTP reports with MQTT disabled, sender loss and recovery at the configured fallback. Record the observed limits, timings and heap with MQTT re-enabled.
+- [x] 7.2 [L3] Verify car data, SOC target, repeated pre-plug sample and reconnect with the owner's vehicle. Confirm token replacement and reboot with the owner's automation, recording no secret.
+
+  2026-12-30: the owner reports 7.1 and 7.2 tested and fine. They gave no figures, so the timings and the heap are not recorded here.
 
 ## Workflow follow-up
 

@@ -6,8 +6,8 @@ Defines the values of the car that Nova reads over MQTT: state of charge, range,
 
 ## Requirements
 
-### Requirement: Four optional vehicle topics
-Nova SHALL read the state of charge in %, the range in km or in miles, the remaining charge time in s and the car's own charge limit in %, each from its own MQTT topic, as a raw number parsed like a measurement. Each topic SHALL be optional and independent of the others. The unit of the range SHALL be the one chosen with the topics, and Nova SHALL convert none.
+### Requirement: Four optional vehicle inputs
+Nova SHALL read the state of charge in %, the range in km or in miles, the remaining charge time in s and the car's own charge limit in %, each from a raw MQTT number parsed like a measurement or an HTTP report. Each input SHALL be optional and independent of the others. The unit of the range SHALL be the one chosen for that input, and Nova SHALL convert none.
 
 #### Scenario: State of charge only
 - **WHEN** only the state of charge topic is set and `62.4` arrives on it
@@ -18,11 +18,11 @@ Nova SHALL read the state of charge in %, the range in km or in miles, the remai
 - **THEN** the range is 187 mi in every client
 
 #### Scenario: No topic
-- **WHEN** no vehicle topic is set
+- **WHEN** no vehicle source is set
 - **THEN** no vehicle value, no vehicle limit and no vehicle entity is offered
 
 ### Requirement: A vehicle value is available for 24 hours
-A vehicle value SHALL be available while its latest message is a number in range and was received at most 86400 s ago. The ranges SHALL be 0 to 100 % for the state of charge and the car's limit, 0 to 2000 km or mi for the range, and 0 to 604800 s for the remaining time. Any other message SHALL make the value unavailable at once. Unplugging SHALL make no value unavailable.
+A vehicle value SHALL be available while its latest accepted reading is a number in range and was received at most 86400 s ago. The ranges SHALL be 0 to 100 % for the state of charge and the car's limit, 0 to 2000 km or mi for the range, and 0 to 604800 s for the remaining time. An MQTT payload error, invalid MQTT value or accepted HTTP null SHALL make the value unavailable at once. Unplugging SHALL make no value unavailable.
 
 #### Scenario: Sleeping car
 - **WHEN** the last state of charge, `62`, arrived 20 h ago
@@ -43,6 +43,14 @@ A vehicle value SHALL be available while its latest message is a number in range
 #### Scenario: Car plugged in again
 - **WHEN** the state of charge is available, the car is unplugged and plugged in again
 - **THEN** it is still available
+
+#### Scenario: An HTTP sender loses SOC
+- **WHEN** a limit of 80 % is counting, the car reports 62 % by HTTP then sends `{"soc_pct":null}`
+- **THEN** the SOC becomes unavailable, the charge continues and the limit stays in force
+
+#### Scenario: Range reports alone
+- **WHEN** an HTTP SOC was last accepted 86401 s ago and range reports continue
+- **THEN** the SOC is unavailable and the range retains its own age
 
 ### Requirement: Vehicle settings leave the measurements alone
 A store of the vehicle settings SHALL make every vehicle value unavailable until a new message, and SHALL change no measurement reading, no received power limit, no voltage, and nothing that load shedding or solar charging worked out from them.
@@ -87,3 +95,14 @@ No missing, late, unreadable or out-of-range vehicle value SHALL pause a charge,
 #### Scenario: Broker lost
 - **WHEN** the MQTT session is lost during a charge with a limit of 80 % and load shedding off
 - **THEN** the charge goes on at the same current
+
+### Requirement: Vehicle time boundaries apply to HTTP
+An HTTP report SHALL count as live at its receipt time for the plug-in, remaining-time and session-limit rules. Eligibility SHALL require a live number strictly after the turn that detected plug-in, ignoring repeats of the pre-plug value until a different one arrives. A remaining time SHALL require a live update since the last start and count down only while charging.
+
+#### Scenario: Value from before plug-in
+- **WHEN** a car is connected after an HTTP report of 85 % and a limit of 80 % is set using the still available SOC
+- **THEN** neither the old value nor an immediate repeat of 85 % can reach the limit. A subsequent live 40 % followed by a live 80 % reaches it
+
+#### Scenario: Resume without a report
+- **WHEN** a car reports 3600 s during a charge, then the charge pauses and resumes
+- **THEN** no remaining time is available until another report for the new charge arrives

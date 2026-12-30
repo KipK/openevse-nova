@@ -236,7 +236,7 @@ The Wi-Fi password, the MQTT password and the installer PIN hash SHALL NOT appea
 - **THEN** the password field is rendered as "<redacted>"
 
 ### Requirement: Factory reset erases in a safe order
-A factory reset SHALL store mode Off, then erase the session history, then the energy meter, installer, user, system, MQTT, vehicle, RFID, access-point password and credentials records in that order, retrying a failed step until it succeeds (the history: 3 times at most), then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused meanwhile, and a step that keeps failing SHALL be reported.
+A factory reset SHALL store mode Off, then erase session history, energy meter, installer, user, system, MQTT, vehicle, RFID, input token, access-point password and credentials records in order, retrying until successful (at most 3 attempts for history), then restart Nova. An interrupted reset SHALL never leave a unit commissioned and unclaimed, nor charge once mode Off is stored. User commands SHALL be refused meanwhile, and a step that keeps failing SHALL be reported.
 
 #### Scenario: Reset interrupted after mode Off is stored
 - **WHEN** power is lost after the Off user record is stored and before the installer record is erased
@@ -252,7 +252,7 @@ A factory reset SHALL store mode Off, then erase the session history, then the e
 
 #### Scenario: Reset completed
 - **WHEN** a factory reset completes
-- **THEN** no record exists, the unit is unclaimed, the energy meter reads 0 Wh, MQTT is disabled, no vehicle topic is set, and no charge is requested until commissioning
+- **THEN** no record exists, the unit is unclaimed, the energy meter reads 0 Wh, MQTT is disabled, no input token or input source is set, and no charge is requested until commissioning
 
 #### Scenario: Meter erased by the reset
 - **WHEN** a factory reset completes on a unit whose meter held 1235000 Wh
@@ -444,7 +444,7 @@ A change of the installer limits SHALL keep the shedding settings, and a change 
 - **THEN** they are refused as limits not set and nothing is stored, and they are accepted once the installer has stored the limits with a phase count
 
 ### Requirement: MQTT connection and measurement settings do not overwrite each other
-The MQTT settings SHALL have two parts, stored together: the connection (enabled, host, port, protocol, client id, user, password, base topic, the "Home Assistant" and "accept commands" options) and the measurements (the topics, the dynamic power limit included, and the retained-values option). A store of one part SHALL keep the other part exactly as stored. A store of either part SHALL be a change of the MQTT settings.
+The MQTT settings SHALL have two parts, stored together: the connection (enabled, host, port, protocol, client id, user, password, base topic, the "Home Assistant" and "accept commands" options) and the measurements (the HTTP selections, topics including the dynamic power limit, and the retained-values option). A store of one part SHALL keep the other part exactly as stored. A store of either part SHALL be a change of the MQTT settings.
 
 #### Scenario: Connection stored
 - **WHEN** six topics and "use retained values" on are stored, and the installer stores another broker host
@@ -735,7 +735,7 @@ The MQTT record SHALL hold the options "Home Assistant" and "accept commands", b
 - **THEN** both are on, and every topic and connection setting is unchanged
 
 ### Requirement: The vehicle topics have their own record
-The four vehicle topics and the unit of the range SHALL be stored in a record of their own. An absent or unreadable record SHALL read as no vehicle topic, in km, and SHALL change no other setting. A store SHALL be kept across restarts and updates.
+The four vehicle topics, HTTP selections and the unit of the range SHALL be stored in a record of their own. An absent or unreadable record SHALL read as no vehicle source, in km, and SHALL change no other setting. A store SHALL be kept across restarts and updates.
 
 #### Scenario: Longest topics
 - **WHEN** four vehicle topics of 52 bytes are stored and Nova restarts
@@ -898,3 +898,52 @@ In "recovery required", a factory reset SHALL follow the order of "Factory reset
 #### Scenario: Power cut during the reset
 - **WHEN** the credentials record is missing or damaged, and power is lost after any step of the reset
 - **THEN** after restart either no record is left and the unit is unclaimed, or no PIN can be set and a new gesture completes the reset
+
+### Requirement: Source choices survive upgrades
+The source selection SHALL be a fixed part of each new measurement and vehicle record version, stored atomically with the corresponding topics. Earlier records SHALL select MQTT for nonempty topics and no source otherwise. A missing or unreadable record SHALL enable no HTTP input of its group. No settings rewrite SHALL occur on boot or confirmation alone.
+
+#### Scenario: An existing installation
+- **WHEN** a unit with all eight topics stored and four vehicle topics upgrades
+- **THEN** all topics, units and options remain unchanged and no HTTP input is enabled
+
+#### Scenario: Interrupted switch
+- **WHEN** power fails during a change from a grid power topic to HTTP
+- **THEN** on reboot the complete old or new selection applies, no previous reading survives and both sources can never be active together
+
+#### Scenario: Damaged choices
+- **WHEN** a stored measurement record encodes a topic and HTTP for one input, or unknown source bits
+- **THEN** the record is unreadable, the MQTT configuration warning applies and required missing inputs trigger fallback
+
+### Requirement: Token changes are stored before they count
+A successful response to an issue or a revocation SHALL follow durable commit. A failed replacement with the old record intact SHALL preserve the previous authorization. A revocation SHALL refuse the token at once, even when its store fails. A store that cannot be read back SHALL be reported as failed. An unreadable verifier SHALL NOT block the mark of a new image, and the status SHALL then read not configured. A revocation without a stored record SHALL write nothing.
+
+#### Scenario: Failed replacement
+- **WHEN** the write of a new verifier fails and the old record is intact
+- **THEN** the answer is an error without a secret, and the old token still works
+
+#### Scenario: Revocation that cannot be stored
+- **WHEN** the installer revokes the token while the storage is read-only
+- **THEN** the answer is 503 `storage_error`, the token is refused at once and until the next restart, and the status still reads configured
+
+#### Scenario: Store that cannot be read back
+- **WHEN** the storage becomes read-only during the store of a new verifier
+- **THEN** the answer is 503 `storage_error` without a secret, and no token is accepted until the next restart
+
+#### Scenario: Update with a damaged verifier
+- **WHEN** a new image starts with an unreadable verifier
+- **THEN** the image is marked valid like any other, no report is accepted and the status reads not configured
+
+### Requirement: The verifier has its own record
+Only a verifier SHALL be persisted in a separate record. An absent, corrupt, regressed or unknown record SHALL disable input authorization without changing PIN access, unless the damage makes the whole storage unreadable (`config-storage`). No older secret SHALL regain access after a completed revocation or replacement, through a power cut or a single flipped bit.
+
+#### Scenario: Damage after rotation
+- **WHEN** the data of the current verifier, the last item written, becomes unreadable after replacement and an older one remains on flash
+- **THEN** neither secret works and the installer can still log in
+
+#### Scenario: Power loss at rotation
+- **WHEN** power fails during replacement
+- **THEN** only the previous or the new complete verifier can apply at boot, never both
+
+#### Scenario: Unconfirmed image
+- **WHEN** the running update has yet to be confirmed
+- **THEN** source edits and token mutations are refused as `image_not_confirmed` and no new record kind, version or tombstone is introduced before possible rollback

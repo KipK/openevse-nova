@@ -641,7 +641,7 @@ The state SHALL include `shedding`: `state` (`off`, `active`, `fallback`), the `
 - **THEN** it validates against `api/openapi.yaml` without a change of `api_version`
 
 ### Requirement: Installer measurements resource reports topics and readings
-With an installer session, `GET /api/v1/installer/measurements` SHALL return the topic of each measurement (empty when not set), `use_retained`, `mqtt_state` (the connection state of the MQTT resource) and, in `readings`, per measurement the latest reading (`value_milli` or `error`, with `age_ms` and `retained`), or null when nothing arrived since the start or the last change of the MQTT settings. Without an installer session the request SHALL be refused.
+With an installer session, `GET /api/v1/installer/measurements` SHALL return `http_inputs`, the topic of each measurement (empty when not set), `use_retained`, `mqtt_state` (the connection state of the MQTT resource) and, in `readings`, per measurement the latest reading (`value_milli` or `error`, with `age_ms` and `retained`), or null when nothing arrived since the start or the last change of the MQTT settings. Without an installer session the request SHALL be refused.
 
 #### Scenario: Reading shown with its age
 - **WHEN** the L1 reading is 12000, received 3000 ms ago from a live message
@@ -664,7 +664,7 @@ With an installer session, `GET /api/v1/installer/measurements` SHALL return the
 - **THEN** the request is refused like the other installer routes, no topic is returned and nothing is stored
 
 ### Requirement: Installer measurements resource stores topics
-With an installer session, `PUT /api/v1/installer/measurements` SHALL validate and store the topics and `use_retained` in one write, apply them without a restart, and answer the resource as stored. An empty topic SHALL clear it. An absent dynamic power limit topic SHALL keep the stored one, and an absent `use_retained` SHALL store false.
+With an installer session, `PUT /api/v1/installer/measurements` SHALL validate and store `http_inputs`, the topics and `use_retained` in one write, apply them without a restart, and answer the resource as stored. An empty topic SHALL clear it. An absent dynamic power limit topic SHALL keep the stored one, and an absent `use_retained` SHALL store false.
 
 #### Scenario: Topic stored
 - **WHEN** an installer session PUTs a new grid power topic
@@ -962,19 +962,23 @@ A session limit by state of charge or range SHALL answer 409, `vehicle_value_una
 - **THEN** the response is 409 with code "vehicle_value_unavailable" and the limit in force is unchanged
 
 ### Requirement: State reports the vehicle values
-The state SHALL carry `vehicle`: `null` without a vehicle topic, otherwise an object with a member per topic set, `soc_pct`, `range_km` or `range_mi`, `charge_time_left_s`, `charge_limit_pct`, each a whole number rounded down or `null` when not available. `soc_age_s` and `range_age_s` SHALL come with the first two, `null` when the value is retained or not available.
+The state SHALL carry `vehicle`: `null` without a vehicle source, otherwise an object with a member per configured source, `soc_pct`, `range_km` or `range_mi`, `charge_time_left_s`, `charge_limit_pct`, each a whole number rounded down or `null` when not available. `soc_age_s` and `range_age_s` SHALL come with the first two, `null` when the value is retained or not available.
 
 #### Scenario: Two topics
 - **WHEN** the state of charge and range topics are set in km, `62.4` arrived 30 s ago and nothing arrived on the range
 - **THEN** the state holds {"soc_pct": 62, "range_km": null, "soc_age_s": 30, "range_age_s": null}
 
 #### Scenario: No topic
-- **WHEN** no vehicle topic is set
+- **WHEN** no vehicle source is set
 - **THEN** `vehicle` is `null`
 
 #### Scenario: Value lost
 - **WHEN** the state of charge stops being available
 - **THEN** every stream client receives, within 1000 ms, a state where `soc_pct` is `null`
+
+#### Scenario: An HTTP source with MQTT off
+- **WHEN** only SOC is configured by HTTP, no value has arrived and MQTT is off
+- **THEN** the state and WebSocket both carry `{"soc_pct":null,"soc_age_s":null}` in `vehicle`
 
 ### Requirement: Time alone sends no vehicle state
 An age that grows and a remaining charge time that elapses SHALL cause no stream message by themselves. The end of the remaining time, or a message that moves its expected end, SHALL.
@@ -984,7 +988,7 @@ An age that grows and a remaining charge time that elapses SHALL cause no stream
 - **THEN** the stream carries no state because of the vehicle values, and the next state sent holds 3600 s less the time elapsed
 
 ### Requirement: Installer vehicle resource
-With an installer session, `GET /api/v1/installer/vehicle` SHALL return the four topics (empty when not set), `range_unit` (`km` or `mi`), `mqtt_state`, `readings` as in `installer/measurements`, and in `refused` the topics that the broker refused in this session. `PUT` SHALL validate and store the topics and the unit in one write, apply them without a restart, and answer the resource as stored. Without an installer session both SHALL be refused.
+With an installer session, `GET /api/v1/installer/vehicle` SHALL return `http_inputs`, the four topics (empty when not set), `range_unit` (`km` or `mi`), `mqtt_state`, `readings` as in `installer/measurements`, and in `refused` the topics that the broker refused in this session. `PUT` SHALL validate and store `http_inputs`, the topics and the unit in one write, apply them without a restart, and answer the resource as stored. Without an installer session both SHALL be refused.
 
 #### Scenario: Topics stored
 - **WHEN** an installer puts a state of charge topic and the unit `mi`
@@ -1295,3 +1299,40 @@ The state of the charger and its stream SHALL carry `vehicle_wake`: null, `wakin
 #### Scenario: Options off
 - **WHEN** both options are off
 - **THEN** `vehicle_wake` is null
+
+### Requirement: Source selection in installer resources
+On installer measurements and vehicle resources, `http_inputs` SHALL list the keys of `readings` supplied over HTTP, in the order of the resource. A PUT replaces that set when present, preserving it when omitted. The list SHALL contain unique reading names of that resource only. Each listed key SHALL have an empty topic. Any other key uses its nonempty MQTT topic or has no source. Selection SHALL work before a token is issued. No automatic failover is permitted.
+
+#### Scenario: Different sources
+- **WHEN** `http_inputs` contains `grid_power` and `grid_current_l1`, both topics are empty and the voltage topic is `meter/v`
+- **THEN** both measurements accept HTTP, voltage accepts only MQTT and other empty rows are disabled
+
+#### Scenario: Existing client
+- **WHEN** a client omits `http_inputs` and leaves the topic of a selected HTTP input empty
+- **THEN** that input remains on HTTP, including when its optional topic field is omitted
+
+#### Scenario: Move to MQTT
+- **WHEN** a vehicle PUT replaces `["soc"]` with `[]` and sets `soc_topic` to `car/battery`
+- **THEN** the old SOC disappears and only the new topic can supply SOC
+
+#### Scenario: Invalid list
+- **WHEN** a client supplies an unknown or duplicate name, or a nonempty topic for a selected HTTP quantity after merging omitted fields
+- **THEN** Nova answers 422 `invalid_field` naming `http_inputs` and leaves all settings and readings untouched
+
+### Requirement: Diagnostics identify the source
+Both resources SHALL report the latest HTTP sample using the existing `value_milli` or `error`, `age_ms` and `retained:false` shape. A report of null SHALL appear as the error `unavailable`. The reading itself SHALL be null before any report. Connection status and subscription refusals SHALL refer only to MQTT.
+
+#### Scenario: No broker
+- **WHEN** battery power comes by HTTP and the broker is disabled
+- **THEN** the latest battery value and age are present, `mqtt_state` is `disabled` and there is no subscription failure for this quantity
+
+### Requirement: Installer token management
+GET /api/v1/installer/input-token SHALL return only `{"configured":true}` or `{"configured":false}`. POST to that path with `action` equal to `issue` or `revoke` and `current_pin` SHALL replace any token or remove it. Issue returns 200 with only `token` as 64 lower-case hex digits. Revocation returns 200 with `{"configured":false}`, including when absent. Access protection and PIN error precedence apply.
+
+#### Scenario: Busy or failed write
+- **WHEN** another mutation owns the writer or persistence fails with the previous record intact
+- **THEN** the response is respectively 503 `busy` or 503 `storage_error`, no secret is returned and the previous token status holds; after a failed revocation the token is refused all the same until the next restart
+
+#### Scenario: Forgotten token
+- **WHEN** the installer issues a second token then checks status
+- **THEN** the new secret appears only in the POST result and the GET reports only `configured` true

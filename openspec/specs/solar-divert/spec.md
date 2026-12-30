@@ -139,7 +139,7 @@ With the setting battery first, the aim SHALL be an export of 200 W. A home batt
 - **THEN** the aim is still an export of 200 W, and charging does not start with less than 1580 W of export on one phase
 
 ### Requirement: Battery first uses the battery power when it has it
-With battery first, the battery power SHALL be optional. When it is configured it SHALL be a needed input, and a discharge SHALL count as grid import.
+With battery first, the battery power SHALL be optional. When it is configured it SHALL be a needed input, and a discharge SHALL count as grid import. While grid power comes over HTTP, a battery power topic SHALL count as configured with MQTT disabled too.
 
 #### Scenario: No battery power
 - **WHEN** the setting is battery first and the battery power is not configured
@@ -152,6 +152,10 @@ With battery first, the battery power SHALL be optional. When it is configured i
 #### Scenario: Battery supplying the car
 - **WHEN** the battery power is configured, the vehicle draws 16000 mA and the battery reads +2500 W with the grid at 0 W
 - **THEN** the solar cap is 6000 mA at this reading and the hold starts
+
+#### Scenario: MQTT turned off with battery first
+- **WHEN** the setting is battery first, grid power comes over HTTP and battery power over MQTT, the grid reads -3000 W and the battery +3300 W, and MQTT is then disabled while the grid reports continue
+- **THEN** the solar cap stays at 0 mA with the reason that Nova waits for readings, and charging does not start
 
 ### Requirement: The solar cap falls at the next reading
 With the grid surplus, when a live reading shows more grid power than the aim, the solar cap SHALL fall in the same control turn to the current that this reading allows, and never below what the vehicle's highest current around the reading allows. One reading SHALL move the cap down once: neither time nor a message of another quantity SHALL apply it again.
@@ -169,7 +173,7 @@ With the grid surplus, when a live reading shows more grid power than the aim, t
 - **THEN** the cap does not fall below the value that the first reading allowed, unless the house load changes
 
 ### Requirement: Charging starts and rises only on a steady surplus
-The solar cap SHALL rise, and charging SHALL start, only on a live reading, and only to the lowest current that the readings allowed over the last 60 s, and since the reading before the newest one of each needed topic. A reading SHALL count until the next one of its topic arrives. No setting SHALL change this time.
+The solar cap SHALL rise, and charging SHALL start, only on a live reading, and only to the lowest current that the readings allowed over the last 60 s, and since the reading before the newest one of each needed input. A reading SHALL count until the next one of its input arrives. No setting SHALL change this time.
 
 #### Scenario: Short sunny spell
 - **WHEN** the export allows 10 A for 40 s, then nothing
@@ -185,14 +189,14 @@ The solar cap SHALL rise, and charging SHALL start, only on a live reading, and 
 
 #### Scenario: Two slow topics
 - **WHEN** grid power and battery power come every 75 s, the battery 2 s after the grid, and the export allows 10 A from one grid reading on
-- **THEN** the solar cap stays at 0 mA until each topic has sent two readings since
+- **THEN** the solar cap stays at 0 mA until each input has sent two readings since
 
 #### Scenario: Two good values after a slow low one
 - **WHEN** a meter that publishes on change shows no surplus, is quiet for 75 s, then shows 4000 W of surplus twice, 6 s apart, and goes on
 - **THEN** the solar cap does not rise before 60 s after the first of these values
 
 ### Requirement: Clouds hold the charge at 6 A
-When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading SHALL end the hold, once the newest one of each needed topic came at least 60 s after the first enough grid or solar power since the last reading that was not enough, or was missing. With a hold time of 0 s the cap SHALL be 0 mA at once, except in a doubt.
+When a reading shows that there is not enough sun for 6 A while Nova asks for a charge, the solar cap SHALL be 6000 mA for the hold time, then 0 mA. Only an enough reading SHALL end the hold, once the newest one of each needed input came at least 60 s after the first enough grid or solar power since the last reading that was not enough, or was missing. With a hold time of 0 s the cap SHALL be 0 mA at once, except in a doubt.
 
 #### Scenario: Cloud longer than the hold
 - **WHEN** the surplus falls to 0 during a charge at 16 A with a hold of 300 s
@@ -442,7 +446,7 @@ When a solar charge starts, the current in force, known from the controller, SHA
 - **THEN** `$FE` is sent after the dwell, and the charge starts at 6 A
 
 ### Requirement: Readings are judged once per control turn
-Nova SHALL judge the latest reading of each needed topic once per control turn. A bad value that a valid one replaced before the turn is not seen: the charge then rests on a valid value. Grid power and battery power received before the same turn SHALL count as one reading, dated by the grid power, also for the end of a hold.
+Nova SHALL judge the latest reading of each needed input, whether MQTT or HTTP, once per control turn. A bad value that a valid one replaced before the turn is not seen: the charge then rests on a valid value. Grid power and battery power received before the same turn SHALL count as one reading, dated by the grid power, also for the end of a hold.
 
 #### Scenario: Bad value replaced before the turn
 - **WHEN** a steady surplus of 3000 W is read every 10 s, and one `unavailable` is followed by a valid value before the next control turn
@@ -451,6 +455,14 @@ Nova SHALL judge the latest reading of each needed topic once per control turn. 
 #### Scenario: Both topics in one turn
 - **WHEN** with car first a hold runs, a grid power that shows a purchase and, 50 ms later, a battery power that makes up for it are read in the same control turn, and the surplus stays
 - **THEN** the 60 s that end the hold count from this grid power; read in two turns, they count from the next one
+
+#### Scenario: An HTTP batch during a hold
+- **WHEN** a single HTTP report supplies both grid and battery power during a solar hold
+- **THEN** the turn evaluates one combined observation and the batch cannot count twice toward recovery
+
+#### Scenario: Mixed feeds
+- **WHEN** car first needs battery power over MQTT and grid power over HTTP and only the grid reports continue
+- **THEN** grid updates never refresh the battery input and the normal missing-data hold and pause rules apply
 
 ### Requirement: Relay cycles are bounded
 A solar pause SHALL be followed by a start at least 60 s of steady surplus and the resume dwell later, so that charge starts are at most 40 per hour with a hold of 0 s and at most 10 per hour with a hold of 300 s, whatever the readings, missing or bad ones included.

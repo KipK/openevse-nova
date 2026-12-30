@@ -76,7 +76,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.3 MB today. That covers Wi-Fi
+- **Small and reproducible images.** The release image is about 1.4 MB today. That covers Wi-Fi
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates, load shedding, solar and
   scheduled charging, session limits, access by badge, and the history of the last charges.
@@ -304,7 +304,7 @@ features have also been checked in the emulator or on hardware.
 - [x] Settings stored field by field in flash, so that a new optional setting needs no conversion; checked on a dev board and on a test charger
 - [x] Vehicle data over MQTT (battery level, range, time left, the car's own limit), with a charge limit in state of charge or in range, km or miles ([guide](docs/en/vehicle.md)); checked with values sent by hand on a charger without a vehicle, not yet with a real vehicle
 - [x] Vehicles that fall asleep while they wait (optional): Nova briefly switches the signal to the car off when a charge does not start, and can charge for 30 s at plug-in; both off by default ([guide](docs/en/vehicle.md#charging-does-not-resume)); the short charge checked with a real vehicle on a test charger, the wake only with a simulated car
-- [ ] Meter and vehicle inputs over the HTTP API
+- [x] Meter and vehicle values over HTTP, without a broker: each value has its own source, MQTT or HTTP, and a token that can only send them ([guide](docs/en/home-meter.md#send-the-values-over-http)); checked in the emulator, and by the owner on a charger and with a vehicle
 - [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it
 
 **Hardware, interface and access**

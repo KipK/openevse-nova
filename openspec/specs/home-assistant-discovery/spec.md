@@ -170,14 +170,14 @@ Nova SHALL subscribe to the measurement topics before any other topic. It SHALL 
 - **THEN** a meter value is read within 3000 ms of the reconnection, and the worst gap between two RAPI frames stays below 2000 ms
 
 ### Requirement: Entities of the vehicle
-Nova SHALL announce `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left` and `vehicle_charge_limit` each only while its topic is set, `session_limit_soc` only while the state of charge topic is, and `session_limit_range` only while the range topic is. Their names SHALL be in English. With "accept commands" on, the two limits SHALL be numbers, 0 to 100 % by 1 and 0 to 1000 km or mi by 10, with 0 as "none"; with it off, sensors with the same key.
+Nova SHALL announce `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left` and `vehicle_charge_limit` each only while its MQTT or HTTP source is set, `session_limit_soc` only while the state of charge source is, and `session_limit_range` only while the range source is. Their names SHALL be in English. With "accept commands" on, the two limits SHALL be numbers, 0 to 100 % by 1 and 0 to 1000 km or mi by 10, with 0 as "none"; with it off, sensors with the same key.
 
 #### Scenario: State of charge only
-- **WHEN** only the state of charge topic is set
+- **WHEN** only the state of charge source is set
 - **THEN** the device has `vehicle_soc` and `session_limit_soc`, and none of the four others
 
 #### Scenario: Topic removed
-- **WHEN** the installer empties the range topic
+- **WHEN** the installer removes the range source
 - **THEN** within 30 s of the reconnection `vehicle_range` and `session_limit_range` are gone from Home Assistant
 
 #### Scenario: Unit changed
@@ -195,6 +195,10 @@ Nova SHALL announce `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left` a
 #### Scenario: Limit set from a dashboard
 - **WHEN** commands are accepted, the state of charge is available and the user sets `session_limit_soc` to 80
 - **THEN** the session limit is 80 %
+
+#### Scenario: The source changes
+- **WHEN** Home Assistant discovery is enabled and SOC changes from an MQTT topic to HTTP
+- **THEN** the SOC sensor and its session limit keep their unique IDs, show the normal unavailable or unset values until applicable and use the new source thereafter
 
 ### Requirement: Entities of the access by badge
 Nova SHALL announce the sensor `rfid` and the binary sensor `remote_start` only while a badge is required.
