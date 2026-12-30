@@ -7,6 +7,6 @@ Nova applique la plus basse des deux limites. **0 suspend la charge.**
 - **MQTT** : envoyez-la avec **retain: true**.
 - **HTTP** : envoyez-la une fois à chaque changement.
 
-Après un redémarrage ou un enregistrement de MQTT ou Mesures, seule la limite locale s’applique jusqu’au prochain message.
+Tant qu’aucune valeur n’arrive, aussi après un redémarrage ou un enregistrement de MQTT ou Mesures, la limite de puissance du **Délestage** s’applique.
 
 [Guide complet](../../fr/home-meter.md#limite-de-puissance-reçue)

@@ -395,10 +395,10 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
 
   const lost = () => ({
     connection: is('The MQTT settings were lost. Enter them again and save.', 'Les réglages MQTT ont été perdus. Saisissez-les à nouveau et enregistrez.'),
-    measurements: is('The measurement topics were lost. Enter them again, “Power limit received” too, and save.',
-      'Les topics de mesure ont été perdus. Saisissez-les à nouveau, « Limite de puissance reçue » comprise, puis enregistrez.'),
+    measurements: is('The measurement sources were lost. Choose them again, “Power limit received” too, and save.',
+      'Les sources des mesures ont été perdues. Choisissez-les à nouveau, « Limite de puissance reçue » comprise, puis enregistrez.'),
     connectionToo: is('The MQTT settings were lost too.', 'Les réglages MQTT ont été perdus aussi.'),
-    measurementsToo: is('The measurement topics were lost too.', 'Les topics de mesure ont été perdus aussi.'),
+    measurementsToo: is('The measurement sources were lost too.', 'Les sources des mesures ont été perdues aussi.'),
   });
   const empty = () => json(200, doc({ grid_power_topic: '', mqtt_state: 'disabled' }));
 

@@ -7,9 +7,15 @@
     disabled: boolean; invalid: boolean; hint?: string; saved: boolean; setHttp: (http: boolean) => void;
   } = $props();
   const endpoint = $derived(`POST ${location.origin}/api/v1/inputs/${kind}`);
-  // MQTT chosen with no topic yet, and the topic put aside by another choice: a save forgets both.
-  let picked = $derived.by(() => { void saved; return false; });
-  let aside = $derived.by(() => { void saved; return ''; });
+  // MQTT chosen with no topic yet, and the topic put aside by another choice: a successful save forgets both.
+  let picked = $state(false);
+  let aside = $state('');
+  // Only on a success: `saved` also falls back to false when the next save starts, which may be refused.
+  $effect(() => {
+    if (!saved) return;
+    picked = false;
+    aside = '';
+  });
   const source = $derived(http ? 'http' : topic || picked ? 'mqtt' : 'off');
 
   function choose(next: string) {

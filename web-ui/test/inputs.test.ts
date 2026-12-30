@@ -2,6 +2,8 @@
 // Readings sent over HTTP (change m3-http-inputs): the source of each value, and the token of the senders.
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import limitHelp from '../../docs/help/en/grid_power_limit.md?raw';
+import limitHelpFr from '../../docs/help/fr/grid_power_limit.md?raw';
 import App from '../src/App.svelte';
 import { setLang, t } from '../src/lib/i18n.svelte';
 import { quantities } from '../src/lib/mqtt';
@@ -148,10 +150,46 @@ describe.each(['en', 'fr'] as const)('readings over HTTP in Measurements (%s)', 
       'Facultatif, en W ou VA, envoyée à chaque changement.'));
     expect(rowText('grid_power_limit')).not.toMatch(/retain|retenu/);
     expect(page()).toContain(is('MQTT only.', 'MQTT seulement.'));
+    expect((lang === 'en' ? limitHelp : limitHelpFr).replaceAll('*', '')).toContain(is(
+      'Until a value arrives, also after a restart or a save of MQTT or Measurements, the power limit of Load shedding applies.',
+      'la limite de puissance du Délestage s’applique.'));
   });
 });
 
 describe('choosing a source', () => {
+  it('keeps what was put aside, and MQTT without a topic, through a refused save', async () => {
+    const stored = meterDoc({ grid_voltage_topic: 'm/v', mqtt_state: 'connected' });
+    fake.http.on('PUT', meters, json(200, stored), apiError(422, 'invalid_field', { field: 'grid_current_l1_topic' }));
+    await start({ hash: '#measurements', meter: stored });
+    await save();
+    await choose('grid_voltage', 'http');
+    await choose('grid_power', 'mqtt');
+    await save();
+    expect(source('grid_power').value).toBe('mqtt');
+    await choose('grid_voltage', 'mqtt');
+    expect(topic('grid_voltage')!.value).toBe('m/v');
+  });
+
+  it('keeps an HTTP choice through a refresh and a refused save', async () => {
+    fake.http.on('PUT', meters, apiError(422, 'invalid_field', { field: 'grid_power_topic' }));
+    await start({ hash: '#measurements' });
+    await choose('grid_power', 'http');
+    const reads = fake.http.sent('GET', meters).length;
+    await advance(6000);
+    expect(fake.http.sent('GET', meters).length).toBeGreaterThan(reads);
+    expect(source('grid_power').value).toBe('http');
+    await save();
+    expect(sent(meters).http_inputs).toEqual(['grid_power']);
+    expect(source('grid_power').value).toBe('http');
+  });
+
+  it('does not speak of the MQTT page on a row switched to HTTP', async () => {
+    await start({ hash: '#measurements', meter: meterDoc({ grid_power_topic: 'meter/power', mqtt_state: 'connected' }) });
+    expect(rowText('grid_power')).toContain('The MQTT page counts ignored messages.');
+    await choose('grid_power', 'http');
+    expect(rowText('grid_power')).not.toContain('MQTT page');
+  });
+
   it('scenario_from_mqtt_to_http: the topic is removed from the store and from the page', async () => {
     fake.http.on('PUT', meters, json(200, meterDoc({ http_inputs: ['grid_power'] })));
     await start({ hash: '#measurements', meter: meterDoc({ grid_power_topic: 'meter/power', mqtt_state: 'connected' }) });
@@ -368,11 +406,60 @@ describe('the token on Access', () => {
     nowhere();
   });
 
+  it('moves to the password, then to the new token, announced by its label', async () => {
+    fake.http.on('POST', tokenPath, json(200, { token: secret }));
+    await access(status(true));
+    await click('token.replace');
+    expect(document.activeElement!.id).toBe('token-pin');
+    await confirm();
+    const shown = document.activeElement!;
+    expect(shown.getAttribute('role')).toBe('group');
+    const named = document.getElementById(shown.getAttribute('aria-labelledby')!)!.textContent;
+    expect(named).toContain(t('token.once'));
+    expect(named).toContain(secret);
+  });
+
+  it('says that a token that cannot be stored was not saved', async () => {
+    fake.http.on('POST', tokenPath, apiError(503, 'storage_error'));
+    await access(status(false), status(false));
+    await click('token.create');
+    await confirm();
+    expect(card()).toContain(t('system.storage'));
+    expect(card()).not.toContain(t('token.revoke_failed'));
+    expect(card()).toContain(t('token.off'));
+    expect(card()).not.toContain(secret);
+  });
+
+  it.each(['lock', 'a 401'])('shows no token when the answer comes after %s', async how => {
+    fake.http.on('POST', tokenPath, how === 'lock' ? json(200, { token: secret }, 3000) : apiError(401, 'unauthorized', {}));
+    await access(status(false), status(true));
+    await click('token.create');
+    await confirm();
+    if (how === 'lock') {
+      await fireEvent.click(screen.getByRole('button', { name: t('auth.lock') }));
+      await advance(4000);
+    }
+    await settle();
+    expect(document.body.textContent).not.toContain(secret);
+    await enter();
+    expect(card()).not.toContain(secret);
+    expect(document.getElementById('token-pin')).toBeNull();
+    nowhere();
+  });
+
+  it.each([['en', 'Reports stop. Old values expire; the voltage and power limit may remain.'],
+    ['fr', 'Les envois cessent. Les valeurs expirent ; tension et limite peuvent rester.']] as const)(
+    'warns in words of what stays after a revocation (%s)', async (lang, warning) => {
+      setLang(lang);
+      await access(status(true));
+      await click('token.revoke');
+      expect(card()).toContain(warning);
+    });
+
   it('scenario_revocation_warning', async () => {
     fake.http.on('POST', tokenPath, json(200, { configured: false }));
     await access(status(true));
     await click('token.revoke');
-    expect(card()).toContain('Reports stop. Old values expire; the voltage and power limit may remain.');
     expect(card()).not.toContain(t('token.plain'));
     await confirm();
     expect(JSON.parse(posted().body!)).toEqual({ action: 'revoke', current_pin: 'nova123' });

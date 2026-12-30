@@ -65,7 +65,7 @@
     const reading = doc!.readings[quantity];
     const http = doc!.http_inputs.includes(quantity);
     if (!reading && http) return t('source.silent');
-    if (!reading) return t('measurements.nothing') + (doc!.mqtt_state === 'connected' ? ' ' + t('measurements.ignored') : '');
+    if (!reading) return t('measurements.nothing') + (doc!.mqtt_state === 'connected' && !form!.http_inputs.includes(quantity) ? ' ' + t('measurements.ignored') : '');
     const what = reading.value_milli === undefined ? t('mqtt.reading.' + reading.error) : value(quantity, reading.value_milli);
     return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
   }

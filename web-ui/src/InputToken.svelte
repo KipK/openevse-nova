@@ -25,6 +25,9 @@
   const disabled = $derived(!online || saving);
   let password = $state<HTMLInputElement>();
 
+  // The field to fill, then the token to copy: each is announced as it appears.
+  const focus = (node: HTMLElement) => node.focus();
+
   async function read() {
     try {
       ({ configured } = await connection.api.installer<{ configured: boolean }>('GET', path, undefined, true));
@@ -89,7 +92,9 @@
       <p role="status">{t(configured ? 'token.on' : 'token.off')}</p>
     {/if}
     {#if token}
-      <Address value={token} label={t('token.once')} />
+      <div role="group" tabindex="-1" aria-labelledby="token-new" {@attach focus}>
+        <div id="token-new"><Address value={token} label={t('token.once')} /></div>
+      </div>
       <button type="button" onclick={() => ask()}>{t('token.done')}</button>
     {:else if action}
       {#if action === 'revoke'}
@@ -101,7 +106,7 @@
       {/if}
       <label for="token-pin">{t('auth.pin')}</label>
       <input id="token-pin" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required
-        bind:this={password} disabled={disabled || !!remaining} />
+        bind:this={password} {@attach focus} disabled={disabled || !!remaining} />
       <div class="buttons">
         <button class="primary" type="submit" disabled={disabled || !!remaining}>
           {t(saving ? 'auth.busy' : action === 'revoke' ? 'token.revoke' : configured ? 'token.replace' : 'token.create')}
