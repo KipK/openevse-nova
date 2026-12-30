@@ -69,6 +69,6 @@
 
 ## 3. Owner checks
 
-- [ ] 3.1 [L3] On the test charger, in Off: download, change a schedule and a light setting, restore, and read them back. The login, the broker and the badges are unchanged.
+- [x] 3.1 [L3] On the test charger, in Off: download, change a schedule and a light setting, restore, and read them back. The login, the broker and the badges are unchanged.
 
-  2026-12-30, dev board with a simulated controller, image 3a164c62: the owner downloaded, changed a setting and restored it in Off, fine. They asked for the Firmware page instead of Access, and for a clearer sentence when nothing differs. With 12eb2a84 they accepted the new place, the sentence and the unlock button. The owner also installed it on their own charger, from the upstream firmware. Left: the same on the test charger with the new page, and the login, the broker and the badges read back.
+  2026-12-30, dev board with a simulated controller, image 3a164c62: the owner downloaded, changed a setting and restored it in Off, fine. They asked for the Firmware page instead of Access, and for a clearer sentence when nothing differs. With 12eb2a84 they accepted the new place, the sentence and the unlock button. The owner also installed it on their own charger, from the upstream firmware. The owner then did the same on the test charger with the new page: all fine.
