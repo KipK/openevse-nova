@@ -29,7 +29,7 @@ All four are optional. Do not send text, a unit or JSON: `62 %` and `{"level": 6
 3. For the range, choose **km** or **mi**, the unit your sender uses. Nova does not convert.
 4. Press **Save**.
 
-Saving makes Nova reconnect to the broker. With load shedding on, charging can pause for a moment.
+With MQTT on, saving makes Nova reconnect to the broker. With load shedding on and the meter over MQTT, charging can pause for a moment.
 
 ## Send the values from Home Assistant
 

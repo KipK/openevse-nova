@@ -359,7 +359,7 @@ Le jeton est un long code secret qui permet à un émetteur de donner des valeur
 - Il y a **un seul jeton** pour tous les émetteurs, sans date de fin. Il reste après un redémarrage ou un changement de mot de passe. Une réinitialisation d’usine le supprime.
 - Il ne sert **qu’à envoyer des valeurs**. Il ne peut ni changer un réglage ni commander la charge.
 - **Remplacez le jeton** s’il est perdu ou si quelqu’un a pu le voir. L’ancien cesse aussitôt de marcher : donnez le nouveau à chaque émetteur.
-- **Révoquez le jeton** quand vous n’utilisez plus HTTP. Les valeurs déjà reçues vieillissent comme si l’émetteur s’était arrêté.
+- **Révoquez le jeton** quand vous n’utilisez plus HTTP. Les valeurs déjà reçues vieillissent comme si l’émetteur s’était arrêté. La dernière tension et la dernière limite de puissance reçues restent utilisées jusqu’à un redémarrage ou un enregistrement des réglages.
 
 HTTP n’est **pas chiffré** : une personne sur votre réseau local peut lire le jeton, le réutiliser ou envoyer de fausses valeurs. Ne l’utilisez que sur un réseau de confiance, et ne l’ouvrez jamais à Internet.
 
@@ -404,12 +404,14 @@ actions:
 mode: single
 ```
 
-- `sensor.grid_power` doit être **en W**. S’il est en kW, remplacez la dernière ligne de `payload` par `{"grid_power_w": {{ (value | float * 1000) | round(1) if is_number(value) else 'null' }}}`.
-- Le signe du capteur doit être celui du tableau. S’il est inversé, remplacez `value if` par `(value | float * -1) if`.
+- La commande envoie `sensor.grid_power` tel quel : il doit être **en W**, avec le signe du tableau. Sinon, remplacez **toute la dernière ligne** de `payload` par la ligne qui convient :
+  - en kW : `{"grid_power_w": {{ (value | float * 1000) | round(1) if is_number(value) else 'null' }}}`
+  - en W, signe inversé : `{"grid_power_w": {{ (value | float * -1) | round(1) if is_number(value) else 'null' }}}`
+  - en kW **et** signe inversé : `{"grid_power_w": {{ (value | float * -1000) | round(1) if is_number(value) else 'null' }}}`
 - Un capteur `unavailable` ou `unknown` est envoyé comme `null`.
 - Un capteur qui ne donne plus de nouvelles **n’est pas envoyé** : une ancienne valeur ne paraît jamais fraîche. Ne retirez pas cette vérification.
 - `mode: single` ne lance jamais un second envoi tant que le premier est en route, et `timeout: 5` abandonne après 5 secondes.
-- **Pour une autre valeur**, créez une seconde commande et une seconde automatisation sur le même modèle, pour que chaque capteur ait sa propre vérification.
+- **Pour une autre valeur**, créez une seconde commande et une seconde automatisation sur le même modèle, pour que chaque capteur ait sa propre vérification. Pas pour la limite de puissance : elle s’envoie une fois par changement, pas toutes les 30 secondes.
 
 Home Assistant ne signale pas d’erreur quand la borne refuse un message : cherchez `Status code` dans **Paramètres** > **Système** > **Journaux**, et voyez le [Dépannage](troubleshooting.md#valeurs-envoyées-en-http).
 

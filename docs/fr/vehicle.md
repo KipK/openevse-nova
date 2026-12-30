@@ -29,7 +29,7 @@ Les quatre sont facultatives. N’envoyez ni texte, ni unité, ni JSON : `62 %` 
 3. Pour l’autonomie, choisissez **km** ou **mi**, l’unité de votre émetteur. Nova ne convertit pas.
 4. Appuyez sur **Enregistrer**.
 
-À l’enregistrement, Nova se reconnecte au broker. Avec le délestage, la charge peut se mettre en pause un instant.
+Quand MQTT est activé, Nova se reconnecte au broker à l’enregistrement. Avec le délestage et un compteur en MQTT, la charge peut se mettre en pause un instant.
 
 ## Envoyer les valeurs depuis Home Assistant
 

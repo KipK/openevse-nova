@@ -359,7 +359,7 @@ The token is a long secret that lets a sender give values to the charger.
 - There is **one token** for all senders, and it does not expire. It stays after a restart or a password change. A factory reset removes it.
 - It can **only send values**. It cannot change a setting or control the charge.
 - **Replace the token** if you lost it or think someone saw it. The old one stops at once: give the new one to every sender.
-- **Revoke the token** when you no longer use HTTP. Values already received grow old as if the sender had stopped.
+- **Revoke the token** when you no longer use HTTP. Values already received grow old as if the sender had stopped. The last voltage and the last received power limit stay in use until a restart or a save of the settings.
 
 HTTP is **not encrypted**: someone on your local network can read the token, send it again, or send false values. Use it only on a network you trust, and never open it to the Internet.
 
@@ -404,12 +404,14 @@ actions:
 mode: single
 ```
 
-- `sensor.grid_power` must be **in W**. If it is in kW, replace the last line of `payload` with `{"grid_power_w": {{ (value | float * 1000) | round(1) if is_number(value) else 'null' }}}`.
-- The sensor's sign must be the one of the table. If it is the other way round, replace `value if` with `(value | float * -1) if`.
+- The command sends `sensor.grid_power` as it is: it must be **in W**, with the sign of the table. If it is not, replace the **whole last line** of `payload` with the one line that fits:
+  - in kW: `{"grid_power_w": {{ (value | float * 1000) | round(1) if is_number(value) else 'null' }}}`
+  - in W, sign the other way round: `{"grid_power_w": {{ (value | float * -1) | round(1) if is_number(value) else 'null' }}}`
+  - in kW **and** sign the other way round: `{"grid_power_w": {{ (value | float * -1000) | round(1) if is_number(value) else 'null' }}}`
 - A sensor that is `unavailable` or `unknown` is sent as `null`.
 - A sensor that no longer reports is **not sent**: an old value never looks fresh. Do not remove this check.
 - `mode: single` never starts a second message while one is still on its way, and `timeout: 5` gives up after 5 seconds.
-- **For another value**, make a second command and a second automation the same way, so that each sensor has its own check.
+- **For another value**, make a second command and a second automation the same way, so that each sensor has its own check. Not for the power limit: it is sent once per change, not every 30 seconds.
 
 Home Assistant shows no error when the charger refuses a message: look at **Settings** > **System** > **Logs** for `Status code`, and see [Troubleshooting](troubleshooting.md#values-sent-over-http).
 
