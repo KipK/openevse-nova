@@ -19,7 +19,6 @@
 //! reset. On `Accepted`, with no `.await` in between, end the console option, drop the order and wake
 //! the task that owns the `ConfigManager`.
 
-use config::PinStatus;
 use evse_core::board_button::ResetGesture;
 use evse_core::charger::LinkStatus;
 use rapi::link::{unplugged_at_rest, Health, Snapshot as LinkSnapshot};
@@ -38,9 +37,8 @@ const PROOF_MAX_AGE_MS: u64 = 2_000;
 /// Why a reset from the board ended without erasing. Its name is what the log says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// Or the settings are not loaded.
     StorageReadOnly,
-    /// The stored installer credentials cannot be read.
-    RecoveryRequired,
     LinkNotUp,
     /// A vehicle, a fault, a closed relay, the boot lock, or a reading that does not tell.
     NotUnpluggedAtRest,
@@ -50,13 +48,6 @@ pub enum Refusal {
     OffNotApplied,
     /// No proof within [`PAUSE_WAIT_MS`] of the reply to Off.
     NotProvenInTime,
-}
-
-/// What the unit itself must allow.
-#[derive(Debug, Clone, Copy)]
-pub struct Unit {
-    pub storage_read_only: bool,
-    pub pin: PinStatus,
 }
 
 /// The link's latest status reading.
@@ -117,18 +108,19 @@ pub struct BoardReset<'a> {
 
 impl<'a> BoardReset<'a> {
     /// Starts the reset that `_gesture` asks for, or refuses it for good. The command goes to the
-    /// charger loop at once; if there is no room, drop the reset.
+    /// charger loop at once; if there is no room, drop the reset. `erasable`: the settings are loaded
+    /// and their storage can be written. Lost installer credentials refuse nothing: the erase then
+    /// follows `config::LOST_CREDENTIALS_RESET_ORDER`.
     pub fn begin(
         _gesture: ResetGesture,
-        unit: Unit,
+        erasable: bool,
         reading: Reading<'_>,
         now_ms: u64,
         slots: &'a Slots,
     ) -> Result<(Self, QueuedCommand), Refusal> {
-        if unit.storage_read_only {
+        if !erasable {
             return Err(Refusal::StorageReadOnly);
         }
-        credentials_readable(unit.pin)?;
         reading.check(now_ms, reading.max_age_ms)?;
         let (hold, pending, queued) = slots
             .submit_exclusive_at_board(now_ms)
@@ -205,16 +197,5 @@ impl<'a> BoardReset<'a> {
             asked_at_ms,
         };
         Ok(Turn::Wait(Self { hold, phase }))
-    }
-}
-
-/// A unit whose installer credentials cannot be read keeps to the USB recovery (`m1-config` D4).
-/// Two things rest on it: the erase order takes the credentials last, so that a cut leaves the unit
-/// claimed, which fails when they are missing already; and the glue says `RecoveryRequired` when
-/// there is no `ConfigManager` to erase anything.
-fn credentials_readable(pin: PinStatus) -> Result<(), Refusal> {
-    match pin {
-        PinStatus::RecoveryRequired => Err(Refusal::RecoveryRequired),
-        PinStatus::Unclaimed | PinStatus::Claimed => Ok(()),
     }
 }

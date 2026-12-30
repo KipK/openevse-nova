@@ -9,9 +9,9 @@
 //!
 //! The energy meter (key 6, change `m2-phases-energy-meter` task 2.7) runs alongside: image
 //! marks, plug-ins, charging and meter resets and imports. Its oracles: no meter store starts
-//! before the image mark or during a factory reset, the erases follow `RESET_ORDER` after the
-//! Off, a boot restores exactly a record that was written (or nothing), and a completed reset
-//! leaves no meter.
+//! before the image mark or during a factory reset, the erases follow `RESET_ORDER` (or
+//! `LOST_CREDENTIALS_RESET_ORDER`) after the Off, a boot restores exactly a record that was written
+//! (or nothing), and a completed reset leaves no meter.
 //!
 //! The MQTT settings (key 7, change `m2-mqtt-client` task 2.5) run alongside: stores need the
 //! image mark, a store never starts during a factory reset, a staged job a reset drops is never
@@ -47,7 +47,7 @@ use config::{
     validate_mqtt, validate_shedding, validate_solar, validate_system, Completion, ConfigManager,
     Credentials, MqttInput, MqttMeasurements, MqttMeasurementsInput, Op, OpResult, Pages,
     PinRecord, PinStatus, RecordKey, ScheduleError, SheddingInput, SolarInput, StageError, Step,
-    SystemInput, RESET_ORDER,
+    SystemInput, LOST_CREDENTIALS_RESET_ORDER, RESET_ORDER,
 };
 use evse_core::charger::{Charger, Command, Mode, TemporarySetting, UserSettings};
 use evse_core::constraints::Gate;
@@ -407,11 +407,12 @@ fn clamp(ma: u32, max_ma: u32) -> u32 {
 }
 
 /// Flash invariant after every step: an installer record never exists without a
-/// credentials record (commissioning needs a claim; a reset erases credentials last).
-fn check_flash(flash: &Flash) {
-    let commissioned_unclaimed = flash.contains_key(&2) && !flash.contains_key(&4);
+/// credentials record (commissioning needs a claim; a reset erases credentials last), except
+/// from a reset that began with the credentials lost: it erases the installer record last.
+fn check_flash(flash: &Flash, allowed: &Allowed) {
+    let without_credentials = flash.contains_key(&2) && !flash.contains_key(&4);
     assert!(
-        !commissioned_unclaimed,
+        !without_credentials || allowed.lost_credentials_reset,
         "installer without credentials: {flash:?}"
     );
 }
@@ -435,6 +436,8 @@ struct Allowed {
     energy_written: BTreeSet<EnergyValue>,
     /// Broker host and topics of the MQTT records staged (or there at start).
     mqtt_records: BTreeSet<(String, MqttTopics)>,
+    /// The last factory reset began in "recovery required".
+    lost_credentials_reset: bool,
 }
 
 struct Sim {
@@ -448,8 +451,9 @@ struct Sim {
     in_flight_reset_off: bool,
     /// A factory reset stored its Off user record.
     reset_off_done: bool,
-    /// Erases of the running factory reset that succeeded.
+    /// Erases of the running factory reset that succeeded, and the order they follow.
     erased_ok: usize,
+    erase_order: &'static [RecordKey],
     /// Core 1's counters of this boot.
     core1: Core1,
     /// The image was marked in this boot.
@@ -505,6 +509,7 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
         in_flight_reset_off: false,
         reset_off_done: false,
         erased_ok: 0,
+        erase_order: &RESET_ORDER,
         core1: Core1::default(),
         marked: false,
         schedule,
@@ -515,7 +520,7 @@ fn boot(flash: Flash, now: u64, allowed: &mut Allowed) -> Sim {
 /// What a boot from `flash` must give (design D4, then the charger clamp); the stored
 /// installer value must be one that completed as stored, or was written by a cut.
 fn check_boot(flash: &Flash, m: &ConfigManager, ch: &Charger, now: u64, allowed: &Allowed) {
-    check_flash(flash);
+    check_flash(flash, allowed);
     assert_no_pair(flash);
     let installer = parse(flash, 2, installer_value);
     let user = parse(flash, 1, user_fields);
@@ -767,7 +772,7 @@ impl Sim {
             assert!(self.reset_off_done, "erase before the Off is stored");
             assert_eq!(
                 Some(&op.key()),
-                RESET_ORDER.get(self.erased_ok),
+                self.erase_order.get(self.erased_ok),
                 "erase order"
             );
             return;
@@ -898,7 +903,7 @@ impl Sim {
                     self.reset_off_done |= self.in_flight_reset_off;
                 }
             }
-            check_flash(&self.flash);
+            check_flash(&self.flash, allowed);
             if let Some(c) = self.m.done(self.now, op.key(), OpResult::unlatched(ok)) {
                 // A settings write that ends after a factory reset began is refused, yet its
                 // record is in flash, with the accepted maximum (which may never have been
@@ -912,7 +917,7 @@ impl Sim {
             }
             self.observe(allowed);
         }
-        check_flash(&self.flash);
+        check_flash(&self.flash, allowed);
         assert_eq!(SettingsFields::of(&self.m), self.settings);
         assert!(!(self.m.is_commissioned() && self.m.pin_status() == PinStatus::Unclaimed));
         self.m.reset_complete()
@@ -1139,6 +1144,13 @@ fn run_case(start: u8, actions: &[Action], coverage: &RefCell<Coverage>) {
                 sim.schedule = 0;
                 if !sim.m.is_resetting() {
                     sim.erased_ok = 0;
+                    let lost = sim.m.pin_status() == PinStatus::RecoveryRequired;
+                    allowed.lost_credentials_reset = lost;
+                    sim.erase_order = if lost {
+                        &LOST_CREDENTIALS_RESET_ORDER
+                    } else {
+                        &RESET_ORDER
+                    };
                 }
                 sim.m.factory_reset(sim.now);
                 sim.write(0, &mut allowed)

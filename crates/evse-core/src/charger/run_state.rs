@@ -110,7 +110,8 @@ pub(crate) struct RunLatches {
     /// The link went down and no state was read since it is synced again: a wake first seen after
     /// the cut may be a reboot Nova did not detect (boot lock disabled, D5 residual risk) as well
     /// as a local press, so it is not a local resume (safe side: the user pause stays). A report
-    /// that comes through while `in_cut` does not end it: the wake may follow in the same cut.
+    /// that comes through while `in_cut` does not end it: the wake may follow in the same cut. In
+    /// the resync after an installer command or a handled reboot, the first reading ends it.
     after_cut: bool,
     /// The link went down, and since then it was not synced and no controller reboot was
     /// handled: a 0xFE reading goes to [`RunLatches::sleep_reported_while_down`] (change

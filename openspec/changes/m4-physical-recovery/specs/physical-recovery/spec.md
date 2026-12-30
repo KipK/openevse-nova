@@ -35,7 +35,7 @@ A release after at least 2 s and less than 10 s SHALL request a temporary access
 - **THEN** neither action runs and a full new gesture is needed
 
 ### Requirement: A physical reset requires an unplugged charger
-On confirmation Nova SHALL start a reset without a PIN only with writable storage, readable installer credentials, the controller link up, and a current reading in state A or asleep, without vehicle, closed relay, boot lock or fault. It SHALL refuse, without queuing, during another reset, a firmware update, a pending restart or an installer command to the controller.
+On confirmation Nova SHALL start a reset without a PIN only with writable storage, the controller link up, and a current reading in state A or asleep, without vehicle, closed relay, boot lock or fault. It SHALL refuse, without queuing, during another reset, a firmware update, a pending restart or an installer command to the controller.
 
 #### Scenario: A vehicle or an unknown state
 - **WHEN** confirmation arrives while charging, sleeping with a vehicle, with a closed relay, in fault, with the link down or with a stale reading
@@ -45,9 +45,13 @@ On confirmation Nova SHALL start a reset without a PIN only with writable storag
 - **WHEN** an upload, a pending restart, an installer command to the controller or another reset runs on confirmation
 - **THEN** that operation continues and no reset runs even when it finishes
 
-#### Scenario: Credentials require recovery
-- **WHEN** the stored installer credentials are unreadable
-- **THEN** the gesture erases nothing and does not reopen the first claim
+#### Scenario: Credentials lost
+- **WHEN** the installer credentials are unreadable or missing on a commissioned unit and the gesture is confirmed at rest without a vehicle
+- **THEN** the reset runs, and the first claim opens only once every record is erased
+
+#### Scenario: Storage that cannot be erased
+- **WHEN** the configuration storage is read-only
+- **THEN** the gesture erases nothing
 
 ### Requirement: A physical erase requires a new reading
 Nova SHALL then apply Off and, within 10000 ms of its reply, obtain the confirmed pause and a reading requested after that reply that shows state A or asleep, without vehicle, closed relay, boot lock or fault. A vehicle, a fault, a lost link, a failed command or the timeout SHALL end the reset without erasing, and an Off already applied SHALL stay.

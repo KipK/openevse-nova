@@ -96,13 +96,13 @@ Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **F
 
 La page ne permet ni de le relire ni de le changer, et les pages ouvertes n’y changent rien : **Accès** demande toujours le mot de passe. Il faut effacer la borne avec [le bouton de sa carte Wi-Fi](#le-bouton-de-la-carte-wi-fi), puis refaire [la première configuration](#première-configuration). Tous les réglages sont perdus.
 
-Si ce bouton ne marche pas, ou si Nova indique que les identifiants installateur sont illisibles, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis réinstaller Nova.
+Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. S’il ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis réinstaller Nova.
 
 ## Le bouton de la carte Wi-Fi
 
 La carte Wi-Fi a son propre petit bouton, souvent marqué `BOOT` ou `GPIO0`. Ce n’est pas le bouton en façade de la borne.
 
-> **Danger : tension du secteur.** S’il faut ouvrir la borne pour atteindre ce bouton, laissez faire un électricien qualifié. Il ne marche que si la borne est sous tension : des pièces dangereuses sont alors à portée de main.
+> **Danger : tension du secteur.** Ce bouton est à l’intérieur de la borne, qu’il faut ouvrir : laissez faire un électricien qualifié. Il ne marche que si la borne est sous tension : des pièces dangereuses sont alors à portée de main.
 
 Le voyant couleur de la carte clignote pour vous guider. Si [Nova écrit sur l’écran de la borne](user-guide.md#lécran-de-la-borne), il vous dit aussi quoi faire.
 

@@ -96,13 +96,13 @@ If you know the password, **Factory reset**, on the **Firmware** page, erases ev
 
 There is no way to read it or change it from the page, and open pages do not help: **Access** still asks for the password. You have to erase the charger with [the button of its Wi-Fi board](#the-button-of-the-wi-fi-board), then do [the first setup](#first-setup) again. All settings are lost.
 
-If this button does not work, or if Nova says the installer credentials are unreadable, the Wi-Fi board must be connected to a computer by USB, erased, and Nova installed again.
+The same button helps if Nova says the installer credentials are unreadable. If it does not work, the Wi-Fi board must be connected to a computer by USB, erased, and Nova installed again.
 
 ## The button of the Wi-Fi board
 
 The Wi-Fi board has its own small button, often marked `BOOT` or `GPIO0`. It is not the button on the front of the charger.
 
-> **Danger: mains voltage.** If the charger must be opened to reach this button, leave it to a qualified electrician. It only works with the charger powered on, so live parts are within reach.
+> **Danger: mains voltage.** This button is inside the charger, which must be opened: leave it to a qualified electrician. It only works with the charger powered on, so live parts are within reach.
 
 The colour light of the board flashes to guide you. If [Nova writes on the charger's screen](user-guide.md#the-chargers-screen), it also says what to do.
 

@@ -19,17 +19,17 @@
 
 ## 3. Physical reset
 
-- [x] 3.1 [L1] `submit_exclusive_at_board`, `unplugged_at_rest` and `BoardReset` (D3, I3): each refusal, both orders of the races with HTTP reset, upload, restart and installer command, stale or reordered answers, relay, plug-in, full queue, timeout (a late turn included), link lost, Off kept; 0xFE with the hard-fault flag refused at `begin` and at `settle`; a unit cut after the installer record was erased takes the gesture again and completes. The HTTP reset still needs its PIN.
+- [x] 3.1 [L1] `submit_exclusive_at_board`, `unplugged_at_rest` and `BoardReset` (D3, I3): each refusal, both orders of the races with HTTP reset, upload, restart and installer command, stale or reordered answers, relay, plug-in, full queue, timeout (a late turn included), link lost, Off kept; 0xFE with the hard-fault flag refused at `begin` and at `settle`; a unit cut after the installer record was erased takes the gesture again and completes. The HTTP reset still needs its PIN. Lost credentials: reset accepted, locked after a cut at any step.
 - [x] 3.2 [L2] A complete reset by the button, then first setup: old credentials and input token refused, badges, energy and history cleared, no charge asked before commissioning. (2026-12-30: erase ordered 0.5 to 0.75 s after the start; the first charge after the setup needs a Resume.)
 - [x] 3.3 [L2] Refusals on the firmware: connected car, link down, upload. No erase, and no later action.
 
 ## 4. Documentation, integration, hardware
 
-- [ ] 4.1 [L3] Owner: position of the button with the enclosure closed or open, levels, normal start after a release, and whether a button held during a software restart stops the start.
+- [ ] 4.1 [L3] Owner: levels of the button (it cannot be reached with the enclosure closed: owner, 2026-12-30), normal start after a release, and whether a button held during a software restart stops the start.
 - [ ] 4.2 Guides, English and French: the two gestures, the light and the screen, who may open the enclosure, access-point password and open pages, "You lost the installer password", what is erased, what to do without a restart after 2 minutes, USB fallback, claiming the unit again.
 - [ ] 4.3 `tools/check.sh` on the merged tree; image sizes of `release esp32` and `test esp32s3`; one code review per group, safety review of group 3. Map I1 to I5 to their tests.
-- [ ] 4.4 [L3] Owner, test charger without a vehicle: light and screen stages, a cancelled reset changes nothing, access point from a phone, its end and the station back.
-- [ ] 4.5 [L3] Owner, on a unit with a controller whose settings may be lost: full reset and first setup. The dev boards have no controller, so the reset is refused there by design.
+- [ ] 4.4 [L3] Owner, dev board on USB with the simulated controller: light and screen stages, a cancelled reset changes nothing, access point from a phone, its end and the station back.
+- [ ] 4.5 [L3] Owner, same bench: reset refused with a simulated vehicle and with the simulator stopped, then a full reset and first setup. Without a simulated controller the board refuses by design.
 
 ## Workflow follow-up
 

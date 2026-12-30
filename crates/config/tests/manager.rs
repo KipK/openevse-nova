@@ -18,7 +18,8 @@ use common::*;
 use config::{
     validate_system, Completion, ConfigManager, Credentials, InputVerifier, InstallerTicket,
     MqttMeasurements, Op, OpResult, Pages, PinRecord, PinStatus, RecordKey, RecordStatus, Secret,
-    StageError, Step, SystemConfig, SystemInput, VehicleSettings, RESET_ORDER, RETRY_MS,
+    StageError, Step, SystemConfig, SystemInput, VehicleSettings, LOST_CREDENTIALS_RESET_ORDER,
+    RESET_ORDER, RETRY_MS,
 };
 use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, UserSettings};
 use evse_core::constraints::{ControllerTarget, Gate};
@@ -1076,6 +1077,40 @@ fn scenario_reset_completed() {
 
 /// After every step of a reset, a restart is never commissioned and unclaimed, and never
 /// charges: Off while the installer record exists, gate closed after.
+/// Lost credentials, damaged or missing, with every other record there: at each step of the reset the
+/// unit takes no first PIN as long as a record is left, and it starts in Off once Off is stored.
+#[test]
+fn reset_with_lost_credentials_opens_no_claim_before_its_end() {
+    for damaged in [true, false] {
+        for done in 0..=LOST_CREDENTIALS_RESET_ORDER.len() + 1 {
+            let mut flash = commissioned(32_000, 32_000);
+            for key in LOST_CREDENTIALS_RESET_ORDER {
+                flash.entry(key as u8).or_insert_with(|| vec![0xFF; 8]);
+            }
+            flash.remove(&(RecordKey::Credentials as u8));
+            if damaged {
+                let bytes = corrupt(credentials_bytes(0xA5, 0x5A));
+                flash.insert(RecordKey::Credentials as u8, bytes);
+            }
+            let mut n = Nova::boot(flash, connected());
+            assert_eq!(n.m.pin_status(), PinStatus::RecoveryRequired);
+            n.advance(1_000);
+            let mut n = reset_steps(n, done).power_cut();
+            let expected = if n.flash.is_empty() {
+                PinStatus::Unclaimed
+            } else {
+                PinStatus::RecoveryRequired
+            };
+            assert_eq!(n.m.pin_status(), expected, "after {done} steps");
+            n.advance(70_000);
+            if done >= 1 {
+                let requested = n.h.ch.state(n.now()).requested;
+                assert_eq!(requested, ControllerTarget::Pause, "after {done} steps");
+            }
+        }
+    }
+}
+
 #[test]
 fn reset_interrupted_after_any_step_is_safe() {
     for done in 0..=RESET_ORDER.len() {

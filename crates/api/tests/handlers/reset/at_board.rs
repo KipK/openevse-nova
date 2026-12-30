@@ -31,12 +31,6 @@ pub fn gesture() -> ResetGesture {
     panic!("no reset gesture");
 }
 
-/// A claimed unit that can be reset, as far as itself goes.
-pub const CLAIMED: board::Unit = board::Unit {
-    storage_read_only: false,
-    pin: PinStatus::Claimed,
-};
-
 /// How old a polled reading may be, as `control.rs` gives it.
 const MAX_AGE_MS: u64 = 15_000;
 
@@ -110,7 +104,7 @@ impl<'s> Unit<'s> {
         self.requests.note(&self.h);
     }
 
-    fn begin(&mut self, unit: board::Unit) -> Result<(BoardReset<'s>, QueuedCommand), Refusal> {
+    fn begin(&mut self) -> Result<(BoardReset<'s>, QueuedCommand), Refusal> {
         let link = self.h.ch.link();
         let reading = Reading {
             link: link.snapshot(),
@@ -118,12 +112,12 @@ impl<'s> Unit<'s> {
             max_age_ms: MAX_AGE_MS,
             answered: self.requests.answered,
         };
-        BoardReset::begin(gesture(), unit, reading, self.h.now, self.slots)
+        BoardReset::begin(gesture(), true, reading, self.h.now, self.slots)
     }
 
     /// `begin`, and Off applied by the charger loop.
     fn begun(&mut self) -> BoardReset<'s> {
-        let (flow, queued) = self.begin(CLAIMED).expect("unplugged and at rest");
+        let (flow, queued) = self.begin().expect("unplugged and at rest");
         assert_eq!(self.slots.latch(), Latch::Pausing);
         assert_eq!(queued.command, Command::SetMode(Mode::Off));
         let h = &mut self.h;
@@ -227,17 +221,27 @@ fn scenario_forgotten_password() {
 }
 
 /// Power fails after each step of the erase, the one after the installer record included: the gesture
-/// on the restarted unit starts again, and this time completes.
+/// on the restarted unit starts again, and this time completes. The same with the credentials lost,
+/// and then the unit stays in "recovery required" until nothing is left.
 #[test]
 fn a_reset_cut_after_any_step_is_completed_by_a_new_gesture() {
+    for lost in [false, true] {
+        cut_after_every_step(lost);
+    }
+}
+
+fn cut_after_every_step(lost: bool) {
     let mut steps = 0;
     loop {
         let installer = encode(&Record::Installer(validate_installer(32_000, 1).unwrap())).unwrap();
         let credentials = Rig::new().config.credentials().unwrap().clone();
-        let credentials = encode(&Record::Credentials(credentials)).unwrap();
+        let mut credentials = encode(&Record::Credentials(credentials)).unwrap().to_vec();
+        if lost {
+            credentials[0] ^= 0xFF;
+        }
         let mut flash = std::collections::BTreeMap::from([
             (RecordKey::Installer as u8, installer.to_vec()),
-            (RecordKey::Credentials as u8, credentials.to_vec()),
+            (RecordKey::Credentials as u8, credentials),
         ]);
         let reset = |flash: &mut std::collections::BTreeMap<u8, Vec<u8>>, steps: usize| {
             let stored: Vec<_> = [
@@ -251,12 +255,13 @@ fn a_reset_cut_after_any_step_is_completed_by_a_new_gesture() {
             let mut config = ConfigManager::load(&stored, [1, 2, 3]);
             let slots = Slots::new();
             let mut unit = Unit::idle(&slots);
-            let this = board::Unit {
-                storage_read_only: false,
-                pin: config.pin_status(),
+            let expected = match (flash.is_empty(), lost) {
+                (true, _) => PinStatus::Unclaimed,
+                (false, true) => PinStatus::RecoveryRequired,
+                (false, false) => PinStatus::Claimed,
             };
-            assert_ne!(this.pin, PinStatus::RecoveryRequired);
-            let (flow, queued) = unit.begin(this).expect("the gesture is taken");
+            assert_eq!(config.pin_status(), expected, "cut after {steps} steps");
+            let (flow, queued) = unit.begin().expect("the gesture is taken");
             assert!(slots.run(&queued, unit.h.now, |cmd| apply(&mut unit.h, cmd)));
             assert_eq!(unit.run(flow), Ok(()));
             config.factory_reset(unit.h.now);
@@ -349,7 +354,7 @@ fn scenario_a_vehicle_or_an_unknown_state() {
         let slots = Slots::new();
         let mut unit = Unit::idle(&slots);
         set_up(&mut unit);
-        assert_eq!(unit.begin(CLAIMED).unwrap_err(), refusal, "{name}");
+        assert_eq!(unit.begin().unwrap_err(), refusal, "{name}");
         assert_eq!(slots.latch(), Latch::Open, "{name}");
         assert_eq!(slots.free_count(), SLOTS, "{name}: Off not queued");
         assert_eq!(
@@ -360,25 +365,22 @@ fn scenario_a_vehicle_or_an_unknown_state() {
     }
 }
 
+/// Read-only storage, or settings not loaded.
 #[test]
-fn scenario_credentials_require_recovery() {
+fn a_unit_that_cannot_erase_refuses() {
     let slots = Slots::new();
-    let mut unit = Unit::idle(&slots);
-    let with = |storage_read_only, pin| board::Unit {
-        storage_read_only,
-        pin,
+    let unit = Unit::idle(&slots);
+    let link = unit.h.ch.link();
+    let reading = Reading {
+        link: link.snapshot(),
+        health: link.health(),
+        max_age_ms: MAX_AGE_MS,
+        answered: 0,
     };
-    let lost = Rig::lost_credentials().config.pin_status();
-    assert_eq!(lost, PinStatus::RecoveryRequired);
-    for (this, refusal) in [
-        (with(false, lost), Refusal::RecoveryRequired),
-        (with(true, PinStatus::Claimed), Refusal::StorageReadOnly),
-    ] {
-        assert_eq!(unit.begin(this).unwrap_err(), refusal);
-        assert_eq!(slots.latch(), Latch::Open);
-        assert_eq!(slots.free_count(), SLOTS);
-    }
-    assert!(unit.begin(with(false, PinStatus::Unclaimed)).is_ok());
+    let refused = BoardReset::begin(gesture(), false, reading, unit.h.now, &slots);
+    assert_eq!(refused.unwrap_err(), Refusal::StorageReadOnly);
+    assert_eq!(slots.latch(), Latch::Open);
+    assert_eq!(slots.free_count(), SLOTS);
 }
 
 // ---- the other reset -----------------------------------------------------------------------------
@@ -400,7 +402,7 @@ fn scenario_remote_request_during_confirmation() {
 
     let http = reset_until_off(&mut rig, &slots, &mut unit.h);
     unit.advance(500);
-    assert_eq!(unit.begin(CLAIMED).unwrap_err(), Refusal::Busy);
+    assert_eq!(unit.begin().unwrap_err(), Refusal::Busy);
     assert_eq!(slots.latch(), Latch::Pausing, "still the first one's");
     drop(http);
     assert_eq!(slots.latch(), Latch::Open, "and nothing follows");
@@ -444,14 +446,14 @@ fn off_that_is_not_applied_ends_the_reset() {
     // No room in the channel: the glue drops the flow.
     let slots = Slots::new();
     let mut unit = Unit::idle(&slots);
-    let (flow, queued) = unit.begin(CLAIMED).unwrap();
+    let (flow, queued) = unit.begin().unwrap();
     drop(flow);
     assert!(!slots.run(&queued, unit.h.now, |_| unreachable!("dropped")));
     unit.assert_refused(Mode::Normal);
 
     // The charger loop does not answer: over at the first turn past the deadline, and the command that
     // it takes later is not applied.
-    let (mut flow, queued) = unit.begin(CLAIMED).unwrap();
+    let (mut flow, queued) = unit.begin().unwrap();
     unit.h.advance(queued.deadline_ms - unit.h.now);
     flow = match unit.settle(flow) {
         Ok(Turn::Wait(flow)) => flow,
@@ -464,7 +466,7 @@ fn off_that_is_not_applied_ends_the_reset() {
     unit.assert_refused(Mode::Normal);
 
     // The charger loop answers with a refusal.
-    let (flow, queued) = unit.begin(CLAIMED).unwrap();
+    let (flow, queued) = unit.begin().unwrap();
     assert!(
         slots.run(&queued, unit.h.now, |_| Err(Rejected::DurationOutOfRange {
             min_s: 1,
@@ -696,7 +698,7 @@ fn proving(slots: &Slots, since_ms: u64) -> BoardReset<'_> {
         answered: 0,
     };
     let (flow, queued) =
-        BoardReset::begin(gesture(), CLAIMED, reading, since_ms, slots).expect("at rest");
+        BoardReset::begin(gesture(), true, reading, since_ms, slots).expect("at rest");
     assert!(slots.run(&queued, since_ms, |_| Ok(Accepted { settings_rev: 1 })));
     // The snapshot is not looked at in this turn.
     let h = ChargerHarness::started(FakeController::idle_v9(), 16_000);

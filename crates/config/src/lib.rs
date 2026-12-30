@@ -34,7 +34,8 @@ pub use manager::{
     Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, OpResult,
     PinStatus, RecordStatus, ScheduleError, StageError, Step, Warnings, DEFAULT_AP_PSK,
     ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS, LIMIT_WRITE_DELAY_MS,
-    NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES, RETRY_MS,
+    LOST_CREDENTIALS_RESET_ORDER, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES,
+    RETRY_MS,
 };
 pub use nvs::{classify_nvs, NvsContent, NVS_SECTOR_SIZE};
 pub use pages::Pages;

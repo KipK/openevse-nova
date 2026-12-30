@@ -8,7 +8,7 @@ use api::error::ApiError;
 use api::installer_auth::{InstallerAuth, LoginStep, PinPoll};
 use api::pin::STEP_ITERATIONS;
 use api::queue::{Latch, QueuedCommand, Slots, SLOTS};
-use api::reset::{self, board, Progress, ResetFlow, PAUSE_WAIT_MS};
+use api::reset::{self, Progress, ResetFlow, PAUSE_WAIT_MS};
 use api::route::{dispatch, Call, FactoryReset, Gated};
 use api::state::Snapshot;
 use config::{

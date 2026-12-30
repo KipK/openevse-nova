@@ -19,7 +19,7 @@ use rapi::link::Health;
 use crate::contract::assert_declared;
 use crate::installer::{Rig, PIN};
 use crate::link_support::{FakeController, Override};
-use crate::reset::at_board::{gesture, CLAIMED};
+use crate::reset::at_board::gesture;
 use crate::samples::{error_exchange, exchange, request, sample, Exchange, POLICY};
 use crate::state::{context, get_state};
 
@@ -1187,7 +1187,7 @@ fn a_reset_from_the_board_waits_for_no_installer_command_and_lets_none_in() {
             answered: 0,
         };
         let now = unit.rig.now();
-        BoardReset::begin(gesture(), CLAIMED, reading, now, unit.rig.slots).map(|(flow, _)| flow)
+        BoardReset::begin(gesture(), true, reading, now, unit.rig.slots).map(|(flow, _)| flow)
     }
     let display = r#"{"display_type":"monochrome"}"#;
     let mut unit = Unit::open(Pages::FIRMWARE.with(Pages::DISPLAY));

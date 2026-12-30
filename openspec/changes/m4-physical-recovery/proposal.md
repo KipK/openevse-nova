@@ -22,6 +22,9 @@ A working charger can become unreachable after a router change. Someone who lose
 - `status-led` gives feedback while an action is pending.
 - `controller-display` shows recovery prompts on the second line.
 - `local-api` limits its reset rule (PIN and confirmation) to resets requested over HTTP.
+- `config`: the reset by the button also recovers a unit whose installer credentials are lost, in an erase order that keeps it locked until the end.
+- `web-ui` names the button next to the USB erase.
+- `charge-control`: a user pause survives a stop and a wake of the controller in the same link cut. Not part of the recovery: a defect of `main` that this change's full check found, fixed in its own commit.
 
 ## Safety impact
 
@@ -29,7 +32,7 @@ Physical access to the board now permits destructive recommissioning. Require de
 
 ## Out of scope
 
-No PIN retrieval or PIN-only reset, repair of corrupt storage, remote gesture, change to the controller's front button, new RAPI commands or new network endpoint. USB remains the fallback if recovery cannot run.
+No PIN retrieval or PIN-only reset, repair of read-only storage, remote gesture, change to the controller's front button, new RAPI commands or new network endpoint. USB remains the fallback if recovery cannot run.
 
 ## Impact
 

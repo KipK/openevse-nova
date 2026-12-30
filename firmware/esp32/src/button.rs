@@ -12,8 +12,7 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use api::reset::board::{BoardReset, Reading, Refusal, SETTLE_EVERY_MS, Turn, Unit};
-use config::PinStatus;
+use api::reset::board::{BoardReset, Reading, Refusal, SETTLE_EVERY_MS, Turn};
 use embassy_time::{Instant, Timer};
 use evse_core::board_button::{BoardButton, Gesture, ResetGesture, Stage};
 use log::{info, warn};
@@ -127,15 +126,13 @@ type Verdict = Result<Option<BoardReset<'static>>, Refusal>;
 // The two are plain functions: a link snapshot stays on the stack, never in the task's future.
 #[inline(never)]
 fn begin(gesture: ResetGesture) -> Verdict {
-    let unit = Unit {
-        storage_read_only: storage::read_only(),
-        pin: read_config(|c| c.pin_status()).unwrap_or(PinStatus::RecoveryRequired),
-    };
+    let erasable = !storage::read_only() && read_config(|_| ()).is_some();
     let reading = status_reading();
     // After the reading, which must not be later than the time it is judged at.
     let now_ms = Instant::now().as_millis();
     let link = reading.link_snapshot();
-    let (flow, queued) = BoardReset::begin(gesture, unit, judged(&reading, &link), now_ms, &SLOTS)?;
+    let (flow, queued) =
+        BoardReset::begin(gesture, erasable, judged(&reading, &link), now_ms, &SLOTS)?;
     if !command_queue::queue(queued) {
         return Err(Refusal::Busy);
     }

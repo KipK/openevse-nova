@@ -132,6 +132,23 @@ pub const RESET_ORDER: [RecordKey; 10] = [
     RecordKey::Credentials,
 ];
 
+/// [`RESET_ORDER`] when the installer credentials are lost already (m4-physical-recovery D3): the
+/// installer record goes last instead. Until then it keeps the unit in "recovery required", so no
+/// prefix opens the first claim on a unit that still holds badges or passwords. With the user record
+/// gone and this one there, the unit starts in mode Off.
+pub const LOST_CREDENTIALS_RESET_ORDER: [RecordKey; RESET_ORDER.len()] = [
+    RecordKey::Energy,
+    RecordKey::User,
+    RecordKey::System,
+    RecordKey::Mqtt,
+    RecordKey::Vehicle,
+    RecordKey::Rfid,
+    RecordKey::InputToken,
+    RecordKey::Provisioning,
+    RecordKey::Credentials,
+    RecordKey::Installer,
+];
+
 /// The provisioning AP password in force when no valid `provisioning` record is stored
 /// (m1-firmware-integration D10, "Known default password"). Public by design.
 pub const DEFAULT_AP_PSK: &str = "openevse";
@@ -917,7 +934,8 @@ struct Reset {
     off: Option<UserSettings>,
     /// The sector of the session history to erase next; [`HISTORY_SECTORS`] once done.
     sector: u8,
-    /// Index into [`RESET_ORDER`] of the next erase.
+    order: &'static [RecordKey; RESET_ORDER.len()],
+    /// Index into `order` of the next erase.
     next: usize,
     not_before_ms: u64,
     /// Consecutive failures of the current step.
@@ -926,7 +944,7 @@ struct Reset {
 
 impl Reset {
     fn finished(&self) -> bool {
-        self.off.is_none() && self.next >= RESET_ORDER.len()
+        self.off.is_none() && self.next >= self.order.len()
     }
 
     fn step_done(&mut self, now_ms: u64, ok: bool) {
@@ -2031,8 +2049,8 @@ impl ConfigManager {
     /// Start a factory reset (design D8). The caller has applied mode Off (and refuses user
     /// commands while [`ConfigManager::is_resetting`]); the manager stores the user record
     /// with mode Off, then erases the session history, whose sectors are given up after
-    /// [`RESET_STALLED_FAILURES`] tries, then the records in [`RESET_ORDER`], each step retried until
-    /// it succeeds, never skipped. Queued jobs end with a refused completion (a
+    /// [`RESET_STALLED_FAILURES`] tries, then the records in [`RESET_ORDER`], or in
+    /// [`LOST_CREDENTIALS_RESET_ORDER`] on a unit in "recovery required", each step retried until it succeeds, never skipped. Queued jobs end with a refused completion (a
     /// [`Step::Report`]); later inputs are ignored. The caller restarts Nova once
     /// [`ConfigManager::reset_complete`] holds.
     pub fn factory_reset(&mut self, now_ms: u64) {
@@ -2085,6 +2103,10 @@ impl ConfigManager {
             sector: match self.history.storage {
                 HistoryStorage::Absent => HISTORY_SECTORS,
                 HistoryStorage::EraseOnly | HistoryStorage::Usable => 0,
+            },
+            order: match self.pin {
+                PinStatus::RecoveryRequired => &LOST_CREDENTIALS_RESET_ORDER,
+                PinStatus::Unclaimed | PinStatus::Claimed => &RESET_ORDER,
             },
             next: 0,
             not_before_ms: now_ms,
@@ -2427,7 +2449,7 @@ impl ConfigManager {
             if r.sector < HISTORY_SECTORS {
                 return None;
             }
-            let key = *RESET_ORDER.get(r.next)?;
+            let key = *r.order.get(r.next)?;
             return Some(Ok((InFlight::Erase(key), Op::Erase { key })));
         }
         // A due change to Off goes before every other job, so at most the operation in
