@@ -11,7 +11,7 @@ const paths = parse(openapi).paths;
 const blank = (names: string[]) => Object.fromEntries(names.map(name => [`${name}_topic`, '']));
 
 /** The fake unit keeps what is written. `writes` has the resources written, in order. */
-async function serve(page: Page) {
+async function serve(page: Page, open = ['schedule']) {
   const state = { ...states.charging, mode: 'off', warnings: [], limits: { ...states.charging.limits, permanent_ma: 16000 } };
   const stored: Record<string, Record<string, unknown>> = {
     limits: { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false },
@@ -36,7 +36,7 @@ async function serve(page: Page) {
   await page.route('/api/v1/state', route => route.fulfill({ json: state }));
   await page.routeWebSocket('/api/v1/events', ws => {
     ws.send(JSON.stringify({ type: 'state', state }));
-    ws.send(JSON.stringify({ type: 'info', info: { ...info, open_pages: ['schedule'] } }));
+    ws.send(JSON.stringify({ type: 'info', info: { ...info, open_pages: open } }));
   });
   await page.route('/api/v1/auth/login', route => route.fulfill({
     json: { token: '0123456789abcdef0123456789abcdef', idle_timeout_s: 600, expires_in_s: 3600 },
@@ -67,7 +67,7 @@ for (const french of [false, true]) {
       const page = await browser.newPage({ baseURL, viewport: { width: 360, height: 640 }, locale: french ? 'fr-FR' : 'en-GB', bypassCSP });
       try {
         const unit = await serve(page);
-        await page.goto('/#access');
+        await page.goto('/#firmware');
         await page.getByLabel(texts.pin, { exact: true }).fill('novatest42');
         await page.getByRole('button', { name: texts.unlock, exact: true }).click();
 
@@ -106,3 +106,14 @@ for (const french of [false, true]) {
     });
   }
 }
+
+test('an open Firmware page asks for the password of the settings file on request only', async ({ page }) => {
+  await serve(page, ['schedule', 'firmware']);
+  await page.goto('/#firmware');
+  await expect(page.getByRole('heading', { name: 'Settings file' })).toBeVisible();
+  await expect(page.locator('input[type=password]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await page.getByLabel('Installer password', { exact: true }).fill('novatest42');
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Download the settings' })).toBeVisible();
+});

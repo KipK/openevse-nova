@@ -6,7 +6,7 @@ Installers need to save the settings of Nova before an update or a board replace
 
 ## What Changes
 
-- Access gets two buttons, in English and French: **download** the settings as a JSON file, and **restore** them from such a file.
+- The Firmware page gets two buttons, in English and French: **download** the settings as a JSON file, and **restore** them from such a file.
 - The page builds the file from the settings resources that exist, and restores it through the same resources, one after the other. Nova gets no new route, record or state.
 - Before a restore, the page compares the file with the charger, shows what will change and asks for a confirmation. It writes only what differs, with the charger in Off and on the same circuit.
 - A restore that stops half-way says where. Choosing it again finishes it, since only what still differs is sent.
@@ -33,4 +33,4 @@ A backup or restore route on the unit. All-or-nothing restore. Network, broker, 
 
 ## Impact
 
-`web-ui` (one component on Access, one module, two locales), the guides in both languages, README. No Rust code, no API change. The gzip budget of the UI is the constraint: 1,288 B were left of 131,072 B, to be measured before the work.
+`web-ui` (one component on Firmware, one module, two locales), the guides in both languages, README. No Rust code, no API change. The gzip budget of the UI is the constraint: 1,288 B were left of 131,072 B, to be measured before the work.

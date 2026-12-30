@@ -98,6 +98,7 @@
 <section class="card">
   <InstallerForm onsubmit={restore}>
     <h2>{t('backup.title')}</h2>
+    <p>{t('backup.without')}</p>
     <button type="button" {disabled} onclick={download}>{t('backup.download')}</button>
     <label for="backup-file">{t('backup.file')}</label>
     <input id="backup-file" type="file" accept=".json" {disabled} onchange={choose} />

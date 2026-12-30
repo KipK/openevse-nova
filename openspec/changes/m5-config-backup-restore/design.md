@@ -22,6 +22,10 @@ The first draft added `GET` and `PUT /api/v1/installer/backup`. To make several 
 
 What it protected against is a charge on a mix of old and new settings. An installer who edits the pages one by one makes the same mixes today, and each is safe by the rules of its own resource. With Off required and the order of D4, an interrupted restore is an unfinished edit, visible and repeatable, not a new state.
 
+It is on the Firmware page (owner, 2026-12-27 and 2026-12-30: not a subject of Access), with the update, the restarts and the factory reset. That page can be opened without a password, but the section reads the circuit, which always needs a session: without one, the page shows a button that asks for the login, and nothing else.
+
+The pages opened without a password are not in the file. Nova asks for the installer password again to change them, also with a session, so the restore would need a password field. It was tried: 119 B, over the budget. The owner chose to leave them out (2026-12-30). A new board protects every page but the schedule, so forgetting them leaves the charger more closed, never more open. The section says what the file does not hold.
+
 The price: a restore is not atomic, and it needs the page to stay open. A script can use the same resources.
 
 ### D2. The file
@@ -49,8 +53,8 @@ Everything is shown as text, from the parsed object that will be sent. Nothing o
 2. Warn when the file turns load shedding off. The new measurement sources are in the list, and the last message asks to check them before choosing a mode.
 3. On confirmation, read again. If the charger changed since the list was made, show the new list and wait for a new confirmation.
 4. Send the sections that differ, one at a time, through the usual queue, in this order: load shedding, measurements, vehicle, solar, schedule, wake, light, screen text, permanent limit. Load shedding moves to the end when the file has it off. So a restore that stops while it turns load shedding on leaves it on, and one that stops while it turns it off leaves it on too. When it is on before and after, a stop can leave the new limits on the old sources: the mode Off makes this acceptable, not the order. The refresh delay that solar shares with load shedding is the one of load shedding. When the file has load shedding off, solar is sent with the delay in use, and the new one goes with load shedding, last: a stop never leaves load shedding on with a longer delay.
-5. Stop at the first refusal or lost answer, when the last state received is not Off, and when Access is locked or left. Never repeat a request by itself. The restore lives in the component: once Access is gone it is over, also after a new login. The charger would not stop it, since the resources of an open page need no session.
-6. After a stop, name the page where it happened (a lock or leaving the page removes Access and its message; choosing the file again shows what is left), and compare again only when the installer chooses the file again. The list then shows what is left.
+5. Stop at the first refusal or lost answer, when the last state received is not Off, and when the page is locked or left. Never repeat a request by itself. The restore lives in the component: once it is gone it is over, also after a new login. The charger would not stop it, since the resources of an open page need no session.
+6. After a stop, name the page where it happened (a lock or leaving the page removes the section and its message; choosing the file again shows what is left), and compare again only when the installer chooses the file again. The list then shows what is left.
 
 The page never changes the mode. It ends with: check the measurements, then choose the mode. It does not say that the charger is in Off, since another device can change that at any time.
 
@@ -58,7 +62,7 @@ The page never changes the mode. It ends with: check the measurements, then choo
 
 Existing labels are used (names of the pages, refusals). Fields are shown under their name in the file (`power_limit_w: 9000 → 6000`): a table of translated names would cost about as much as the rest, for a list that the installer reads once. The limit is not raised without the owner.
 
-Measured: the first page cost 2,341 B where 1,244 B were left. Without its introduction, Cancel, Try again and second warning it costs 1,907 B. The rest comes from the build, which shortens the message keys (`web-ui/scripts/message-keys.mjs`): a key was shipped in full in the table and at each use. A key that the code may build with `+` or a template keeps its name; the browser tests run on the result. Gain: about 950 B. The change ends at +1,021 B, with 223 B left.
+Measured: the first page cost 2,341 B where 1,244 B were left. Without its introduction, Cancel, Try again and second warning it costs 1,907 B. The rest comes from the build, which shortens the message keys (`web-ui/scripts/message-keys.mjs`): a key was shipped in full in the table and at each use. A key that the code may build with `+` or a template keeps its name; the browser tests run on the result. Gain: about 950 B. On Firmware, with the button that asks for the login and the line that says what is left out, the change ends at +1,178 B, with 66 B left.
 
 ## Risks / Trade-offs
 
@@ -68,7 +72,7 @@ Measured: the first page cost 2,341 B where 1,244 B were left. Without its intro
 | Cut within 30 s after the end | The schedule and the permanent limit may be the old ones. The comparison shows it |
 | Answer lost | Said as unknown, nothing sent again |
 | Someone leaves Off on another device during the restore | The page stops at the next state. Each section in force passed its own checks |
-| Off ends, or Access is left, while a write waits behind another request of the page | That one write may still go. It passes the checks of its own resource; no other follows |
+| Off ends, or the page is left, while a write waits behind another request of the page | That one write may still go. It passes the checks of its own resource; no other follows |
 | Another installer edits meanwhile | Seen at step 3. In the second that follows, the last write wins, as between two open pages today |
 | A topic moves from the vehicle to the measurements, or a topic is under the base topic of this charger | 422 that names the field. Clear it on its page, then restore again |
 | Firmware just updated | 409 `image_not_confirmed` with its usual sentence for shedding, solar, measurements and vehicle. The restore stops there; a section sent before is stored |

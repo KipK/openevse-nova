@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Backup from './Backup.svelte';
   import InputToken from './InputToken.svelte';
   import Installer from './Installer.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
@@ -112,7 +111,6 @@
   </InstallerForm>
 </section>
 <InputToken {connection} {now} />
-<Backup {connection} />
 <Installer {connection} {now} title={t('auth.pin')} />
 
 <style>

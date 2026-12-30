@@ -90,7 +90,7 @@ If you skip step 4, the older version loses all your MQTT settings and topics, t
 
 ## Save and restore the settings
 
-Under **Settings** > **Access**, **Settings file**, you can keep your settings in a file on your phone or computer, for example before you replace the Wi-Fi board.
+Under **Settings** > **Firmware**, **Settings file**, you can keep your settings in a file on your phone or computer, for example before you replace the Wi-Fi board.
 
 **In the file**: the schedule, load shedding, solar, the measurements, the vehicle, the light, the screen text, the wake options and your current limit. **Not in it**: the passwords, the token, the network, the MQTT broker, the badges, the pages opened without a password, the controller settings, the energy total and the history. Keep the file to yourself all the same: it describes your home.
 
@@ -100,9 +100,9 @@ Under **Settings** > **Access**, **Settings file**, you can keep your settings i
 
 1. On a new board, do [the first setup](#first-setup) first, with the same maximum current, phases and voltage. If you changed the voltage, restart Nova. If you use MQTT, set the broker too.
 2. Choose **Off** on the **Charge** screen.
-3. In **Settings** > **Access**, choose the file. Nothing is changed yet: the page lists what will change, for example `power_limit_w: 9000 → 6000`.
+3. In **Settings** > **Firmware**, choose the file. Nothing is changed yet: the page lists what will change, for example `power_limit_w: 9000 → 6000`. If nothing differs, it says so and there is no **Restore** button.
 4. Read the list, above all load shedding and the measurements, then press **Restore**. Stay on the page until it says that the settings are restored.
-5. If your meter sends its values over HTTP, create a token on the same page and give it to the sender. Look at **Settings** > **Measurements**: the values must arrive and be right. If you use a [received power limit](home-meter.md#power-limit-received), send it again: until then, only your own limit applies. **Power limit in use**, under **Load shedding**, shows it.
+5. If your meter sends its values over HTTP, create a token under **Settings** > **Access** and give it to the sender. Look at **Settings** > **Measurements**: the values must arrive and be right. If you use a [received power limit](home-meter.md#power-limit-received), send it again: until then, only your own limit applies. **Power limit in use**, under **Load shedding**, shows it.
 6. Choose the mode again on the **Charge** screen.
 
 **If the restore stops half-way**, the page says at which setting. What was sent before is kept, and the rest is as it was. Check that the charger is still in **Off**, correct what the message says, then choose the file again: only what is missing is sent.
@@ -177,8 +177,8 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 | **Charger** > **Safety** | [the charger's safety checks and fault counters](charger-settings.md#safety) | always |
 | **Charger** > **Energy counter** | total energy; **Import the controller total** takes over what the charger had counted before; **Reset the meter** sets it to zero, for good; [current calibration](charger-settings.md#current-calibration) | yes, at first |
 | **Charger** > **Light and screen** | [brightness of the charger light](user-guide.md#the-light-on-the-charger) and its rest, [text of the screen](user-guide.md#the-chargers-screen) and [its type](charger-settings.md#screen-type) | yes, at first |
-| **Charger** > **Firmware** | versions, [update](#update-the-firmware), [restart the controller](charger-settings.md#restart-the-controller), **Restart Nova**, **Factory reset** | yes, at first |
-| **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password), [settings file](#save-and-restore-the-settings) | always |
+| **Charger** > **Firmware** | versions, [update](#update-the-firmware), [restart the controller](charger-settings.md#restart-the-controller), **Restart Nova**, **Factory reset**, [settings file](#save-and-restore-the-settings) (always asks for the password) | yes, at first |
+| **Charger** > **Access** | installer password, [which pages ask for it](#choose-which-pages-ask-for-the-password) | always |
 
 The voltage, the names and the time server apply after a restart: **Restart Nova** is on the same page.
 

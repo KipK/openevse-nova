@@ -116,7 +116,7 @@ describe('the file', () => {
   });
 });
 
-describe('on Access', () => {
+describe('on Firmware', () => {
   let fake: FakeApi;
   let docs: Record<string, Json>;
   let state: Json;
@@ -150,7 +150,7 @@ describe('on Access', () => {
   }
   /** `on`, scripted before the page starts, wins over these answers. */
   async function start(open: string[] = ['schedule']) {
-    history.replaceState(null, '', '#access');
+    history.replaceState(null, '', '#firmware');
     fake.http.byDefault('GET', '/api/v1/state', json(200, state))
       .byDefault('POST', '/api/v1/auth/login', json(200, { token: session }))
       .byDefault('POST', '/api/v1/auth/logout', json(200, {}))
@@ -232,6 +232,16 @@ describe('on Access', () => {
     expect(screen.queryByText(t('backup.download'))).toBeNull();
   });
 
+  it('asks for the password on request when Firmware is open without one', async () => {
+    await start(['schedule', 'firmware']);
+    expect(document.querySelector('input[type=password]')).toBeNull();
+    expect(input()).toBeNull();
+    await press('auth.login');
+    expect(input()).toBeNull();
+    await unlock();
+    expect(input()).not.toBeNull();
+  });
+
   it('shows the changes and says that load shedding goes off, and sends nothing', async () => {
     await start();
     await unlock();
@@ -273,9 +283,10 @@ describe('on Access', () => {
     expect(input().value).toBe('');
   });
 
-  it('says when there is nothing to change', async () => {
+  it('says when there is nothing to change, and what the file does not hold', async () => {
     await start();
     await unlock();
+    expect(text()).toContain(t('backup.without'));
     await choose(fileOf());
     expect(text()).toContain(t('backup.same'));
     expect(screen.queryByRole('button', { name: t('backup.restore') })).toBeNull();
@@ -498,7 +509,7 @@ describe('on Access', () => {
     await start();
     await unlock();
     await choose(twoSections());
-    for (const hash of ['#settings', '#access']) {
+    for (const hash of ['#settings', '#firmware']) {
       history.replaceState(null, '', hash);
       window.dispatchEvent(new HashChangeEvent('hashchange'));
       await settle();

@@ -90,7 +90,7 @@ Si vous sautez l’étape 4, la version plus ancienne perd tous vos réglages MQ
 
 ## Enregistrer et restaurer les réglages
 
-Dans **Réglages** > **Accès**, **Fichier des réglages**, vous pouvez garder vos réglages dans un fichier sur votre téléphone ou votre ordinateur, par exemple avant de remplacer la carte Wi-Fi.
+Dans **Réglages** > **Firmware**, **Fichier des réglages**, vous pouvez garder vos réglages dans un fichier sur votre téléphone ou votre ordinateur, par exemple avant de remplacer la carte Wi-Fi.
 
 **Dans le fichier** : la programmation, le délestage, le solaire, les mesures, le véhicule, le voyant, le texte de l’écran, les options de réveil et votre limite de courant. **Pas dans le fichier** : les mots de passe, le jeton, le réseau, le broker MQTT, les badges, les pages ouvertes sans mot de passe, les réglages du contrôleur, le total d’énergie et l’historique. Gardez tout de même ce fichier pour vous : il décrit votre installation.
 
@@ -100,9 +100,9 @@ Dans **Réglages** > **Accès**, **Fichier des réglages**, vous pouvez garder v
 
 1. Sur une carte neuve, faites d’abord [la première configuration](#première-configuration), avec le même courant maximal, les mêmes phases et la même tension. Si vous avez changé la tension, redémarrez Nova. Si vous utilisez MQTT, réglez aussi le broker.
 2. Choisissez **Arrêt** sur l’écran **Charge**.
-3. Dans **Réglages** > **Accès**, choisissez le fichier. Rien n’est encore changé : la page liste ce qui va changer, par exemple `power_limit_w: 9000 → 6000`.
+3. Dans **Réglages** > **Firmware**, choisissez le fichier. Rien n’est encore changé : la page liste ce qui va changer, par exemple `power_limit_w: 9000 → 6000`. Si rien ne diffère, elle le dit et il n’y a pas de bouton **Restaurer**.
 4. Lisez la liste, surtout le délestage et les mesures, puis appuyez sur **Restaurer**. Restez sur la page jusqu’à ce qu’elle dise que les réglages sont restaurés.
-5. Si votre compteur envoie ses valeurs par HTTP, créez un jeton sur la même page et donnez-le à l’appareil qui les envoie. Regardez **Réglages** > **Mesures** : les valeurs doivent arriver et être justes. Si vous utilisez une [limite de puissance reçue](home-meter.md#limite-de-puissance-reçue), envoyez-la de nouveau : d’ici là, seule votre propre limite s’applique. **Limite de puissance appliquée**, dans **Délestage**, l’affiche.
+5. Si votre compteur envoie ses valeurs par HTTP, créez un jeton dans **Réglages** > **Accès** et donnez-le à l’appareil qui les envoie. Regardez **Réglages** > **Mesures** : les valeurs doivent arriver et être justes. Si vous utilisez une [limite de puissance reçue](home-meter.md#limite-de-puissance-reçue), envoyez-la de nouveau : d’ici là, seule votre propre limite s’applique. **Limite de puissance appliquée**, dans **Délestage**, l’affiche.
 6. Choisissez de nouveau le mode sur l’écran **Charge**.
 
 **Si la restauration s’arrête en route**, la page dit à quel réglage. Ce qui a été envoyé avant est gardé, et le reste est comme avant. Vérifiez que la borne est toujours en **Arrêt**, corrigez ce que dit le message, puis choisissez de nouveau le fichier : seul ce qui manque est envoyé.
@@ -177,8 +177,8 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | **Borne** > **Sécurité** | [les contrôles de sécurité de la borne et les compteurs de défauts](charger-settings.md#sécurité) | toujours |
 | **Borne** > **Compteur d’énergie** | énergie totale ; **Importer le total du contrôleur** reprend ce que la borne avait compté avant ; **Remettre le compteur à zéro** l’efface pour de bon ; [calibrage du courant](charger-settings.md#calibrage-du-courant) | oui, au départ |
 | **Borne** > **Voyant et écran** | [la luminosité du voyant de la borne](user-guide.md#le-voyant-de-la-borne) et son repos, [le texte de l’écran](user-guide.md#lécran-de-la-borne) et [son type](charger-settings.md#type-décran) | oui, au départ |
-| **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne** | oui, au départ |
-| **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe), [fichier des réglages](#enregistrer-et-restaurer-les-réglages) | toujours |
+| **Borne** > **Firmware** | versions, [mise à jour](#mettre-à-jour-le-firmware), [redémarrer le contrôleur](charger-settings.md#redémarrer-le-contrôleur), **Redémarrer Nova**, **Réinitialiser la borne**, [fichier des réglages](#enregistrer-et-restaurer-les-réglages) (demande toujours le mot de passe) | oui, au départ |
+| **Borne** > **Accès** | mot de passe installateur, [les pages qui le demandent](#choisir-les-pages-qui-demandent-le-mot-de-passe) | toujours |
 
 La tension, les noms et le serveur de temps prennent effet après un redémarrage : **Redémarrer Nova** est sur la même page.
 

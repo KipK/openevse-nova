@@ -30,19 +30,19 @@
 ## 1. The page
 
 - [x] 1.1 [L1] `web-ui/src/lib/backup.ts`: the table of sections, the file, the checks of D3 and the comparison, without any component. Tests: round trip, sentinel secrets and live values left out (I2), missing and unknown fields, version, circuit, hostile strings.
-- [x] 1.2 [L1] `Backup.svelte` on Access: download, list, warnings, confirmation, restore. Tests: each scenario of the delta, with the requests seen by the fake unit (I1, I3, I4).
+- [x] 1.2 [L1] `Backup.svelte` on Firmware: download, list, warnings, confirmation, restore. Tests: each scenario of the delta, with the requests seen by the fake unit (I1, I3, I4).
 - [x] 1.3 [L1] The texts in English and French. Check: `npm run check`, `npm test`, `npm run build`, `tools/ui-size.sh origin/main` recorded here, under 131,072 B.
 - [x] 1.4 [L1] Browser test (`npm run test:e2e -- --project=chromium`): the file is downloaded, changed, chosen and restored, phone width, both languages, no accessibility fault. A picture for the owner.
 
 - [x] 1.5 [L1] The build shortens the message keys (D5). Tests: same name in the table and its uses, keys built from parts kept, order of the table kept. The browser tests run on the built page.
 
-  2026-12-30: check without error, 1,339 tests, all pass, after the review fixes. UI 130,849 B, +1,021 B, 223 B left. The browser tests found two faults that the unit tests cannot see: a key that is whole and also the start of a built one lost its text, and the page had no style without the shared form. Both are fixed, the first with a test. The whole Chromium series passes: 183 tests.
+  2026-12-30: check without error, 1,339 tests, all pass, after the review fixes. UI 130,849 B, +1,021 B, 223 B left. The browser tests found two faults that the unit tests cannot see: a key that is whole and also the start of a built one lost its text, and the page had no style without the shared form. Both are fixed, the first with a test. The whole Chromium series passes: 183 tests. After the move to the Firmware page: 1,340 tests and 184 Chromium tests pass, UI 131,006 B, +1,178 B, 66 B left.
 
 ## Safety self-check (1.1, 1.2)
 
 1. Check then use: the settings are read again after the confirmation, and the mode is checked when each write is queued (a write that waits behind another request may still go, see the risks). The page knows the last state received only (I3); each write is checked and stored whole by the charger.
 2. Await points: after each one, `gone` and the mode are checked again before the next write.
-3. Cancellation and drop: leaving or locking Access destroys the component and sets `gone`; the write under way ends, no other starts.
+3. Cancellation and drop: leaving or locking the page destroys the component and sets `gone`; the write under way ends, no other starts.
 4. Partial failure: the sections sent stay, the others are as before; the order of D4 keeps load shedding on.
 5. Time and ordering: one request at a time; no clock is compared.
 6. Invariants: I1 to I4, mapped to their tests in 2.2.
@@ -68,3 +68,5 @@
 ## 3. Owner checks
 
 - [ ] 3.1 [L3] On the test charger, in Off: download, change a schedule and a light setting, restore, and read them back. The login, the broker and the badges are unchanged.
+
+  2026-12-30, dev board with a simulated controller, image 3a164c62: the owner downloaded, changed a setting and restored it in Off, fine. They asked for the Firmware page instead of Access, and for a clearer sentence when nothing differs. Left: the same on the test charger with the new page, and the login, the broker and the badges read back.
