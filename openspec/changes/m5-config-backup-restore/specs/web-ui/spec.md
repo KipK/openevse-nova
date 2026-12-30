@@ -40,11 +40,15 @@ Once a file is chosen, Access SHALL read the settings of the charger again and l
 - **THEN** nothing is sent and the file is forgotten
 
 ### Requirement: A file that does not fit is refused before any write
-Access SHALL refuse a file that is not a settings file of version 1, that names a section or a field unknown to the charger, or whose maximum current, phases or voltage differ from those of the charger, and SHALL say which of these it is. A field missing from the file SHALL keep the value of the charger.
+Access SHALL refuse a file that is not a settings file of version 1, that names a section or a top-level field of a section unknown to the charger, or whose maximum current, phases or voltage are missing or differ from those of the charger. It SHALL say whether the circuit differs or the file cannot be restored on this charger. A section, or a field of a section, missing from the file SHALL keep the value of the charger.
 
 #### Scenario: Other circuit
 - **WHEN** a file of a 32000 mA circuit is chosen on a charger set to 16000 mA
 - **THEN** the page says that the circuit differs, and nothing is sent
+
+#### Scenario: Circuit missing
+- **WHEN** the file has no circuit, or a circuit without its number of phases
+- **THEN** it is refused and nothing is sent
 
 #### Scenario: Later version or wrong file
 - **WHEN** the file has `nova_settings` 2, holds a broker address, or is a picture
@@ -55,11 +59,19 @@ Access SHALL refuse a file that is not a settings file of version 1, that names 
 - **THEN** that field keeps its value on the charger and the rest is compared
 
 ### Requirement: A restore writes in Off, one page at a time
-The restore SHALL be possible only in mode Off. It SHALL send only the settings that differ, one request at a time, load shedding first when the file enables it and last otherwise, and SHALL never change the mode, the circuit, the network, the broker or the access rules. It SHALL stop at the first refusal, at a lost answer, when the mode is no longer Off, and when Access is locked or left.
+The restore SHALL be possible only in mode Off. It SHALL send only the settings that differ, one request at a time, load shedding first when the file enables it and last otherwise, and SHALL never change the mode, the circuit, the network, the broker or the access rules. It SHALL stop at the first refusal, at a lost answer, when the last state received is not Off, and for good when Access is locked or left.
 
 #### Scenario: Restore completed
 - **WHEN** the installer confirms, in Off, a file that changes the schedule, the measurements and enables load shedding
 - **THEN** load shedding is sent first, then the two others, nothing else, and the page says to check the measurements before choosing a mode
+
+#### Scenario: Load shedding turned off last
+- **WHEN** the installer confirms, in Off, a file that changes the measurements and turns load shedding off
+- **THEN** the measurements are sent first, then load shedding
+
+#### Scenario: Locked or left during the restore
+- **WHEN** Access is locked or left while a section is being sent
+- **THEN** no further section is sent, also after a new login, and choosing the file again lists what still differs
 
 #### Scenario: Not in Off
 - **WHEN** the charger is in mode Normal
@@ -70,11 +82,11 @@ The restore SHALL be possible only in mode Off. It SHALL send only the settings 
 - **THEN** no further section is sent and the page says that the restore is not complete
 
 ### Requirement: An incomplete restore says where it stopped
-After a stop, Access SHALL name the page whose settings were not confirmed, give the reason of the refusal or say that the answer was lost, and send nothing again by itself. A new comparison, asked by the installer, SHALL list only what still differs.
+After a stop, Access, when it is still shown, SHALL name the page whose settings were not confirmed, give the reason of the refusal or say that the answer was lost, and send nothing again by itself. A new comparison, asked by the installer, SHALL list only what still differs.
 
 #### Scenario: Refused half-way
-- **WHEN** the schedule was stored and the measurements are refused because a topic is already a vehicle topic
-- **THEN** the page names Measurements and the field, and the next comparison no longer lists the schedule
+- **WHEN** the load shedding settings were stored and the measurements are refused because a topic is already a vehicle topic
+- **THEN** the page names Measurements and the field, and the next comparison no longer lists load shedding
 
 #### Scenario: Answer lost
 - **WHEN** the connection drops before the answer to a section

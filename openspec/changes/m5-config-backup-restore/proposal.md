@@ -33,4 +33,4 @@ A backup or restore route on the unit. All-or-nothing restore. Network, broker, 
 
 ## Impact
 
-`web-ui` (one component on Access, one module, two locales), the guides in both languages, README. No Rust code, no API change. The gzip budget of the UI is the constraint: about 1,500 B are left of 131,072 B, to be measured before the work.
+`web-ui` (one component on Access, one module, two locales), the guides in both languages, README. No Rust code, no API change. The gzip budget of the UI is the constraint: 1,288 B were left of 131,072 B, to be measured before the work.
