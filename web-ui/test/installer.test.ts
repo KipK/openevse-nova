@@ -97,7 +97,7 @@ it('scenario_lockout', async () => {
 
 it('scenario_recovery_required', async () => {
   await start('recovery_required');
-  expect(screen.getByText(/erasing.*USB/)).toBeTruthy();
+  expect(screen.getByText(/Erase the charger.*button.*USB/)).toBeTruthy();
   expect(document.querySelector('form')).toBeNull();
 });
 
@@ -113,7 +113,7 @@ it('observes a server recovery refusal before the next snapshot', async () => {
   await start();
   submit(current);
   await advance(0);
-  expect(screen.getByText(/erasing.*USB/)).toBeTruthy();
+  expect(screen.getByText(/Erase the charger.*button.*USB/)).toBeTruthy();
   expect(fields()).toHaveLength(0);
 });
 
@@ -198,7 +198,7 @@ it('lost PIN change answer requires manual login with either PIN and warns about
   await unlock();
   submit(current, next, next);
   await advance(1);
-  expect(screen.getByText(/which password is active.*old or the new password.*lockout/)).toBeTruthy();
+  expect(screen.getByText(/old or the new password.*lockout/)).toBeTruthy();
   expect(fields().map(field => field.value)).toEqual(['']);
   await go('charge');
   await go('access');

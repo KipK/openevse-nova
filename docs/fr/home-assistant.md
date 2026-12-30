@@ -45,7 +45,7 @@ Les noms sont en anglais, quelle que soit la langue de Home Assistant. Quand la 
 - **Quand [un badge est exigé](badges.md)** : Badge access, Start without badge allowed. Jamais le nom ni le numéro d’un badge.
 - **Avec la programmation** : In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Les plages se modifient dans Nova, pas dans Home Assistant.
 
-**Charge enabled** est désactivé quand la charge reste arrêtée tant que vous n’agissez pas : mode Off, une pause, un arrêt venu d’ailleurs, ou une limite de session atteinte. Il reste activé quand Nova ne fait qu’attendre, par exemple la programmation ou le soleil.
+**Charge enabled** est désactivé quand la charge reste arrêtée tant que vous n’agissez pas : mode Off, une pause, un arrêt venu d’ailleurs, une limite de session atteinte, ou une voiture qui [attend Démarrer](user-guide.md#démarrer-chaque-charge-vous-même). Il reste activé quand Nova ne fait qu’attendre, par exemple la programmation ou le soleil.
 
 **Current limit** est votre choix. **Permitted current** est ce que Nova autorise en ce moment, et **Limited by** dit pourquoi. **Current** est ce que la voiture prend vraiment.
 

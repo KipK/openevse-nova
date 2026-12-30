@@ -202,7 +202,7 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
         await refused.locator('#pin-new').fill(password);
         await refused.locator('#pin-repeat').fill(password);
         await refused.getByRole('button', { name: 'Créer le mot de passe installateur' }).click();
-        await expect(refused.getByRole('alert')).toContainText('effacez sa mémoire flash');
+        await expect(refused.getByRole('alert')).toContainText('après avoir effacé sa mémoire');
         await capture(refused, 'takeover');
       } finally {
         await refused.close();

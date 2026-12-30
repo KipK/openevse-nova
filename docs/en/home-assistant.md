@@ -45,7 +45,7 @@ The names are in English, whatever the language of Home Assistant. When the char
 - **When [a badge is required](badges.md)**: Badge access, Start without badge allowed. Never the name or the number of a badge.
 - **With the schedule on**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Slots are changed in Nova, not in Home Assistant.
 
-**Charge enabled** is off when charging is stopped until you act: mode Off, a pause, a stop by something else, or a session limit that was reached. It stays on while Nova only waits, for example for the schedule or the sun.
+**Charge enabled** is off when charging is stopped until you act: mode Off, a pause, a stop by something else, a session limit that was reached, or a car [waiting for Start](user-guide.md#start-each-charge-yourself). It stays on while Nova only waits, for example for the schedule or the sun.
 
 **Current limit** is what you chose. **Permitted current** is what Nova allows now, and **Limited by** says why. **Current** is what the car really takes.
 

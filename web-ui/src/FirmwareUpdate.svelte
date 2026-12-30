@@ -106,7 +106,7 @@
   <h2 id="update-confirm-title">{t(chosen?.descriptor.foreign ? 'update.foreign_title' : 'update.confirm_title')}</h2>
   {#if chosen?.descriptor.foreign}
     <dl>
-      <div><dt>{t('update.controller_max')}</dt><dd>{amps(connection.health.currentHidden ? null : connection.latest?.limits.controller_max_ma)}</dd></div>
+      <div><dt>{t('details.cap.controller_max')}</dt><dd>{amps(connection.health.currentHidden ? null : connection.latest?.limits.controller_max_ma)}</dd></div>
       <div><dt>{t('installer.limits')}</dt><dd>{amps(connection.latest?.limits.installer_max_ma || null)}</dd></div>
     </dl>
     <p>{t('update.foreign_warning')}</p>

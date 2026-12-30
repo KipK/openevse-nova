@@ -153,9 +153,11 @@
   const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
     ? formatDuration(Math.ceil((solar.holdMs - elapsedMs) / 1000)) : '');
   // A reached limit is not named where the banner says it in plain words.
-  const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)));
+  // The wait for a start is said even while load shedding leaves no room.
+  const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)
+    && !(gate === 'below_minimum' && snapshot.closed_gates.includes('manual_start'))));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
-  const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off' && gate !== 'rfid'
+  const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off' && gate !== 'rfid' && gate !== 'manual_start'
     && solar?.key !== `charge.gate.${gate}` && !(gate === 'session_limit' && limitKey) && !(gate === 'schedule' && scheduled)
     && !(gate === 'below_minimum' && (snapshot.limits.binding === 'load_shedding' || snapshot.limits.binding === 'solar'))).length ?? 0);
   const otherCount = $derived(otherGates
@@ -242,7 +244,7 @@
         {:else if reached && snapshot?.status.paused_by === 'gate'}
           <!-- The banner says why. -->
         {:else if snapshot?.status.kind === 'paused' && snapshot.status.paused_by && snapshot.mode !== 'off' && resumeMs === null}
-          <p>{t(`charge.paused.${snapshot.status.paused_by}`)}</p>
+          <p>{t(snapshot.status.paused_by === 'gate' ? 'charge.gate.unknown' : `charge.paused.${snapshot.status.paused_by}`)}</p>
         {:else if gate && health.layer === 'charger'}
           <p>{t(gateKey(gate, snapshot))}</p>
         {/if}

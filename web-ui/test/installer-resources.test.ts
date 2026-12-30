@@ -588,7 +588,7 @@ it('scenario_installer_system_page_with_a_measured_voltage shows the measured va
   await advance(0);
   expect(screen.getByText('Measured voltage in use: 236 V')).toBeTruthy();
   const hint = screen.getByText(/Used only while no measured voltage arrives/);
-  expect(hint.textContent).toContain('voltage of one phase at the charger');
+  expect(hint.textContent).toContain('One phase at the charger');
   expect(screen.getByLabelText<HTMLInputElement>(/Voltage per phase/, { selector: 'input' }).getAttribute('aria-describedby')).toContain('voltage-help');
 });
 

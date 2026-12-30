@@ -12,7 +12,7 @@ If the `.local` name doesn’t work, find the charger’s IP address in your rou
 
 ## Charge your car
 
-Plug in and select **Normal** on the **Charging** screen. Charging starts automatically when conditions allow. If you paused charging earlier, tap **Resume**.
+Plug in and select **Normal** on the **Charging** screen. Charging starts automatically when conditions allow, unless you chose to [start each charge yourself](#start-each-charge-yourself). If you paused charging earlier, tap **Resume**.
 
 Look for **Charging now**. If the screen asks for a badge, see [Charge with a badge](badges.md). If the car is waiting or charging slowly, open **Details** or check [troubleshooting](troubleshooting.md).
 
@@ -34,6 +34,21 @@ Tap **Pause**, then **Resume** when you’re ready. A short press on the charger
 The charger waits at least 30 seconds after a pause. Tap **Stay paused** during the **Resumes in** countdown to cancel the restart.
 
 **A restart or power cut cancels a pause.** The car may start charging again automatically or wait for **Resume**. Choose **Off** to keep it stopped.
+
+## Start each charge yourself
+
+Do you prefer the car to wait until you say so? Open **Settings** > **Vehicle** (installer password), tick **Wait for Start**, then **Save** just below. It is off at first.
+
+Example: you plug in at 6 pm. The screen says **Press Start to charge.** You tap **Start** and the car charges until you unplug it. The next time, it waits again.
+
+- You can also turn on **Charge enabled** in [Home Assistant](home-assistant.md#accept-commands), or briefly press the charger's button, on chargers where it pauses charging.
+- It applies in mode **Normal** only. **Solar**, **Scheduled** and **Boost** do not wait for **Start**. A car that is only waiting for sun or a slot waits for **Start** if you then choose **Normal**.
+- One **Start** is enough until you unplug. **After a power cut, a charge already started goes on by itself.** A car not started yet still waits.
+- If [load shedding](load-shedding.md) holds the charge, you can press **Start** anyway: charging begins when there is room.
+- If the charger cannot see the car, for example just after a power cut, **Start** lasts one minute. If the screen asks again, press it again.
+- Turning the option on does not stop a charge in progress.
+- Where [a badge is required](badges.md), the badge is the start.
+- **It does not keep others from charging**: anyone on your Wi-Fi can press **Start**.
 
 ## Set a charging limit
 

@@ -61,7 +61,7 @@ async function serve(page: Page) {
     soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', http_inputs: ['soc', 'range'],
     mqtt_state: 'disabled', refused: [], readings: { soc: null, range: null, charge_time_left: null, charge_limit: null },
   } }));
-  await page.route('/api/v1/installer/wake', route => route.fulfill({ json: { wake_vehicle: false, short_charge: false } }));
+  await page.route('/api/v1/installer/wake', route => route.fulfill({ json: { wake_vehicle: false, short_charge: false, manual_start: false } }));
   return { sent, urls, logs };
 }
 

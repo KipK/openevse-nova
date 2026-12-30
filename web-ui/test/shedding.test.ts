@@ -113,6 +113,17 @@ describe('Load shedding section', () => {
     expect(field('Power limit (W or VA)').value).toBe('9000');
   });
 
+  it('promises no resume while a car waits for Start', async () => {
+    const waiting = stateFixture('sheddingFallback');
+    waiting.limits.permitted_ma = 0;
+    waiting.limits.caps.load_shedding = 0;
+    Object.assign(waiting.shedding!, { state: 'active', fallback: null, reason: null });
+    waiting.closed_gates = ['below_minimum', 'manual_start'];
+    await section(stored, waiting);
+    expect(panel().textContent).toContain('Watching the house supply');
+    expect(panel().textContent).not.toContain('resumes by itself');
+  });
+
   it('asks for the installer password without a session', async () => {
     await open('#shedding', stateFixture('charging'));
     expect(screen.getByLabelText('Installer password')).toBeTruthy();

@@ -64,7 +64,7 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
   }));
   await page.route('/api/v1/installer/display-text', route => route.fulfill({ json: { display_text: 'fr', off_at_rest: true } }));
   await page.route('/api/v1/installer/vehicle', route => route.fulfill({ json: vehicle }));
-  await page.route('/api/v1/installer/wake', route => route.fulfill({ json: { wake_vehicle: false, short_charge: false } }));
+  await page.route('/api/v1/installer/wake', route => route.fulfill({ json: { wake_vehicle: false, short_charge: false, manual_start: false } }));
   for (const name of ['controller', 'controller/calibration', 'controller/display']) {
     const path = '/api/v1/installer/' + name;
     const [answer] = Object.values(paths[path].get.responses['200'].content['application/json'].examples) as { value: object }[];

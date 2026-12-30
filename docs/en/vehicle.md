@@ -207,9 +207,11 @@ With MQTT 3.1.1, a message over 512 bytes cuts the connection, and load shedding
 
 ## Charging does not resume
 
+The third switch there, **Wait for Start**, is something else: see [Start each charge yourself](user-guide.md#start-each-charge-yourself).
+
 If charging resumes normally, leave both options off. Otherwise, check the car’s own timer and charge limit first. If the car only starts again when you unlock it or plug it back in, it may have fallen asleep.
 
-In **Settings** > **Vehicle**, try one option at a time. Press **Save** just below the two switches. Changes apply immediately, without MQTT.
+In **Settings** > **Vehicle**, try one option at a time. Press **Save** just below the switches. Changes apply immediately, without MQTT.
 
 - **Wake the car**. When Nova resumes charging and the car asks for no current for a minute, Nova pauses, briefly interrupts the signal to the car and offers power again. The interruption lasts 10 seconds on the first try and 30 seconds on the second. The charger may display “Disabled” during each interruption. In Solar mode, each try waits for enough sun again.
 - **Short charge at plug-in**. If the car would have to wait for sun or a scheduled slot, Nova offers up to 8 A for 30 seconds of charging before it waits. **This may draw power from the grid**, even outside your usual hours. Try this option the next time you plug in. A manual pause and load shedding still apply.

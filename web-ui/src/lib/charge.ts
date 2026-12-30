@@ -101,11 +101,20 @@ export function mainAction(state: State | null): { key: string; command?: Comman
       ? { key: `charge.action.badge_free${state.session_limit?.reached ? '_unlimited' : ''}`, command: { kind: 'resume' } }
       : null;
   }
+  // A start is not offered without a car; an unknown presence keeps it.
+  const start = state.closed_gates.includes('manual_start');
+  if (start && vehicle_connected === false) return null;
+  const resume: Command = { kind: 'resume', start };
   if (status.paused_by === 'user_pause') {
-    return { key: 'charge.action.resume', command: { kind: 'resume' } };
+    return { key: 'charge.action.resume', command: resume };
   }
   // Before the waits: the resume ends the limit, and is judged without it.
-  if (state.session_limit?.reached) return { key: 'charge.action.resume_unlimited', command: { kind: 'resume' } };
+  if (state.session_limit?.reached) return { key: 'charge.action.resume_unlimited', command: resume };
+  // Load shedding does not refuse a start; any other gate does.
+  if (start) {
+    const startable = state.closed_gates.every(gate => gate === 'manual_start' || gate === 'below_minimum');
+    return startable ? { key: 'boost.start', command: resume } : null;
+  }
   if (status.paused_by === 'gate' || status.paused_by === 'min_off_time') {
     return resume_in_ms === null && !waitsForSun(state) && !waitsForSlot(state) ? null
       : { key: 'charge.action.stay_paused', command: { kind: 'stay-paused' } };

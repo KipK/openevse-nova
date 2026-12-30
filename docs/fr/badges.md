@@ -24,7 +24,7 @@ Exemple : le soir, Anna branche sa voiture en mode **Programmé** et présente s
 - Pendant la charge d’Anna, le badge de Marc n’a aucun effet.
 - Si une [limite pour cette charge](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie) a arrêté la voiture, présenter le badge enlève la limite et relance la charge.
 
-**Il faut présenter le badge à nouveau** quand la voiture a été débranchée, après une coupure de courant, une mise à jour ou un redémarrage de la borne. Après une coupure la nuit, la voiture attend donc votre badge.
+**Il faut présenter le badge à nouveau** quand la voiture a été débranchée, après une coupure de courant, une mise à jour ou un redémarrage de la borne. Après une coupure la nuit, la voiture attend donc votre badge. Le bouton [**Démarrer**](user-guide.md#démarrer-chaque-charge-vous-même), lui, n’est pas redemandé après une coupure.
 
 ## Ajouter un badge
 

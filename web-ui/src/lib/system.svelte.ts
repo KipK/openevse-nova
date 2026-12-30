@@ -23,6 +23,8 @@ type SystemFields = {
   off_at_rest: boolean;
   wake_vehicle: boolean;
   short_charge: boolean;
+  /** A plugged-in car waits for Start in mode Normal. */
+  manual_start: boolean;
 };
 /** The Wi-Fi pair is read-only here: the network is set by `wifi-join` only (the PUT refuses it with 400). */
 type SystemDocument = SystemFields & { wifi_ssid: string; wifi_psk_set: boolean };

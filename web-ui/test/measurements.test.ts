@@ -371,8 +371,8 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
   });
 
   const warning = () => is(
-    'Load shedding is on. After saving, charging pauses or drops to 6 A until two new meter values arrive (this can take over a minute). It stays so without one of the values that load shedding needs.',
-    'Le délestage est activé. Après l’enregistrement, la charge se met en pause ou passe à 6 A jusqu’à deux nouvelles valeurs du compteur (parfois plus d’une minute). Cela reste ainsi sans l’une des valeurs nécessaires au délestage.');
+    'Load shedding is on. After saving, charging pauses or drops to 6 A until two new meter values arrive (over a minute), or while one is missing.',
+    'Le délestage est actif. Après l’enregistrement, la charge se met en pause ou passe à 6 A jusqu’à deux nouvelles mesures (plus d’une minute), ou tant qu’il en manque une.');
 
   it.each(['#measurements', '#mqtt'])('scenario_save_with_shedding_on and removing a needed topic (%s)', async hash => {
     await start({ hash, state: stateFixture('sheddingActive'), shed: shedding({ power_limit_w: 9000 }) });

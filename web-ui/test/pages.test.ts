@@ -51,7 +51,7 @@ const documents: Record<string, Json> = {
   [api + 'schedule']: { enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null },
   [root + 'solar']: { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 90 },
   [root + 'shedding']: { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 90, fallback: 'stop', rise_filter_s: 60 },
-  [root + 'wake']: { wake_vehicle: false, short_charge: false },
+  [root + 'wake']: { wake_vehicle: false, short_charge: false, manual_start: false },
   [root + 'vehicle']: {
     ...topics(['soc', 'range', 'charge_time_left', 'charge_limit']), range_unit: 'km', http_inputs: [], mqtt_state: 'connected', refused: [],
     readings: { soc: null, range: null, charge_time_left: null, charge_limit: null },
@@ -241,7 +241,7 @@ it('saves an open Solar page without a password', async () => {
 
 it('refreshes wake options on the open Vehicle page without dropping edits or saving MQTT topics', async () => {
   const path = root + 'wake';
-  const both = { wake_vehicle: true, short_charge: true };
+  const both = { wake_vehicle: true, short_charge: true, manual_start: false };
   fake.http.on('GET', path, json(200, documents[path]), json(200, { ...both, wake_vehicle: false }))
     .on('PUT', path, json(200, both));
   const app = await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle'] });

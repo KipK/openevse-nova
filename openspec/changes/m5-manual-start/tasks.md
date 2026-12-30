@@ -2,7 +2,7 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 ## 0. Before the code
 
-- [ ] 0.1 Probe, `web-ui-dev`: the texts, the switch, the Start action and the cuts of D9 without the reserve in a throwaway tree, then the UI build. Check: `tools/ui-size.sh origin/main` gives the real figure; if it is over the budget, the reserve is taken and D9 is corrected. The figure goes to `m5-overrun-signal` too [L1]
+- [x] 0.1 Probe, `web-ui-dev`: the texts, the switch, the Start action and the cuts of D9 without the reserve in a throwaway tree, then the UI build. Check: `tools/ui-size.sh origin/main` gives the real figure; if it is over the budget, the reserve is taken and D9 is corrected. The figure goes to `m5-overrun-signal` too [L1]. Result (2026-12-30): the page adds 164 B and several planned cuts gain nothing; D9 rewritten with seven shortened texts. After the change: -107 B against `origin/main`, 158 B left
 - [x] 0.2 Probe, `rust-dev`: the longest user record with entry 3, in a throwaway test on `config/tests/records.rs` ("Every optional entry at its longest"). Check: the length is written in the design, at most 560 B [L1]
 - [x] 0.3 Probe, `esp-firmware-dev`: the reset cause logged by the `test` image when the emulator process is started again beside a controller that keeps running. Check: the code is written in F31; if it is neither 1 nor 15, the L2 case of D11 needs a test hook [L2]. Result (2026-12-30): 1, also after `en low` then `en high`; no hook needed
 - [x] 0.4 Owner's answers to Q1 and Q2 (design, 8) written in D5 and in the requirement "Normal chosen with a car connected". Result (2026-12-30): yes to both
@@ -43,10 +43,10 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 ## 5. Web page and guides (`web-ui-dev`)
 
-- [ ] 5.1 The switch on the Vehicle page, its two texts, `lib/system.svelte.ts`; the settings file. Check: page tests; a file without `manual_start` keeps the charger's value [L1]
-- [ ] 5.2 Charge screen: the Start action, no Start or Resume without a car, the text of the gate, out of the "other items" and of the warning colour. Check: page tests of the scenarios of `web-ui`, `npm run check` [L1]
-- [ ] 5.3 The cuts kept after 0.1. Check: every removed key has no reader left, "Light settings" still passes, both languages have the same keys, `tools/ui-size.sh origin/main` reported, budget unchanged [L1]
-- [ ] 5.4 Guides in English and French: user guide ("Charge your car", "Pause and resume"), vehicle, badges (a badge is asked again after a power cut, a start is not), troubleshooting; the help `wake` gets the third option and a title that covers it. The guides say that the option is no protection against other users. Check: `tools/check.sh help`
+- [x] 5.1 The switch on the Vehicle page, its two texts, `lib/system.svelte.ts`; the settings file. Check: page tests; a file without `manual_start` keeps the charger's value [L1]
+- [x] 5.2 Charge screen: the Start action, no Start or Resume without a car, the text of the gate, out of the "other items" and of the warning colour. Check: page tests of the scenarios of `web-ui`, `npm run check` [L1]
+- [x] 5.3 The cuts kept after 0.1. Check: every removed key has no reader left, "Light settings" still passes, both languages have the same keys, `tools/ui-size.sh origin/main` reported, budget unchanged [L1]
+- [x] 5.4 Guides in English and French: user guide ("Charge your car", "Pause and resume"), vehicle, badges (a badge is asked again after a power cut, a start is not), troubleshooting; the help `wake` gets the third option and a title that covers it. The guides say that the option is no protection against other users. Check: `tools/check.sh help`
 
 ## 6. Emulated chain (`esp-firmware-dev`)
 

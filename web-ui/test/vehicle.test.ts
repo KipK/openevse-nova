@@ -395,7 +395,7 @@ describe('the Vehicle section', () => {
   async function section(document_: Json, first: Json = stateFixture('charging')) {
     fake.http.on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
       .on('GET', path, json(200, document_))
-      .on('GET', wake, json(200, { wake_vehicle: false, short_charge: false }));
+      .on('GET', wake, json(200, { wake_vehicle: false, short_charge: false, manual_start: false }));
     // Read while load shedding is on, to know whether a measurement comes over MQTT.
     fake.http.byDefault('GET', '/api/v1/installer/measurements', json(200, meterOverMqtt));
     await start(first, '#vehicle');
@@ -453,10 +453,10 @@ describe('the Vehicle section', () => {
   });
 
   it('scenario_turned_on_with_mqtt_not_set', async () => {
-    const options = { wake_vehicle: true, short_charge: true };
+    const options = { wake_vehicle: true, short_charge: true, manual_start: true };
     fake.http.on('PUT', wake, json(200, options));
     await section(doc({ mqtt_state: 'disabled' }));
-    const switches = ['Wake the car', 'Short charge at plug-in'].map(name =>
+    const switches = ['Wake the car', 'Short charge at plug-in', 'Wait for Start'].map(name =>
       screen.getByRole<HTMLInputElement>('checkbox', { name }));
     for (const field of switches) {
       expect(field.checked).toBe(false);

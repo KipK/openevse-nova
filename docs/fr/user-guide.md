@@ -12,7 +12,7 @@ Si le nom en `.local` ne fonctionne pas, cherchez l’adresse IP de la borne dan
 
 ## Recharger la voiture
 
-Branchez la voiture et choisissez **Normal** sur l’écran **Charge**. La charge démarre automatiquement si les conditions le permettent. Si vous aviez mis la charge en pause, appuyez sur **Reprendre**.
+Branchez la voiture et choisissez **Normal** sur l’écran **Charge**. La charge démarre automatiquement si les conditions le permettent, sauf si vous avez choisi de [démarrer chaque charge vous-même](#démarrer-chaque-charge-vous-même). Si vous aviez mis la charge en pause, appuyez sur **Reprendre**.
 
 **Charge en cours** confirme le démarrage. Si l’écran demande un badge, voyez [Charger avec un badge](badges.md). Pour savoir pourquoi la voiture attend ou charge moins vite, ouvrez **Détails** ou consultez le [dépannage](troubleshooting.md).
 
@@ -34,6 +34,21 @@ Appuyez sur **Mettre en pause**, puis sur **Reprendre** quand vous êtes prêt. 
 La borne attend au moins 30 secondes après une pause. Pendant le compte à rebours **Reprise dans**, vous pouvez choisir **Maintenir la pause**.
 
 **Un redémarrage ou une coupure annule la pause.** La voiture peut repartir automatiquement ou attendre **Reprendre**. Pour un arrêt durable, choisissez **Arrêt**.
+
+## Démarrer chaque charge vous-même
+
+Vous préférez que la voiture attende votre accord ? Ouvrez **Réglages** > **Véhicule** (mot de passe installateur), cochez **Attendre Démarrer**, puis **Enregistrer** juste en dessous. L’option est désactivée au départ.
+
+Exemple : vous branchez à 18 h. L’écran dit **Appuyez sur Démarrer pour charger.** Vous appuyez sur **Démarrer** et la voiture charge jusqu’au débranchement. La fois suivante, elle attend de nouveau.
+
+- Vous pouvez aussi activer **Charge enabled** dans [Home Assistant](home-assistant.md#accepter-les-commandes), ou appuyer brièvement sur le bouton de la borne, sur les bornes où il met la charge en pause.
+- L’option agit en mode **Normal** seulement. Les modes **Solaire**, **Programmé** et **Boost** n’attendent pas **Démarrer**. Une voiture qui attendait seulement le soleil ou un créneau attend **Démarrer** si vous choisissez ensuite **Normal**.
+- Un seul **Démarrer** suffit jusqu’au débranchement. **Après une coupure de courant, une charge déjà démarrée reprend toute seule.** Une voiture pas encore démarrée attend toujours.
+- Si le [délestage](load-shedding.md) retient la charge, vous pouvez quand même appuyer sur **Démarrer** : la charge commencera quand il y aura de la marge.
+- Si la borne ne voit pas la voiture, par exemple juste après une coupure, **Démarrer** reste valable une minute. Si l’écran le redemande, appuyez de nouveau.
+- Activer l’option n’arrête pas une charge en cours.
+- Quand [un badge est exigé](badges.md), le badge fait office de démarrage.
+- **Cela n’empêche personne d’autre de charger** : toute personne sur votre Wi-Fi peut appuyer sur **Démarrer**.
 
 ## Régler une limite de charge
 

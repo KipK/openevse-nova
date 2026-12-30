@@ -557,6 +557,101 @@ describe('6.3 Charge limit editor', () => {
   });
 });
 
+describe('m5-manual-start web-ui', () => {
+  type Snapshot = ReturnType<typeof stateFixture>;
+  const sentence = en['charge.gate.manual_start'];
+  const waits = (change?: (snapshot: Snapshot) => void) => send('charging', snapshot => {
+    snapshot.status = { kind: 'paused', paused_by: 'gate', fault_state: null };
+    Object.assign(snapshot, { requested: { kind: 'pause' }, closed_gates: ['manual_start'], resume_in_ms: null, vehicle_connected: true });
+    change?.(snapshot);
+  });
+  // Load shedding leaves no room: its cap binds and closes "below minimum".
+  const noRoom = (snapshot: Snapshot) => {
+    snapshot.closed_gates.unshift('below_minimum');
+    Object.assign(snapshot.limits, { binding: 'load_shedding', permitted_ma: 0, caps: { ...snapshot.limits.caps, load_shedding: 0 } });
+    snapshot.shedding = { ...stateFixture('sheddingActive').shedding!, state: 'active' };
+  };
+  const resumes = () => fake.http.sent('POST', path('resume'));
+
+  it('scenario_plain_wait: the sentence, Start, no other item and no warning colour', async () => {
+    await start('charging');
+    await waits();
+    expect(screen.getByText(sentence)).toBeTruthy();
+    expect(document.querySelector('.banner-count')).toBeNull();
+    expect(document.querySelector('.banner.warning, .status-card.warning')).toBeNull();
+    fake.http.on('POST', path('resume'), accepted());
+    await fireEvent.click(button('Start'));
+    await advance(0);
+    expect(resumes()).toHaveLength(1);
+    expect(resumes()[0]!.body).toBe('{}');
+  });
+
+  it('scenario_waiting_during_load_shedding: Start stays, and no resume by itself is promised', async () => {
+    await start('charging');
+    await waits(noRoom);
+    expect(screen.getByText(sentence)).toBeTruthy();
+    expect(main()?.textContent?.trim()).toBe('Start');
+    expect(document.querySelector('.banner')!.textContent).toContain('Cannot charge now: the house uses too much.');
+    expect(document.body.textContent).not.toContain('Resumes by itself');
+  });
+
+  it('confirms a Start given during load shedding once the gate has opened', async () => {
+    await start('charging');
+    await waits(noRoom);
+    fake.http.on('POST', path('resume'), accepted());
+    await fireEvent.click(button('Start'));
+    await advance(0);
+    await waits(snapshot => {
+      noRoom(snapshot);
+      snapshot.closed_gates = ['below_minimum'];
+      snapshot.settings_rev = 9;
+    });
+    await advance(5000);
+    expect(screen.queryByText(en['command.not_confirmed'])).toBeNull();
+    expect(document.body.textContent).toContain('Resumes by itself');
+  });
+
+  it('scenario_no_car_to_start, scenario_paused_without_a_car', async () => {
+    await start('charging');
+    await waits(snapshot => { snapshot.vehicle_connected = false; snapshot.status.kind = 'disconnected'; });
+    expect(main()).toBeNull();
+    expect(screen.getByText(sentence)).toBeTruthy();
+    await waits(snapshot => { snapshot.vehicle_connected = false; snapshot.status.paused_by = 'user_pause'; });
+    expect(main()).toBeNull();
+    await waits(snapshot => {
+      snapshot.vehicle_connected = false;
+      snapshot.session_limit = { target_s: 60, used_s: 60, reached: true };
+      snapshot.closed_gates = ['session_limit', 'manual_start'];
+    });
+    expect(main()).toBeNull();
+  });
+
+  it('scenario_presence_unknown, user pause, reached limit and a further gate', async () => {
+    await start('charging');
+    await waits(snapshot => { snapshot.vehicle_connected = null; });
+    expect(main()?.textContent?.trim()).toBe('Start');
+    await waits(snapshot => { snapshot.status.paused_by = 'user_pause'; });
+    expect(main()?.textContent?.trim()).toBe('Resume');
+    await waits(snapshot => {
+      snapshot.session_limit = { target_s: 60, used_s: 60, reached: true };
+      snapshot.closed_gates = ['session_limit', 'manual_start'];
+    });
+    expect(main()?.textContent?.trim()).toBe('Resume without limit');
+    await waits(snapshot => { snapshot.closed_gates = ['firmware_update', 'manual_start']; });
+    expect(main()).toBeNull();
+  });
+
+  it('says a refused Start without repeating the sentence as a reason', async () => {
+    await start('charging');
+    await waits();
+    fake.http.on('POST', path('resume'), apiError(409, 'gate_closed', { gates: ['manual_start'] }));
+    await fireEvent.click(button('Start'));
+    await advance(0);
+    expect(screen.getByText(en['charge.gate.unknown'])).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Charging blocked');
+  });
+});
+
 describe('m2-session-limits web-ui', () => {
   const banner = () => document.querySelector('.banner')!;
   const card = () => document.querySelector('.status-card')!;

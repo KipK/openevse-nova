@@ -81,7 +81,10 @@ export function sheddingBanner(state: State): { key: string; why?: string } | nu
     if (!fallback) return { key: 'shedding.banner.reduced' };
     return { key: state.status.kind === 'charging' ? 'shedding.banner.slowed' : 'shedding.banner.limited', why };
   }
-  if (isHeld(state)) return { key: 'shedding.banner.held', why: why ?? 'shedding.why.house' };
+  // A car waiting for Start does not resume by itself either.
+  if (isHeld(state) || state.closed_gates.includes('manual_start')) {
+    return { key: 'shedding.banner.held', why: why ?? 'shedding.why.house' };
+  }
   if (!fallback) return { key: 'shedding.banner.paused_house' };
   if (shedding.fallback === 'min') return { key: 'shedding.banner.paused_min' };
   return { key: needsInstaller.includes(shedding.reason ?? '') ? 'shedding.banner.paused_fix' : 'shedding.banner.paused', why };

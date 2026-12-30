@@ -42,7 +42,7 @@ Read in the source at 7fb017c6 unless another evidence is given. `mod.rs` is `cr
 
 Measured (task 0.2): the longest user record, every entry at its longest with `start_given`, is 167 B of 560 (163 B before; 166 B with a limit of the car).
 
-Unverified: the exact UI size after the change (estimated with zlib on the built `app.js`, not with the zopfli of the build: task 0.1), and the reset cause that a dip of the supply gives on the board (task 8.4).
+Unverified: the reset cause that a dip of the supply gives on the board (task 8.4).
 
 ## 2. Decisions
 
@@ -136,16 +136,20 @@ After causes 3 and 7 a missing note means that the pause was not Nova's. Any oth
 
 Cost: a user pause is lost in such a dip, as in a full power cut. A stored start tells that the charge was authorised, not that it was paused.
 
-**D9. Web page within its budget.** One switch by F20, one text for the gate, the main action "Start" with the existing texts "Start" / "Démarrer" (`boost.start`). Estimated +155 B. Cuts, both languages, estimated with zlib:
+**D9. Web page within its budget.** One switch by F20, one text for the gate, the main action "Start" with the existing texts "Start" / "Démarrer" (`boost.start`). Measured by the probe (task 0.1): the page adds 164 B, where `origin/main` leaves 51 B. Cuts, both languages:
 
-| Cut | Bytes |
+| Cut | Bytes gained |
 |---|---|
-| Three texts with the words of another one: `charge.paused.gate` and `command.error.gate_closed` (`charge.gate.unknown`), `charge.paused.mode_off` (never shown outside Off) | −37 |
-| Six more, the same words in both languages: `charge.status.label` (`nav.status`), `update.controller_max` (`details.cap.controller_max`), `setup.ap_name` (`status.ap`), `setup.claim` (`auth.pin`), `setup.limits` (`installer.limits`), `update.restarting` (`installer.restarting`) | −49 |
-| `installer.light_hint`: last sentence, "Only chargers with a colour light…". It prevents no wrong setting and is in the user guide, "The light on the charger". The requirement "Light settings" asked for it: changed in the `web-ui` delta | −61 |
-| In reserve: `setup.follow_late` without the name in the router's list | −43 |
+| `installer.light_hint`: last sentence, "Only chargers with a colour light…". It prevents no wrong setting and is in the user guide, "The light on the charger". The requirement "Light settings" asked for it: changed in the `web-ui` delta | 44 |
+| `setup.follow_late` without the name in the router's list | 34 |
+| Texts with the words of another one: `charge.paused.mode_off` (never shown outside Off) 19, `charge.paused.gate` (`charge.gate.unknown`) 13, `command.error.gate_closed` (same) 11, `update.controller_max` (`details.cap.controller_max`) 8 | 51 |
+| Seven texts shortened without losing what prevents a wrong setting: `setup.welcome_intro`, `setup.portal_intro`, `setup.usb_erase`, `auth.recovery_required` (both ways to erase stay), `auth.unknown`, `installer.voltage_hint`, `mqtt.shedding_save_warning` | not measured one by one |
 
-About 43 B stay free, 86 B with the reserve. `m5-overrun-signal` comes after and counted on 35 B missing at its start: it gains about 78 B, 121 B with the reserve, so its shortage of 45 B should be covered (all estimates, ±150 B together). Not shortened any more, because the `web-ui` spec wants what the cut removed: `auth.recovery_required` (both ways to erase) and `setup.finish_explain` ("the Wi-Fi change is already done"). The budget is not raised.
+Dropped after the probe, they gain nothing: the reuse of keys for `setup.ap_name`, the two setup titles, `charge.status.label` and `update.restarting`. The safety warnings (stuck relay, opening the firmware page, start without badge) are not touched.
+
+Result on the built page, `tools/ui-size.sh origin/main`: -107 B, 158 B left. The budget is not raised.
+
+While a car waits, load shedding says "Cannot charge now" on the Charge screen instead of promising a resume, and gives no advice on its own page. "Below minimum" does not hide the sentence of the start. A start given during load shedding is confirmed by its gate opening: the page's resume command carries a `start` flag for that.
 
 **D10. The state document does not grow.** `manual_start` is never closed together with `rfid` or `schedule`, nor in mode `scheduled`: +15 B, but at least −21 B. The worst-case test keeps its size and names the gates that can be closed together; a test proves the exclusion. `STATE_BUF`, `ERROR_BUF` (213 B at most with this gate) and the heap reserve of the update stay as they are.
 

@@ -22,13 +22,13 @@
   let busy = $state(false);
   let failure = $state<string>();
   // The address and name are kept at the restart: the station is gone from `info` while Nova reboots.
-  let target = $state<{ url: string; local: string; ssid: string; hostname: string }>();
+  let target = $state<{ url: string; local: string; ssid: string }>();
   let late = $state(false);
 
   // The Wi-Fi change is already live (D6): this only restarts Nova to switch off its setup access point.
   async function finish() {
     if (busy || !station || !hostname) return;
-    const goal = { url: stationUrl, local, ssid: station.ssid, hostname };
+    const goal = { url: stationUrl, local, ssid: station.ssid };
     busy = true;
     failure = undefined;
     try {
@@ -97,7 +97,7 @@
     <p role="status">{t('installer.restarting')}</p>
     <p>{t('setup.following', { address: target.url })}</p>
     {#if late}
-      <p role="status" data-warning>{t('setup.follow_late', { address: target.url, local: target.local, ssid: target.ssid, hostname: target.hostname })}</p>
+      <p role="status" data-warning>{t('setup.follow_late', { address: target.url, local: target.local, ssid: target.ssid })}</p>
     {/if}
   {:else if !asking || connection.installer.unlocked}
     <p>{t('setup.finish_explain')}</p>

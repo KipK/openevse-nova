@@ -535,7 +535,7 @@ describe('silent peer (review 9.3)', () => {
 describe('refusal data for the UI', () => {
   it.each([
     [new ApiError('gate_closed', 409, { gates: ['mode_off', 'heartbeat_unavailable'] }),
-      { key: 'command.error.gate_closed', gates: ['mode_off', 'heartbeat_unavailable'] }],
+      { key: 'charge.gate.unknown', gates: ['mode_off', 'heartbeat_unavailable'] }],
     [new ApiError('mode_off', 409), { key: 'command.error.mode_off' }],
     [new ApiError('clock_not_set', 409), { key: 'command.error.clock_not_set' }],
     [new ApiError('origin_rejected', 403), { key: 'command.error.origin_rejected' }],

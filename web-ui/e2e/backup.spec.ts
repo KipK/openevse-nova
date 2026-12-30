@@ -28,7 +28,7 @@ async function serve(page: Page, open = ['schedule']) {
     schedule: {
       enabled: true, slots: [{ days: 31, start_minute: 1320, end_minute: 360 }], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null,
     },
-    wake: { wake_vehicle: false, short_charge: false },
+    wake: { wake_vehicle: false, short_charge: false, manual_start: false },
     led: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 90 },
     'display-text': { display_text: 'fr', off_at_rest: true },
   };

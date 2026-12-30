@@ -14,8 +14,11 @@
   const paused = $derived(!health.currentHidden && !!snapshot && pausedByShedding(snapshot));
   const action = $derived.by(() => {
     if (!snapshot || !shedding) return null;
-    // No promise of a resume while only the user can restart the charge.
-    if (paused && isHeld(snapshot) && !needsInstaller.includes(shedding.reason ?? '')) return 'shedding.held';
+    // No promise of a resume while only the user can restart the charge; a car waiting for Start gets no advice.
+    const held = isHeld(snapshot);
+    if (paused && (held || snapshot.closed_gates.includes('manual_start')) && !needsInstaller.includes(shedding.reason ?? '')) {
+      return held ? 'shedding.held' : null;
+    }
     if (shedding.state === 'active') return paused ? 'shedding.paused_house' : null;
     if (shedding.fallback !== 'min') return `shedding.stop.${reasonName(shedding.reason)}`;
     return paused ? 'shedding.min_paused' : 'shedding.min_slowed';

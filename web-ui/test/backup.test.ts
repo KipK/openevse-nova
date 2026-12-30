@@ -26,7 +26,7 @@ function documents(): Record<string, Json> {
     solar: { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 60 },
     schedule: { enabled: true, slots: [{ days: 31, start_minute: 1320, end_minute: 360 }], sun_outside: false, goal_wh: null, random_start_min: 0,
       time_zone: { name: 'Europe/Paris', offset_min: 60, summer: null } },
-    wake: { wake_vehicle: false, short_charge: false },
+    wake: { wake_vehicle: false, short_charge: false, manual_start: false },
     led: { brightness_pct: 40, rest_brightness_pct: 5, rest_delay_s: 60 },
     'display-text': { display_text: 'controller', off_at_rest: true },
   };
@@ -49,6 +49,13 @@ const names = (found: ReturnType<typeof compare>) => typeof found === 'string' ?
 describe('the file', () => {
   it('restores what it was made from, and then changes nothing', () => {
     expect(compare(toFile(unit()), unit())).toEqual([]);
+  });
+
+  it('keeps the manual start of the charger when the file lacks it', () => {
+    const held = unit();
+    held.settings.wake!.manual_start = true;
+    const older = fileOf(file => { delete file.wake.manual_start; file.wake.short_charge = true; });
+    expect(compare(older, held)).toMatchObject([{ name: 'wake', body: { short_charge: true, manual_start: true } }]);
   });
 
   it('lists each field that changes, with the document to send', () => {

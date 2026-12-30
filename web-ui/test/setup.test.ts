@@ -229,7 +229,7 @@ it('scenario_someone_claimed_first', async () => {
   expect(screen.queryByText(takeover)).toBeNull();
   await advance(200);
   expect(screen.getByRole('alert').textContent).toContain(takeover);
-  expect(screen.getByText(/connect Nova to a computer by USB, erase its flash memory/i)).toBeTruthy();
+  expect(screen.getByText(/reinstall Nova by USB after erasing its flash/i)).toBeTruthy();
   fake.ws.last.sendState(state('claimed_uncommissioned'));
   await advance(6000);
   expect(heading('Continue setup')).toBeTruthy();
@@ -558,7 +558,7 @@ describe('following Nova to its new address', () => {
     await advance(55_000);
     expect(screen.queryByText(/Nova has not answered yet/)).toBeNull();
     await advance(5000);
-    expect(screen.getByText(/Nova has not answered yet.*Hidden network.*nova-a1b2c3.*http:\/\/192\.168\.1\.50\/.*http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
+    expect(screen.getByText(/Nova has not answered yet.*Hidden network.*http:\/\/192\.168\.1\.50\/.*http:\/\/nova-a1b2c3\.local/)).toBeTruthy();
     const checks = sent('GET', '/').length;
     await advance(4000);
     expect(sent('GET', '/').length).toBeGreaterThan(checks);

@@ -24,7 +24,7 @@ Example: in the evening Anna plugs in her car in **Scheduled** mode and presents
 - While Anna's car charges, Marc's badge does nothing.
 - If a [limit for this charge](user-guide.md#stop-this-charge-after-a-time-or-an-energy) stopped the car, presenting the badge removes the limit and starts charging again.
 
-**You must present the badge again** once the car has been unplugged, and after a power cut, an update or a restart of the charger. So after a power cut at night, the car waits for your badge.
+**You must present the badge again** once the car has been unplugged, and after a power cut, an update or a restart of the charger. So after a power cut at night, the car waits for your badge. The [**Start**](user-guide.md#start-each-charge-yourself) of a charge is different: it is not asked again after a power cut.
 
 ## Add a badge
 

@@ -65,7 +65,7 @@ async function start({ hash, meter = meterDoc(), vehicle = carDoc(), shed = off,
     .on('POST', '/api/v1/auth/logout', json(200, {}))
     .byDefault('GET', meters, json(200, meter))
     .byDefault('GET', car, json(200, vehicle))
-    .byDefault('GET', '/api/v1/installer/wake', json(200, { wake_vehicle: false, short_charge: false }))
+    .byDefault('GET', '/api/v1/installer/wake', json(200, { wake_vehicle: false, short_charge: false, manual_start: false }))
     .byDefault('GET', '/api/v1/installer/mqtt', json(200, mqtt))
     .byDefault('GET', '/api/v1/installer/shedding', json(200, shed))
     .byDefault('GET', '/api/v1/installer/solar', json(200, sun));

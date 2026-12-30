@@ -63,7 +63,7 @@
 <section class="card">
   <ResourceForm {connection} settings={wake} name={t('vehicle.wake_vehicle')}>
     {#snippet children(stored, disabled)}
-      {#each ['wake_vehicle', 'short_charge'] as const as field (field)}
+      {#each ['wake_vehicle', 'short_charge', 'manual_start'] as const as field (field)}
         {@const label = t('vehicle.' + field)}
         {@render optionSwitch(field, 'wake', label, t(`vehicle.${field}_hint`), wake.value(field)!, disabled, false,
           on => wake.edit(field, on))}

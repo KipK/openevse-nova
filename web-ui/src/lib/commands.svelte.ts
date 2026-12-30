@@ -16,12 +16,13 @@ export type Command =
   | { kind: 'session-limit'; by: LimitKind; target: number }
   | { kind: 'boost'; durationS: number | null }
   | { kind: 'stop-boost' }
-  | { kind: 'clear-temporary-limit' | 'clear-session-limit' | 'pause' | 'stay-paused' | 'resume' };
+  | { kind: 'clear-temporary-limit' | 'clear-session-limit' | 'pause' | 'stay-paused' }
+  | { kind: 'resume'; start?: boolean };
 
 export interface CommandFailure {
   code: ApiCode;
   status: number;
-  key: `command.error.${ApiCode}`;
+  key: `command.error.${ApiCode}` | 'charge.gate.unknown';
   retryAfterState: boolean;
   retrySeconds: number | null;
   gates: readonly string[];
@@ -105,7 +106,9 @@ function confirms(state: State, command: Command, revision: number): boolean {
       return pausedBy === 'user_pause';
     case 'resume':
       // In modes Solar and Scheduled a resume may end as Nova's own pause, which the sun or a slot ends.
+      // A start may wait for room: its gate opening confirms it.
       return state.requested.kind === 'run' || pausedBy === 'resuming'
+        || (command.start === true && !state.closed_gates.includes('manual_start'))
         || ((state.mode === 'solar' || state.mode === 'scheduled') && pausedBy === 'gate');
   }
 }
@@ -122,7 +125,8 @@ export function mapCommandError(error: ApiError, draftMa: number | null = null):
   const needsPin = error.unauthorized;
   const retrySeconds = code === 'too_soon' || code === 'locked_out' ? nonnegativeInteger(details.retry_after_s) : null;
   const gates = code === 'gate_closed' && Array.isArray(details.gates)
-    ? details.gates.filter((gate): gate is string => typeof gate === 'string') : [];
+    // The wait for a start is no reason to name: the page's own sentence says what to press.
+    ? details.gates.filter((gate): gate is string => typeof gate === 'string' && gate !== 'manual_start') : [];
   const unit = code === 'duration_out_of_range' ? 's' : 'mA';
   const min = nonnegativeInteger(unit === 's' ? details.min_s : details.min_ma);
   const max = nonnegativeInteger(unit === 's' ? details.max_s : details.max_ma);
@@ -130,8 +134,9 @@ export function mapCommandError(error: ApiError, draftMa: number | null = null):
   // A body that is not Nova's (a proxy's login page or error) says nothing about the command.
   const displayCode = retryAfterState || code === 'bad_response' ? 'outcome_unknown' : needsPin ? 'unauthorized' : code;
   return {
-    code, status, key: `command.error.${displayCode}`, retryAfterState, retrySeconds, gates, bounds,
-    resetDraft, draftMa: resetDraft ? draftMa : null, needsPin,
+    // A refusal by a gate reads as the Charge screen's own sentence for a blocked charge.
+    code, status, key: displayCode === 'gate_closed' ? 'charge.gate.unknown' : `command.error.${displayCode}`,
+    retryAfterState, retrySeconds, gates, bounds, resetDraft, draftMa: resetDraft ? draftMa : null, needsPin,
   };
 }
 
