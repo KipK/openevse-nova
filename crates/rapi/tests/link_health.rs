@@ -264,7 +264,7 @@ fn scenario_all_checks_on() {
 #[test]
 fn scenario_newer_version_or_build() {
     let ground = [(SafetyCheck::Ground, CheckState::Off)];
-    for version in ["9.4.3.core.lcd", "D9.4.3.core.lcd", "9.0.0.weird", "10.0.0"] {
+    for version in ["9.4.3.core.lcd", "D9.4.3.core.lcd", "9.4.3-rc1", "10.0.0"] {
         assert_eq!(checks(version, 0), [CheckState::On; 8], "{version}");
         assert_eq!(checks(version, 0x0008), all_but(CheckState::On, &ground));
     }
@@ -314,7 +314,9 @@ fn scenario_older_controller() {
     ];
     // Their v9 bits mean nothing there.
     for flags in [0, 0x6000] {
-        assert_eq!(checks("8.2.3.T2", flags), all_but(CheckState::On, &absent));
+        for version in ["8.2.3.T2", "8.2.3.weird", "7.1.3"] {
+            assert_eq!(checks(version, flags), all_but(CheckState::On, &absent));
+        }
     }
 }
 

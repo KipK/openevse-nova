@@ -419,6 +419,20 @@ impl FakeController {
         }
     }
 
+    /// The bound of `$SC <n> V`: from 9.4 on the hardware maximum and the cable, no longer the
+    /// maximum in EEPROM (`SetCurrentCapacity`, `nosave == 2`, `origin/dev` cec56c5).
+    fn volatile_max_a(&self) -> u8 {
+        if !self.version.trim_start_matches('D').starts_with("9.4") {
+            return self.max_a();
+        }
+        match self.pp_cable_a {
+            Some(cable) if self.ge_flags & 0x0040 != 0 && matches!(self.state, 0x02 | 0x03) => {
+                cable.min(self.hardware_max_a())
+            }
+            _ => self.hardware_max_a(),
+        }
+    }
+
     pub fn relay_closed(&self) -> bool {
         self.state == 0x03 || (self.state == 0xFE && self.relay_opens_at.is_some())
     }
@@ -1109,8 +1123,8 @@ impl FakeController {
                 let n: u8 = n.parse().unwrap();
                 if self.too_hot && n > self.capacity_a {
                     (false, self.capacity_a.to_string())
-                } else if n > self.max_a() {
-                    self.capacity_a = self.max_a();
+                } else if n > self.volatile_max_a() {
+                    self.capacity_a = self.volatile_max_a();
                     (false, self.capacity_a.to_string())
                 } else {
                     self.capacity_a = n;
@@ -1469,6 +1483,8 @@ struct Reads {
 struct PutBack {
     /// The current that the controller had before the write, as last delivered to the link.
     read_a: Option<u8>,
+    /// The maximum written, `None` for a service level.
+    written_a: Option<u8>,
     /// One of these frames failed: 6 A from then on.
     retried: bool,
 }
@@ -2351,8 +2367,10 @@ impl Harness {
             }
             if console.is_none() && sets_a_current(&sent.body) {
                 let read = self.link.snapshot().capacity_a;
+                let maximum = sent.body.strip_prefix("SC ");
                 self.put_back = Some(PutBack {
                     read_a: read.map(|c| c.value),
+                    written_a: maximum.map(|n| n.parse().unwrap()),
                     retried: false,
                 });
             }
@@ -2880,9 +2898,11 @@ impl Harness {
             Some(_) if self.limits_handed => u8::MAX,
             _ => 6,
         };
-        let bounds = [target_a, put_back.read_a.unwrap_or(6)];
+        let read_a = put_back.read_a.unwrap_or(6);
+        let bounds = [target_a, read_a, put_back.written_a.unwrap_or(u8::MAX)];
+        let highest = bounds.into_iter().min().unwrap().max(6);
         assert!(
-            (6..=bounds[0].min(bounds[1]).max(6)).contains(&n),
+            (6..=highest).contains(&n),
             "{body} put back, not within {bounds:?}"
         );
         assert!(

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Each safety check has a reported state
-Nova SHALL report each safety check of the controller (diode, ventilation, ground, stuck relay, GFCI self-test, temperature, over-current, boot lock) as on, off or not reported, from the settings flags last read. A flag that says disabled SHALL give off. Any other SHALL give on when the version starts with a readable number and its build has the check, whatever its suffix; otherwise not reported.
+Nova SHALL report each safety check of the controller (diode, ventilation, ground, stuck relay, GFCI self-test, temperature, over-current, boot lock) as on, off or not reported, from the settings flags last read. A flag that says disabled SHALL give off. Any other SHALL give on when the version starts with three numbers and its build has the check, whatever its suffix; otherwise not reported.
 
 #### Scenario: All checks on
 - **WHEN** a v9 controller reports no disabled check

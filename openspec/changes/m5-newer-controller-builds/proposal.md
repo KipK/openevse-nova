@@ -6,7 +6,7 @@ Read in the sources (`open_evse`, `origin/dev` cec56c5, not copied): 9.4.3 keeps
 
 ## What Changes
 
-- A controller is recognised by the number its version starts with, whatever its suffix: each check is on or off by its flags, with its switch on the Safety page. This holds for generation 10 and later too, read as generation 9.
+- A controller is recognised by the three numbers its version starts with (`9.4.3`), whatever follows them: each check is on or off by its flags, with its switch on the Safety page. This holds for generation 10 and later too, read as generation 9.
 - Cable detection and the reset of the fault counters are offered from generation 9 on, not on 9 only.
 - As before: `.noWIFI` has no boot lock, generation 8 and older have neither the boot lock nor the over-current check, and a version that cannot be read reports only the checks that are off.
 - The README names 9.x.
@@ -16,21 +16,25 @@ Read in the sources (`open_evse`, `origin/dev` cec56c5, not copied): 9.4.3 keeps
 - Owner, 2026-12-30: Nova recognises a controller as long as its version starts with a number.
 - Accepted with it: a later version that gives a flag another meaning (as 0x0040 did between 8 and 9), or leaves a check out, would show a wrong state until Nova is updated. Every switch is checked by a new reading, and a refused one says so. From generation 10 on, the "untested controller" event is still logged.
 
-## Also read in 9.4.3: `$SC <amps> V`
+## `$SC <amps> V` in 9.4.3
 
-It may now go above the saved maximum of the controller, up to the hardware maximum; 9.0.0 lowered it to the saved maximum. Nova does not rely on that: the saved maximum, read by `$GC`, is one of the limits of its own minimum. The controller still lowers the current to the rating of the cable in states B and C. No change is needed.
+9.0.0 lowered it to the saved maximum of the controller; 9.4.3 only to the hardware maximum, and still to the rating of the cable in states B and C. The saved maximum is one of the limits of Nova's own minimum, with one gap: right after an installer lowers that maximum, Nova puts back the current read before, for example 32 A after a maximum of 16 A. 9.0.0 cut it to 16 A, 9.4.3 would offer 32 A until the end of the resync. The maximum just written now bounds that frame too.
+
+Not changed, because it needs no vehicle and a charger in Off: `$SL`, whose maximum of the other level is not known before it is read.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `controller-health`: which versions report a check as on.
+- `rapi-link`: the current put back never exceeds the maximum just written.
+- `rapi-protocol`: any text may follow the three numbers.
 - `controller-settings`: cable detection and counter reset from generation 9 on.
 
 ## Safety impact
 
-No gate, no limit and no warning reads "on": they read "off", which any version already gives. On 9.x only the display changes: the API already accepted the commands behind the switches. On 10 and later, `$FF P` and `$FC` are now offered to an installer.
+The put-back frame can only be lower than before. No gate and no limit reads a check as on. One text does: the confirmation of a controller restart leaves out "A charge stopped with the charger's button can start again" when the boot lock reads on, which is right for 9.4.3. On 9.x the API already accepted the commands behind the switches. On 10 and later, `$FF P` and `$FC` are now offered to an installer.
 
 ## Impact
 
-`crates/rapi` (`link/variant.rs`, `installer.rs`), README. No API or page change.
+`crates/rapi` (`typed.rs`, `link/variant.rs`, `installer.rs`, `link/installer.rs`), README. No API or page change.

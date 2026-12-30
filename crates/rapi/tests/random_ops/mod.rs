@@ -474,5 +474,5 @@ pub fn run_steps(mut h: Harness, steps: Vec<Step>) -> Harness {
 }
 
 pub fn versions() -> impl Strategy<Value = &'static str> {
-    prop::sample::select(vec!["9.0.0.core", "8.2.3.T2", "7.0.0"])
+    prop::sample::select(vec!["9.0.0.core", "9.4.3.core.lcd", "8.2.3.T2", "7.0.0"])
 }

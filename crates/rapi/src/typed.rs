@@ -63,7 +63,7 @@ impl Variant {
         matches!(self, Variant::Known { tested: true, .. })
     }
 
-    /// Parse `[D]M.m.p[.suffix]`. An unrecognised suffix (everything after the third dot) is
+    /// Parse `[D]M.m.p[suffix]`. Whatever follows the three numbers and is no known suffix is
     /// `Suffix::Other`. One leading `D` marks a development build, from generation 9 on: those of
     /// 8.x already have the boot lock flag, which the v8 table does not read. Anything else is
     /// `Unknown`.
@@ -72,16 +72,23 @@ impl Variant {
             Some(rest) => (true, rest),
             None => (false, version),
         };
-        let mut parts = version.splitn(4, '.');
-        let mut num = || parts.next().and_then(|p| field::<u8>(Some(p), 10).ok());
-        let (Some(generation), Some(minor), Some(patch)) = (num(), num(), num()) else {
+        let mut parts = version.splitn(3, '.');
+        let (generation, minor) = (parts.next(), parts.next());
+        let last = parts.next().unwrap_or_default();
+        let digits = last.bytes().take_while(u8::is_ascii_digit).count();
+        let (patch, suffix) = last.split_at(digits);
+        let number = |part| field::<u8>(part, 10).ok();
+        let (Some(generation), Some(minor), Some(patch)) =
+            (number(generation), number(minor), number(Some(patch)))
+        else {
             return Variant::Unknown;
         };
         if development && generation < 9 {
             return Variant::Unknown;
         }
-        let suffix = match parts.next() {
-            None => Suffix::None,
+        let suffix = match suffix.strip_prefix('.') {
+            None if suffix.is_empty() => Suffix::None,
+            None => Suffix::Other,
             Some(s) if s.eq_ignore_ascii_case("T2") => Suffix::T2,
             Some(s) if s.eq_ignore_ascii_case("core") => Suffix::Core,
             Some(s) if s.eq_ignore_ascii_case("legacy") => Suffix::Legacy,

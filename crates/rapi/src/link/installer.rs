@@ -432,14 +432,20 @@ impl Link {
         *stage = Stage::ReadBack { answered };
         if command.changes_current() {
             // It may have lowered it because of heat.
-            self.installer.put_back_max_a = Some(capacity_a.unwrap_or(HEARTBEAT_FALLBACK_A));
+            let read_a = capacity_a.unwrap_or(HEARTBEAT_FALLBACK_A);
+            // From 9.4.3 on `$SC <n> V` may go above the maximum just lowered.
+            self.installer.put_back_max_a = Some(match command {
+                InstallerCommand::SetCurrentPersistent(maximum_a) => read_a.min(*maximum_a),
+                _ => read_a,
+            });
         }
         self.resync_after_installer();
     }
 
     /// What goes before any other frame: the controller applies the maximum that was just written,
     /// and a vehicle plugged in would draw it until the end of the resync (D2). The current of the
-    /// target, or the permitted one during a pause, never above the last one read. Never `$FS`.
+    /// target, or the permitted one during a pause, never above the last one read nor the maximum
+    /// just written. Never `$FS`.
     pub(super) fn installer_put_back(&self) -> Option<Op> {
         let max_a = self.installer.put_back_max_a?;
         // The one in force at the write: the resync has started, and takes no new target.

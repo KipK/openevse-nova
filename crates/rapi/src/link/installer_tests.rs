@@ -1247,7 +1247,7 @@ fn scenario_random_operation_sequences_with_installer_commands() {
         steps in prop::collection::vec(installer_step(), 1..60),
         boot_lock in any::<bool>(),
         hb_configured in any::<bool>(),
-        version in prop_oneof![3 => Just("9.0.0.core"), 1 => versions()],
+        version in prop_oneof![2 => Just("9.0.0.core"), 2 => Just("9.4.3.core.lcd"), 1 => versions()],
     )| {
         let mut h = run_sequence(steps, boot_lock, hb_configured, version);
         let health = h.link.health();

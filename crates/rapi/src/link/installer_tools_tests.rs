@@ -336,6 +336,40 @@ fn scenario_persistent_maximum() {
     assert_eq!(sent(&h, "SC 32"), 1);
 }
 
+/// 9.4.3 takes a `$SC <n> V` above the maximum just written: nothing but Nova keeps it below.
+#[test]
+fn scenario_maximum_lowered() {
+    let run_32 = TargetKind::Run {
+        current_a: 32,
+        start: Start::Unlock,
+    };
+    for version in ["9.0.0.core", "9.4.3.core.lcd"] {
+        for lost in [false, true] {
+            let mut h = ready_as(run_32, |c| {
+                c.version = version;
+                c.eeprom_max_a = 32;
+                c.capacity_a = 32;
+            });
+            assert_eq!(h.ctl.capacity_a, 32);
+            h.set_console_limits(limits(32, 32));
+            accept(&mut h, SetCurrentPersistent(16));
+            exchange(&mut h, "GS");
+            if lost {
+                h.ctl.override_next("SC", Override::ReplyLost);
+            }
+            assert!(h.step());
+            h.now += if lost { 2000 } else { 0 };
+            for _ in 0..9 {
+                h.drain_events();
+                h.step();
+                assert_eq!(h.ctl.capacity_a, 16, "{version}, lost: {lost}");
+            }
+            let from = h.bodies().iter().position(|b| *b == "SC 16").unwrap();
+            assert_eq!(h.bodies_from(from)[1], "SC 16 V");
+        }
+    }
+}
+
 #[test]
 fn scenario_reply_to_the_maximum_lost() {
     let mut h = ready(|_| {});

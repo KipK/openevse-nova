@@ -90,7 +90,14 @@ fn scenario_random_operation_sequences_with_a_display() {
     };
     let cases = config.cases;
     let shown = Cell::new(0);
-    let versions = ["9.0.0.core", "8.2.3.T2", "D9.0.0.legacy", "8.1.1", "7.0.0"];
+    let versions = [
+        "9.0.0.core",
+        "9.4.3.core.lcd",
+        "8.2.3.T2",
+        "D9.0.0.legacy",
+        "8.1.1",
+        "7.0.0",
+    ];
     proptest!(config, |(
         steps in prop::collection::vec(step(), 1..60),
         boot_lock in any::<bool>(),

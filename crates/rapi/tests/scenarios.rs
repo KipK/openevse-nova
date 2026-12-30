@@ -315,9 +315,17 @@ fn scenario_unknown_version_string() {
         }
     );
     assert_eq!(Variant::parse("banana"), Variant::Unknown);
-    assert_eq!(Variant::parse("1.2"), Variant::Unknown);
+    for v in ["1.2", "9.4.", "9.4.core", "9.4.300", "9..3"] {
+        assert_eq!(Variant::parse(v), Variant::Unknown, "{v}");
+    }
     // An unknown suffix keeps generation, minor and patch; extra parts fold into it.
-    for v in ["9.0.0.weird", "9.0.0.EU.x"] {
+    for v in [
+        "9.0.0.weird",
+        "9.0.0.EU.x",
+        "9.4.3.core.lcd",
+        "9.4.3-rc1",
+        "9.4.3_core",
+    ] {
         assert!(matches!(
             Variant::parse(v),
             Variant::Known {
