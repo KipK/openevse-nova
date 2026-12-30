@@ -12,7 +12,7 @@
 
 ## 3. Hardware
 
-- [ ] 3.1 Test charger and the owner's Home Assistant, a badge required and the start without a badge allowed: both entities appear, and the card shows **Start without badge** once a car is plugged in; one press starts the charge [L3]
+- [x] 3.1 Test charger and the owner's Home Assistant, a badge required and the start without a badge allowed: both entities appear, and the card shows **Start without badge** once a car is plugged in; one press starts the charge [L3]. Closed 2026-12-30: the owner decided to archive; no result with a car was recorded, so the button with a car plugged in is also in `v1-real-charger-validation` 2.25
 
 ## Workflow follow-up
 

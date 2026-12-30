@@ -195,3 +195,14 @@ Nova SHALL announce `vehicle_soc`, `vehicle_range`, `vehicle_charge_time_left` a
 #### Scenario: Limit set from a dashboard
 - **WHEN** commands are accepted, the state of charge is available and the user sets `session_limit_soc` to 80
 - **THEN** the session limit is 80 %
+
+### Requirement: Entities of the access by badge
+Nova SHALL announce the sensor `rfid` and the binary sensor `remote_start` only while a badge is required.
+
+#### Scenario: Badge required
+- **WHEN** the installer requires a badge while Nova is connected
+- **THEN** both entities appear within 30 s
+
+#### Scenario: Access made free
+- **WHEN** the installer makes access free while Nova is connected
+- **THEN** within 30 s neither entity exists in Home Assistant

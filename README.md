@@ -334,6 +334,7 @@ An item is ticked once it is done and verified at least on host tests (L1). Deta
 - [x] After a restart or an update during its own pause, Nova resumes the charge by itself on controllers without a front button too; checked on a test charger
 - [x] A restart asked by the user waits up to 10 s, instead of 2 s, for what is still to be saved, so slow flash loses nothing; checked in the emulator, and on a test charger with a setting
 - [x] A current limit, a schedule or a session limit changed just before a restart or an update is kept; checked in the emulator with a restart, and on a test charger with the current
+- [x] Home Assistant shows whether a badge is awaited, and its card can start the charge without one when the installer allows it; checked in the emulator, the card's button not yet recorded with a real vehicle
 - [x] The badge reader keeps working after a restart, an update or a login: Nova no longer cuts an exchange with it, and looks for a badge twice per second; checked in the emulator, and on a test charger with a badge, two updates and five restarts (the fault was rare, a longer use will tell)
 - [x] The code that locks shared data is in the image once instead of at every use (13 KB less); saves checked on a test charger, the fine timing not measured
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
