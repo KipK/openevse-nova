@@ -2,13 +2,16 @@
 
 ## Why
 
-Installers need a way to save Nova settings before an update or board replacement and restore them without retyping a schedule, source names and energy policies. A copied file must never carry the authority to commission a circuit, unlock a charger or log in to a service.
+Installers need to save the settings of Nova before an update or a board replacement, and put them back without retyping a schedule, source names and energy rules. A copied file must never set up a circuit, unlock a charger or log in to a service.
 
 ## What Changes
 
-- Add a versioned JSON download and restore on Access, in English and French. Require a live installer session for both.
-- Save the permanent limit, schedule, shedding, solar, measurement and vehicle sources, wake options, light and display settings. Check the target circuit against the file.
-- Validate the complete file before writing. Restore only on an unplugged, commissioned charger in Off. Persist a charge inhibit across interrupted writes until the installer repeats the restore or resets the unit.
+- Access gets two buttons, in English and French: **download** the settings as a JSON file, and **restore** them from such a file.
+- The page builds the file from the settings resources that exist, and restores it through the same resources, one after the other. Nova gets no new route, record or state.
+- Before a restore, the page compares the file with the charger, shows what will change and asks for a confirmation. It writes only what differs, with the charger in Off and on the same circuit.
+- A restore that stops half-way says where. Choosing it again finishes it, since only what still differs is sent.
+
+The first draft of this change had an atomic route on the unit, with a new format of the installer record and a recovery state. The design says why it was dropped.
 
 ## Capabilities
 
@@ -18,19 +21,16 @@ None.
 
 ### Modified Capabilities
 
-- `local-api` — `GET` and `PUT /api/v1/installer/backup`, document format and a route-specific upload bound.
-- `api-auth` — the single cross-page resource accessible only from Access, after `m3-http-inputs`.
-- `config` — consistent snapshots, ordered restore, recovery after interruption.
-- `web-ui` — download, review, confirm, recovery instructions and result.
+- `web-ui`: download, comparison, confirmed restore, partial results.
 
 ## Safety impact
 
-Restoring different sources or shedding settings changes the protection of the installation. Keep the target credentials, access controls and circuit settings. Require deliberate review and a separate action to leave Off. Never reuse live readings across a restore. Require design and safety reviews before implementation.
+A restore can change the meter that load shedding reads, its limits, or turn it off. It gives no authority that the installer does not have on the pages: every value passes the checks and the access rules of its own resource. The page asks for mode Off before it writes and stops if the mode changes, warns when load shedding goes off or its inputs change, and never leaves Off by itself. The circuit is compared, never written. Load shedding is written first when the file turns it on, last when the file turns it off. Design and safety reviews come before the implementation is merged.
 
 ## Out of scope
 
-Raw NVS copies, upstream file parsing, history, energy counters, active charge state, credentials, network and broker setup, badge data, access rules, controller settings, remote backups, signed files and TLS. The migration guide can map settings into this format separately.
+A backup or restore route on the unit. All-or-nothing restore. Network, broker, passwords, input token, access rules, badges, controller settings, counters, history, mode and running charge. Files of the upstream firmware (migration guide). Signed or encrypted files, remote or automatic backups.
 
 ## Impact
 
-`config`, `api`, firmware, web UI, OpenAPI, guides, fixtures and tests. Depends on the merged HTTP input and reader changes. Coordinate reset admission with `m4-physical-recovery`. Keep flash and heap within existing gates.
+`web-ui` (one component on Access, one module, two locales), the guides in both languages, README. No Rust code, no API change. The gzip budget of the UI is the constraint: about 1,500 B are left of 131,072 B, to be measured before the work.

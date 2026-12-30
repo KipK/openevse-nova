@@ -2,28 +2,80 @@
 
 ## ADDED Requirements
 
-### Requirement: Review and restore a file from Access
-Access SHALL offer a JSON download and local file selection in French and English. Before any upload the page SHALL show all target settings, highlight load shedding and inputs even if unchanged, name settings kept on the charger, explain that the charger will restart in Off, and require explicit confirmation. The UI SHALL treat file text as untrusted, persist no copy itself and discard the draft on cancellation, lock or exit.
+### Requirement: Access downloads the settings as a file
+Access SHALL offer, in English and French, a JSON file with the circuit (maximum current, phases, voltage), the permanent current limit, and the schedule, load shedding, solar, measurement, vehicle, wake, light and screen text settings, as last read from the charger. No file SHALL be made when one of them could not be read, when no circuit is set, or while the charger reports settings that it could not read.
 
-#### Scenario: Confirm a change of source
-- **WHEN** the installer selects a file switching grid power to HTTP and disabling shedding
-- **THEN** both changes are highlighted, the need to check the target automation and token is explained, and nothing is sent until confirmation
+#### Scenario: A read fails
+- **WHEN** the vehicle settings cannot be read
+- **THEN** no file is made and the page says that the settings could not be read
 
-#### Scenario: Another installer changes a setting during review
-- **WHEN** the file disables shedding, shedding was off at download and another installer has since enabled it
-- **THEN** the confirmation still explicitly shows that the file will disable shedding and replace the saved settings
+#### Scenario: Protected with every page open
+- **WHEN** every page that can be open is open and a user without a session opens Access
+- **THEN** the login is shown, and neither the download nor the restore
 
-#### Scenario: Cancel or lock
-- **WHEN** the installer cancels, locks Access or leaves during review
-- **THEN** no PUT is sent and no file remains selected
+### Requirement: The settings file holds nothing private to the charger
+The file SHALL carry no password, token, badge, access rule, network or broker setting, controller setting, live value, counter, history or mode.
 
-### Requirement: Explain an uncertain restore
-The UI SHALL show refusal reasons, distinguish a lost reply from success, avoid automatic retry, and on reconnect require a new comparison with the saved settings or explain how to recover from an incomplete restore. It SHALL NOT change mode or send a start command.
+#### Scenario: Settings downloaded
+- **WHEN** the installer downloads the settings of a charger with a schedule, load shedding, a badge, an MQTT password and an input token
+- **THEN** the file holds the schedule and the load shedding settings, and neither the badge, the password, the token nor any reading
 
-#### Scenario: Reply lost at restart
-- **WHEN** the PUT connection drops before a success response
-- **THEN** the UI reports an unknown outcome and offers to check saved settings after login without resending the file
+### Requirement: A file is compared before anything is written
+Once a file is chosen, Access SHALL read the settings of the charger again and list each page that would change, with the old and the new value of each field. It SHALL say when load shedding would be turned off and when measurement sources would change. It SHALL treat the content of the file as text, keep no copy in the browser storage, and send nothing before the installer confirms. If the settings of the charger changed after the list was made, it SHALL show the new list and ask again.
 
-#### Scenario: Incomplete after a cut
-- **WHEN** the installer opens Access after an interrupted restore
-- **THEN** the page explains why charging is inhibited and offers a complete retry or the normal factory reset with its loss warning
+#### Scenario: A source and load shedding change
+- **WHEN** the file turns load shedding off and reads grid power over HTTP instead of MQTT
+- **THEN** Load shedding and Measurements are listed with their fields, both warnings are shown, and nothing is sent
+
+#### Scenario: Another installer saves meanwhile
+- **WHEN** load shedding is turned on from another device after the list was made, and the file turns it off
+- **THEN** the confirmation sends nothing and shows the list again, with load shedding turned off
+
+#### Scenario: Nothing to change
+- **WHEN** the file holds the settings of the charger
+- **THEN** the page says that they are the same and offers no confirmation
+
+#### Scenario: Cancelled or locked
+- **WHEN** the installer cancels, locks or leaves Access before confirming
+- **THEN** nothing is sent and the file is forgotten
+
+### Requirement: A file that does not fit is refused before any write
+Access SHALL refuse a file that is not a settings file of version 1, that names a section or a field unknown to the charger, or whose maximum current, phases or voltage differ from those of the charger, and SHALL say which of these it is. A field missing from the file SHALL keep the value of the charger.
+
+#### Scenario: Other circuit
+- **WHEN** a file of a 32000 mA circuit is chosen on a charger set to 16000 mA
+- **THEN** the page says that the circuit differs, and nothing is sent
+
+#### Scenario: Later version or wrong file
+- **WHEN** the file has `nova_settings` 2, holds a broker address, or is a picture
+- **THEN** it is refused and nothing is sent
+
+#### Scenario: File older than the firmware
+- **WHEN** the file lacks a field that the firmware has gained since
+- **THEN** that field keeps its value on the charger and the rest is compared
+
+### Requirement: A restore writes in Off, one page at a time
+The restore SHALL be possible only in mode Off. It SHALL send only the settings that differ, one request at a time, load shedding first when the file enables it and last otherwise, and SHALL never change the mode, the circuit, the network, the broker or the access rules. It SHALL stop at the first refusal, at a lost answer, when the mode is no longer Off, and when Access is locked or left.
+
+#### Scenario: Restore completed
+- **WHEN** the installer confirms, in Off, a file that changes the schedule, the measurements and enables load shedding
+- **THEN** load shedding is sent first, then the two others, nothing else, and the page says to check the measurements before choosing a mode
+
+#### Scenario: Not in Off
+- **WHEN** the charger is in mode Normal
+- **THEN** the page asks to choose Off first and the confirmation is disabled
+
+#### Scenario: Mode changed during the restore
+- **WHEN** another device chooses Normal after the first section was sent
+- **THEN** no further section is sent and the page says that the restore is not complete
+
+### Requirement: An incomplete restore says where it stopped
+After a stop, Access SHALL name the page whose settings were not confirmed, give the reason of the refusal or say that the answer was lost, and send nothing again by itself. A new comparison, asked by the installer, SHALL list only what still differs.
+
+#### Scenario: Refused half-way
+- **WHEN** the schedule was stored and the measurements are refused because a topic is already a vehicle topic
+- **THEN** the page names Measurements and the field, and the next comparison no longer lists the schedule
+
+#### Scenario: Answer lost
+- **WHEN** the connection drops before the answer to a section
+- **THEN** the page says that the outcome is unknown and does not send it again
