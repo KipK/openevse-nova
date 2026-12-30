@@ -46,6 +46,10 @@
 //! flash call, after the meter flush, while at least 5 s of the bound are left. A session that
 //! cannot be written in that time is not waited for and is lost, as in a power cut.
 //!
+//! A seventh condition (change `m3-http-inputs`, D2): (7) no change of the input token is queued or
+//! being stored (`api::reset::restart_waits_for_input_token`). (2) covers the store only: a
+//! revocation cut while it is queued would leave the token stored, and its client without an answer.
+//!
 //! Hold during a factory reset (safety review of 2.4, task 6.2 carry-over, done by 5.7): while a
 //! reset pauses the charger (latch `Pausing`, bounded by the PIN check plus 11 s: a restart
 //! accepted before the latch was not refused), or while an accepted reset is being answered or
@@ -107,7 +111,7 @@ use api::queue::Latch;
 use api::reset::{
     AfterFlush, EnergyFlush, FlushInputs, RESTART_HOLD_MAX_MS, RestartKind, SettleCheck,
     SettleWait, after_log_flush, restart_allows_user_write, restart_hold_expired, restart_kind,
-    restart_waits_for_reset, restart_waits_for_user_write,
+    restart_waits_for_input_token, restart_waits_for_reset, restart_waits_for_user_write,
 };
 use config::wifi::UnattendedRestart;
 use embassy_sync::signal::Signal;
@@ -230,7 +234,7 @@ impl Hold {
     }
 }
 
-/// What the restart waited for, among the six conditions of the module doc; logged when it
+/// What the restart waited for, among the seven conditions of the module doc; logged when it
 /// restarts (the L2 oracle of the scenarios that need a store or a write in its way, task 6.2).
 #[derive(Clone, Copy, Default)]
 struct Waited {
@@ -240,12 +244,13 @@ struct Waited {
     publish: bool,
     energy: bool,
     history: bool,
+    token: bool,
     /// Condition (5) of this restart, kept across the log flush.
     flush: EnergyFlush,
 }
 
 impl Waited {
-    /// Checks the six conditions (the factory reset hold is checked before them), notes those
+    /// Checks the seven conditions (the factory reset hold is checked before them), notes those
     /// that held the restart, and says whether they are all met. `remaining_ms`: the time left in
     /// the bound at `now`. No `.await`: the last check runs right before the reset.
     fn settled(&mut self, t_req_ms: u64, now: u64, remaining_ms: u64) -> bool {
@@ -267,7 +272,7 @@ impl Waited {
             others_clear: !publish && !store,
         };
         let flush = &mut self.flush;
-        let (user_write, energy, history) = with_config(|c| {
+        let (user_write, energy, history, token) = with_config(|c| {
             let latest = published_user();
             let latest = latest
                 .as_ref()
@@ -281,11 +286,12 @@ impl Waited {
             // After the flush, with the `now` of `remaining_ms`: a later one would push the last
             // start of a row past its last moment.
             let history = flush.history_holds(c, t_req_ms, now, remaining_ms);
-            (user_write, energy, history)
+            let token = restart_waits_for_input_token(c);
+            (user_write, energy, history, token)
         })
-        .unwrap_or((false, false, false));
-        if energy || history {
-            // The meter store or a row is due: a turn now runs it.
+        .unwrap_or((false, false, false, false));
+        if energy || history || token {
+            // The meter store, a row or the token's store is due: a turn now runs it.
             CONFIG_WAKE.signal(());
         }
         if user_write {
@@ -298,14 +304,15 @@ impl Waited {
         self.publish |= publish;
         self.energy |= energy;
         self.history |= history;
-        !(observation || store || user_write || publish || energy || history)
+        self.token |= token;
+        !(observation || store || user_write || publish || energy || history || token)
     }
 
-    /// Conditions (5) and (6). The text up to "history" is an L2 oracle.
+    /// Conditions (5) to (7). The text up to "history" is an L2 oracle.
     fn log_flush(&self) {
         info!(
-            "restart: energy flush {:?} (waited for it {}), history (waited for it {})",
-            self.flush, self.energy, self.history
+            "restart: energy flush {:?} (waited for it {}), history (waited for it {}), input token (waited for it {})",
+            self.flush, self.energy, self.history, self.token
         );
     }
 }

@@ -31,7 +31,7 @@ use crate::mqtt::dispatch::ReadingCells;
 use crate::mqtt::reconnect::ErrorKind;
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
-use crate::route::{MeasurementsUpdate, MqttUpdate};
+use crate::route::{MeasurementsUpdate, MqttUpdate, VehicleUpdate};
 
 /// Where the MQTT task is (design D3). `yielded`: a firmware upload ended the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +130,32 @@ const fn payload_error_name(e: PayloadError) -> &'static str {
     }
 }
 
+/// The name of a reading in its resource, and in the `http_inputs` of that resource.
+pub(crate) fn reading_name(quantity: Quantity) -> &'static str {
+    names!(quantity, Quantity {
+        GridPower => "grid_power",
+        GridCurrentL1 => "grid_current_l1",
+        GridCurrentL2 => "grid_current_l2",
+        GridCurrentL3 => "grid_current_l3",
+        GridVoltage => "grid_voltage",
+        GridPowerLimit => "grid_power_limit",
+        BatteryPower => "battery_power",
+        SolarPower => "solar_power",
+        VehicleSoc => "soc",
+        VehicleRange => "range",
+        VehicleChargeTimeLeft => "charge_time_left",
+        VehicleChargeLimit => "charge_limit",
+    })
+}
+
+/// The `http_inputs` of a record as its document lists them. `first`: the quantity of its bit 0.
+fn http_input_names(http_inputs: u8, first: Quantity) -> heapless::Vec<&'static str, 8> {
+    let set = u16::from(http_inputs) << first.index();
+    let selected = |q: &Quantity| set & (1 << q.index()) != 0;
+    let quantities = Quantity::ALL.into_iter().filter(selected);
+    quantities.map(reading_name).collect()
+}
+
 /// `PUT installer/mqtt`, run by the task that owns `config`: the router's connection settings,
 /// with the stored password and options each kept when their field was absent and the default
 /// client id when it was empty. The stored measurements stay (422 `base_topic` if it would cover
@@ -181,9 +207,10 @@ pub fn stage_mqtt(
 }
 
 /// `PUT installer/measurements`, run by the task that owns `config`: the router's topics, with
-/// the stored dynamic power limit, battery power and solar power topics each kept when their field
-/// was absent. The stored connection stays. Refused as [`stage_mqtt`] is (503, 409), then 422
-/// naming a topic under the base topic or equal to a kept one, or `texts_too_long`.
+/// the stored dynamic power limit, battery power and solar power topics and `http_inputs` each kept
+/// when their field was absent. The stored connection stays. Refused as [`stage_mqtt`] is (503,
+/// 409), then 422 naming a topic under the base topic or equal to a kept one, `http_inputs` for one
+/// that has a topic, or `texts_too_long`.
 pub fn stage_measurements(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -197,6 +224,7 @@ pub fn stage_measurements(
         keep_power_limit_topic,
         keep_battery_power_topic,
         keep_solar_power_topic,
+        http_inputs,
     } = update;
     let stored = &config.mqtt().measurements;
     if keep_power_limit_topic {
@@ -214,22 +242,29 @@ pub fn stage_measurements(
             .solar_power_topic
             .clone_from(&stored.solar_power_topic);
     }
+    measurements.http_inputs = http_inputs.unwrap_or(stored.http_inputs);
     config
         .stage_mqtt_measurements(measurements)
         .map_err(stage_error)
 }
 
-/// `PUT installer/vehicle`, run by the task that owns `config`: the whole record. Refused as
-/// [`stage_mqtt`] is (503, 409), then 422 naming a topic under the stored base topic or equal to one
-/// of the measurements.
+/// `PUT installer/vehicle`, run by the task that owns `config`: the whole record, with the stored
+/// `http_inputs` kept when the field was absent. Refused as [`stage_mqtt`] is (503, 409), then 422
+/// naming a topic under the stored base topic or equal to one of the measurements, or `http_inputs`
+/// for one that has a topic.
 pub fn stage_vehicle(
     config: &mut ConfigManager,
     slots: &Slots,
-    settings: VehicleSettings,
+    update: VehicleUpdate,
 ) -> Result<(), ApiError> {
     if resetting(config, slots) {
         return Err(ApiError::Busy);
     }
+    let VehicleUpdate {
+        mut settings,
+        http_inputs,
+    } = update;
+    settings.http_inputs = http_inputs.unwrap_or(config.vehicle().http_inputs);
     config.stage_vehicle(settings).map_err(stage_error)
 }
 
@@ -312,6 +347,7 @@ struct MeasurementsDoc<'a> {
     battery_power_topic: &'a str,
     solar_power_topic: &'a str,
     use_retained: bool,
+    http_inputs: heapless::Vec<&'static str, 8>,
     mqtt_state: &'static str,
     readings: ReadingsDoc,
 }
@@ -332,6 +368,7 @@ struct VehicleDoc<'a> {
     range_unit: &'static str,
     charge_time_left_topic: &'a str,
     charge_limit_topic: &'a str,
+    http_inputs: heapless::Vec<&'static str, 8>,
     mqtt_state: &'static str,
     readings: VehicleReadingsDoc,
     refused: heapless::Vec<&'static str, { Quantity::VEHICLE.len() }>,
@@ -439,6 +476,7 @@ pub fn render_measurements(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply,
         battery_power_topic: &m.battery_power_topic,
         solar_power_topic: &m.solar_power_topic,
         use_retained: m.use_retained,
+        http_inputs: http_input_names(m.http_inputs, Quantity::GridPower),
         mqtt_state: view.session.state.as_str(),
         readings: readings_doc(view),
     };
@@ -472,6 +510,7 @@ pub fn render_vehicle(view: &VehicleResource<'_>, buf: &mut [u8]) -> Result<Repl
         range_unit: s.range_unit.as_str(),
         charge_time_left_topic: &s.charge_time_left_topic,
         charge_limit_topic: &s.charge_limit_topic,
+        http_inputs: http_input_names(s.http_inputs, Quantity::VehicleSoc),
         mqtt_state: view.session.state.as_str(),
         readings: VehicleReadingsDoc {
             soc: reading(Quantity::VehicleSoc),

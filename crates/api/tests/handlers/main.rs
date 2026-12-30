@@ -15,6 +15,7 @@ mod controller;
 mod energy;
 mod health;
 mod history;
+mod input_token;
 mod installer;
 mod installer_ap_password;
 mod installer_measurements;

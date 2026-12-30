@@ -11,8 +11,9 @@
 //! **Root of trust.** Every PIN check runs here, against the stored record: login
 //! ([`InstallerAuth::begin_login`], [`InstallerAuth::step_login`]), PIN change
 //! ([`InstallerAuth::set_pin`]) and the current-PIN check of the factory reset
-//! ([`InstallerAuth::begin_factory_reset`], [`InstallerAuth::step_pin_check`]), which reads
-//! `current_pin` only from the routed request, behind a session. The lockout, the verification
+//! ([`InstallerAuth::begin_factory_reset`], [`InstallerAuth::step_pin_check`]) and of a change of the
+//! input token ([`InstallerAuth::begin_token_change`]), which read `current_pin` only from the routed
+//! request, behind a session. The lockout, the verification
 //! constructor and `Sessions::login` are crate-private, and nothing here hands out the lockout or the sessions,
 //! so code outside the crate cannot verify a made-up record nor open a session without the PIN.
 //! A login's match and its session are made in one call, so no PIN change can complete between.
@@ -65,6 +66,7 @@
 //! not hold (firmware design D3: a hold spins the other core). So every PBKDF2 step can also run
 //! on state the caller owns, with no `InstallerAuth` at hand: [`Login::hash`] then
 //! [`InstallerAuth::settle_login`], [`PinCheck::hash`] then [`InstallerAuth::settle_pin_check`],
+//! [`TokenCheck::hash`] then [`InstallerAuth::settle_token_change`],
 //! and for the PIN write [`InstallerAuth::take_pin_work`], [`PinWork::hash`],
 //! [`InstallerAuth::put_pin_work`]. The `settle_*` and `take_*` calls hash nothing; the verdicts
 //! and the lockout stay in here. `step_login`, `step_pin_check` and `poll_pin` are the same
@@ -81,10 +83,13 @@ use rapi::{ConsoleCommand, InstallerCommand};
 
 use crate::auth::{Access, Authorized, GrantedCommand, LoginGate, PinGate};
 use crate::console::{ConsoleCause, RapiConsole};
-use crate::dto::{ConsoleRapiRequest, ConsoleToggle, LoginRequest, PinRequest};
+use crate::dto::{
+    ConsoleRapiRequest, ConsoleToggle, InputTokenRequest, LoginRequest, PinRequest, TokenAction,
+};
 use crate::error::ApiError;
 use crate::firmware_update::{self, decode_pin, UploadCheck};
 use crate::guard;
+use crate::input_token::{ApprovedChange, TokenChange, TOKEN_BYTES};
 use crate::lockout::{Lockout, PinMatched, Step, Verification};
 use crate::pin::{HashError, PinError, PinHasher};
 use crate::route::{AccessUpdate, FactoryReset, Gated};
@@ -141,6 +146,23 @@ pub enum PinCheckStep {
     Matched(PinMatched),
 }
 
+/// The check of the current PIN before a change of the input token; step it with
+/// [`InstallerAuth::settle_token_change`].
+#[must_use = "a dropped check holds the lockout slot until its lease ends"]
+pub struct TokenCheck {
+    check: PinCheck,
+    change: TokenChange,
+}
+
+/// Result of one [`InstallerAuth::settle_token_change`] that did not refuse the change.
+#[allow(clippy::large_enum_variant)] // as `LoginStep`
+#[derive(Debug)]
+pub enum TokenCheckStep {
+    Pending(TokenCheck),
+    /// The PIN matched and the session is still live: stage it before anything else runs.
+    Approved(ApprovedChange),
+}
+
 impl Login {
     /// Up to `max_iterations` of the PIN hash, with no lock held; true once it is done. Then
     /// (and between steps) [`InstallerAuth::settle_login`] takes the verdict.
@@ -153,6 +175,13 @@ impl PinCheck {
     /// As [`Login::hash`], for [`InstallerAuth::settle_pin_check`].
     pub fn hash(&mut self, max_iterations: u32) -> bool {
         self.0.hash(max_iterations)
+    }
+}
+
+impl TokenCheck {
+    /// As [`Login::hash`], for [`InstallerAuth::settle_token_change`].
+    pub fn hash(&mut self, max_iterations: u32) -> bool {
+        self.check.hash(max_iterations)
     }
 }
 
@@ -198,6 +227,12 @@ impl fmt::Debug for Login {
 impl fmt::Debug for PinCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PinCheck(..)")
+    }
+}
+
+impl fmt::Debug for TokenCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TokenCheck(..)")
     }
 }
 
@@ -619,6 +654,55 @@ impl InstallerAuth {
         };
         self.verify_body(now_ms, open, |r| r.current_pin.as_bytes())
             .map(|(verification, _)| PinCheck(verification))
+    }
+
+    /// `POST /installer/input-token` up to the hash of `current_pin` (`m3-http-inputs` D2), refused as
+    /// [`Self::begin_factory_reset`] is; after the body, by `allowed`
+    /// ([`crate::input_token::change_allowed`]), or 503 `busy` for a new token without `random`, its
+    /// fresh bytes from the hardware RNG. None of the refusals counts toward the lockout.
+    pub fn begin_token_change(
+        &mut self,
+        call: Gated<'_, InputTokenRequest, Authorized>,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+        random: Option<[u8; TOKEN_BYTES]>,
+        allowed: Result<(), ApiError>,
+    ) -> Result<TokenCheck, ApiError> {
+        let authorized = self.authorize(call.access(), authorization, now_ms)?;
+        let open = |_: &LoginGate| {
+            let request = call.open(&authorized)?;
+            allowed?;
+            let change = match request.action {
+                TokenAction::Issue => TokenChange::issue(random.ok_or(ApiError::Busy)?),
+                TokenAction::Revoke => TokenChange::revoke(),
+            };
+            Ok((change, request.current_pin))
+        };
+        let (verification, (change, _)) =
+            self.verify_body(now_ms, open, |(_, pin)| pin.as_bytes())?;
+        Ok(TokenCheck {
+            check: PinCheck(verification),
+            change,
+        })
+    }
+
+    /// The verdict of a hash run by [`TokenCheck::hash`], as [`Self::settle_pin_check`]. On a match the
+    /// session is checked again: it may have ended while the PIN was hashed (401, nothing changes).
+    pub fn settle_token_change(
+        &mut self,
+        TokenCheck { check, change }: TokenCheck,
+        authorization: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<TokenCheckStep, ApiError> {
+        match self.settle_pin_check(check, now_ms)? {
+            PinCheckStep::Pending(check) => {
+                Ok(TokenCheckStep::Pending(TokenCheck { check, change }))
+            }
+            PinCheckStep::Matched(matched) => {
+                self.authorize(Access::SESSION, authorization, now_ms)?;
+                Ok(TokenCheckStep::Approved(change.approve(matched)))
+            }
+        }
     }
 
     /// `POST /installer/firmware` up to the hash of the step-up PIN (`m1-ota` D2): 409 (PIN

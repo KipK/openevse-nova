@@ -96,7 +96,7 @@ use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::{APPLIER, Published, UNKNOWN_BADGE_AT, published_state};
 use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
-use crate::{ota, schedule_path, sntp, storage, wifi};
+use crate::{ota, schedule_path, sntp, storage, token_path, wifi};
 use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
 
@@ -799,6 +799,7 @@ impl Api {
             Call::Logout(gated) => auth::logout(gated, authorization, buf),
             Call::SetPin(gated) => auth::set_pin(gated, authorization, buf).await,
             Call::SetAccess(gated) => auth::set_access(gated, authorization, buf).await,
+            Call::ChangeInputToken(gated) => token_path::change(gated, authorization, buf).await,
             Call::Installer(call, access) => {
                 installer_path::answer(call, access, authorization, arrived_ms, buf).await
             }

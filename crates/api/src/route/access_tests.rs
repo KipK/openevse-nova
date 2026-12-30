@@ -83,6 +83,8 @@ const WHO: &[(&str, &str, Who)] = &[
     ("GET", "/api/v1/installer/host-names", Some(&[])),
     ("PUT", "/api/v1/installer/host-names", Some(&[])),
     ("PUT", "/api/v1/installer/access", Some(&[])),
+    ("GET", "/api/v1/installer/input-token", Some(&[])),
+    ("POST", "/api/v1/installer/input-token", Some(&[])),
     ("GET", "/api/v1/installer/rfid", Some(&[])),
     ("PUT", "/api/v1/installer/rfid", Some(&[])),
     ("POST", "/api/v1/installer/rfid/remove", Some(&[])),
@@ -180,6 +182,9 @@ fn answer(rig: &mut Rig, call: Call<'_>, authorization: Option<&[u8]>) -> Result
             .set_pin(gated, authorization, now_ms, [1; 16], 1_000)
             .map(drop),
         Call::SetAccess(gated) => auth.set_access(gated, authorization, now_ms).map(drop),
+        Call::ChangeInputToken(gated) => auth
+            .begin_token_change(gated, authorization, now_ms, None, Ok(()))
+            .map(drop),
         Call::Installer(_, access) => auth.authorize(access, authorization, now_ms).map(drop),
         Call::WifiJoin(gated) => {
             let station = Interface::Station;
@@ -343,6 +348,7 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::GetShedding(_)
             | InstallerCall::GetSolar(_)
             | InstallerCall::GetController(_)
+            | InstallerCall::GetInputToken(_)
             | InstallerCall::GetRfid(_) => true,
             InstallerCall::PutLimits(_)
             | InstallerCall::ImportEnergy(_)
@@ -367,6 +373,7 @@ fn only_reads(call: &Call<'_>) -> bool {
         | Call::Logout(_)
         | Call::SetPin(_)
         | Call::SetAccess(_)
+        | Call::ChangeInputToken(_)
         | Call::WifiJoin(_)
         | Call::PutConsole(_)
         | Call::ConsoleRapi(_)

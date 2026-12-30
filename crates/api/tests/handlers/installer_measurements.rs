@@ -158,7 +158,7 @@ pub fn store(rig: &mut Rig, body: &str) -> Exchange {
     ex
 }
 
-fn assert_field(ex: &Exchange, field: &str) {
+pub fn assert_field(ex: &Exchange, field: &str) {
     let want = format!(r#"{{"error":{{"code":"invalid_field","field":"{field}"}}}}"#);
     assert_eq!((ex.status, ex.body.as_str()), (422, want.as_str()));
 }
@@ -589,7 +589,7 @@ fn the_widest_document_fits_its_buffer() {
         body.matches(r"\u000").count() + 3 * 52
     });
     // The figure `api::render::STATE_BUF` quotes.
-    assert_eq!(ex.body.len(), 2_811);
+    assert_eq!(ex.body.len(), 2_828);
 }
 
 // ---- m2-solar-divert 4.1, 4.2 ----
@@ -660,6 +660,132 @@ fn scenario_client_that_does_not_know_them() {
     );
     let m = stored(&rig).measurements;
     assert!(m.battery_power_topic.is_empty() && m.solar_power_topic.is_empty());
+}
+
+// ---- m3-http-inputs 2.3 ----
+
+fn select(rig: &Rig) -> u8 {
+    stored(rig).measurements.http_inputs
+}
+
+#[test]
+fn scenario_different_sources() {
+    let mut rig = rig();
+    let volts = topics([("grid_voltage_topic", "meter/v")]);
+    // In any order; answered in the order of `readings`.
+    let body = with(&volts, r#","http_inputs":["grid_current_l1","grid_power"]"#);
+    let ex = store(&mut rig, &body);
+    sample("InstallerMeasurements", "http_inputs", &ex);
+    let shown = r#""http_inputs":["grid_power","grid_current_l1"],"mqtt_state""#;
+    assert!(ex.body.contains(shown), "{}", ex.body);
+    let cells = ReadingCells::new();
+    assert!(get(&mut rig, &cells, 0).body.contains(shown), "read back");
+    assert_eq!(select(&rig), 0b11);
+    assert_eq!(
+        stored(&rig).measurements.grid_voltage_topic.as_str(),
+        "meter/v"
+    );
+}
+
+/// Each name is the bit of its own reading.
+#[test]
+fn each_http_input_is_stored_under_its_own_bit() {
+    for (n, (field, _, _)) in EIGHT.iter().enumerate() {
+        let mut rig = rig();
+        let name = field.strip_suffix("_topic").expect("a topic field");
+        let list = format!(r#","http_inputs":["{name}"]"#);
+        let ex = store(&mut rig, &with(&topics([]), &list));
+        assert_eq!(select(&rig), 1 << n, "{name}");
+        assert!(ex.body.contains(&list[1..]), "{}", ex.body);
+    }
+}
+
+#[test]
+fn scenario_existing_client_keeps_the_http_inputs() {
+    let mut rig = rig();
+    let chosen = r#","http_inputs":["grid_power","solar_power"]"#;
+    store(&mut rig, &with(&topics([]), chosen));
+    // Neither the list nor the optional topic of one of them.
+    let ex = store(&mut rig, &topics([("grid_voltage_topic", "meter/v")]));
+    sample("InstallerMeasurements", "http_inputs_kept", &ex);
+    assert_eq!(select(&rig), 0b1000_0001);
+    assert!(ex.body.contains(&chosen[1..]), "{}", ex.body);
+    // An empty list is a choice.
+    store(&mut rig, &with(&topics([]), r#","http_inputs":[]"#));
+    assert_eq!(select(&rig), 0);
+}
+
+#[test]
+fn scenario_move_to_mqtt() {
+    let mut rig = rig();
+    store(
+        &mut rig,
+        &with(
+            &topics([]),
+            r#","http_inputs":["grid_power","solar_power"]"#,
+        ),
+    );
+    let moved = topics([("grid_power_topic", "meter/power")]);
+    let ex = store(&mut rig, &with(&moved, r#","http_inputs":["solar_power"]"#));
+    assert_eq!(select(&rig), 0b1000_0000);
+    assert!(ex.body.contains(r#""grid_power_topic":"meter/power""#));
+}
+
+#[test]
+fn scenario_invalid_list() {
+    let mut rig = rig();
+    store(&mut rig, &topics([("solar_power_topic", "meter/solar")]));
+    let before = stored(&rig);
+    let empty = topics([]);
+    for (body, list) in [
+        (&empty, r#"["grid_power","power"]"#),
+        (&empty, r#"["power","grid_power"]"#),
+        (&empty, r#"[""]"#),
+        (&empty, r#"["grid_power","grid_power"]"#),
+        // Of the other resource, a topic field, and another spelling.
+        (&empty, r#"["soc"]"#),
+        (&empty, r#"["grid_power_topic"]"#),
+        (&empty, r#"["Grid_power"]"#),
+        // Longer than any list that is right.
+        (&empty, &format!("[{}]", [r#""x""#; 60].join(","))),
+        // A topic given here, then one kept.
+        (
+            &topics([("grid_power_topic", "meter/p")]),
+            r#"["grid_power"]"#,
+        ),
+        (&empty, r#"["solar_power"]"#),
+    ] {
+        let ex = put(&mut rig, &with(body, &format!(r#","http_inputs":{list}"#)));
+        sample("InstallerMeasurements", "invalid_http_inputs", &ex);
+        assert_field(&ex, "http_inputs");
+    }
+    for list in [
+        "null",
+        r#""grid_power""#,
+        "1",
+        "[1]",
+        "[null]",
+        r#"[["grid_power"]]"#,
+    ] {
+        let ex = put(
+            &mut rig,
+            &with(&empty, &format!(r#","http_inputs":{list}"#)),
+        );
+        assert_eq!(ex.status, 400, "{list}");
+    }
+    assert!(!rig.flash(true), "nothing stored");
+    assert_eq!(stored(&rig), before);
+
+    // The other way: a topic for a measurement that is kept on HTTP.
+    store(
+        &mut rig,
+        &with(
+            &empty,
+            r#","solar_power_topic":"","http_inputs":["grid_power"]"#,
+        ),
+    );
+    let ex = put(&mut rig, &topics([("grid_power_topic", "meter/power")]));
+    assert_field(&ex, "http_inputs");
 }
 
 /// Eight topics of 52 bytes.

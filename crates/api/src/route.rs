@@ -29,6 +29,7 @@ use config::{
     VehicleSettings,
 };
 use evse_core::charger::{Command, LimitValue, WakeOptions};
+use evse_core::measurement::Quantity;
 use evse_core::screen::DisplayText;
 use evse_core::shedding::Settings as Shedding;
 use evse_core::status_led;
@@ -38,12 +39,13 @@ use crate::auth::{Access, Authorized, LoginGate, PinGate};
 use crate::controller::{parse_change, Resource};
 use crate::dto::{
     AccessRequest, BadgeName, BoostCommand, ConsoleRapiRequest, ConsoleToggle, Empty,
-    EnergyImportRequest, EnergyResetRequest, FactoryResetRequest, InstallerApPasswordUpdate,
-    InstallerDisplayTextUpdate, InstallerHostNamesUpdate, InstallerLedUpdate,
-    InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
+    EnergyImportRequest, EnergyResetRequest, FactoryResetRequest, InputTokenRequest,
+    InstallerApPasswordUpdate, InstallerDisplayTextUpdate, InstallerHostNamesUpdate,
+    InstallerLedUpdate, InstallerLimitsUpdate, InstallerMeasurementsUpdate, InstallerMqttUpdate,
     InstallerSheddingUpdate, InstallerSolarUpdate, InstallerSystemUpdate, InstallerVehicleUpdate,
     InstallerVoltageUpdate, InstallerWakeUpdate, LoginRequest, ModeCommand, PermanentLimitCommand,
-    PinRequest, RfidUpdate, SessionLimitCommand, TemporaryLimitCommand, Text, WifiJoinRequest,
+    PinRequest, ReadingNames, RfidUpdate, SessionLimitCommand, TemporaryLimitCommand, Text,
+    WifiJoinRequest,
 };
 use crate::error::ApiError;
 use crate::firmware_update;
@@ -137,6 +139,8 @@ pub enum Call<'a> {
     SetPin(Gated<'a, PinRequest, PinGate>),
     /// The pages that do not ask for the PIN; `InstallerAuth::set_access` takes it.
     SetAccess(Gated<'a, AccessUpdate, Authorized>),
+    /// Issue or revoke the token of the HTTP reports; `InstallerAuth::begin_token_change` takes it.
+    ChangeInputToken(Gated<'a, InputTokenRequest, Authorized>),
     /// With the access of its row, for the one check that `answer` makes.
     Installer(InstallerCall<'a>, Access),
     WifiJoin(Gated<'a, WifiJoin, Authorized>),
@@ -172,7 +176,9 @@ pub enum InstallerCall<'a> {
     GetVehicle(Gated<'a, (), Authorized>),
     /// Like every [`Gated`], it holds the raw body: open it where it is staged, never before an
     /// `.await`.
-    PutVehicle(Gated<'a, VehicleSettings, Authorized>),
+    PutVehicle(Gated<'a, VehicleUpdate, Authorized>),
+    /// Whether a token of the HTTP reports is stored.
+    GetInputToken(Gated<'a, (), Authorized>),
     GetShedding(Gated<'a, (), Authorized>),
     PutShedding(Gated<'a, Shedding, Authorized>),
     GetSolar(Gated<'a, (), Authorized>),
@@ -287,6 +293,17 @@ const ENDPOINTS: &[Endpoint] = &[
     }),
     put(b"/api/v1/installer/access", SESSION, |r, access| {
         installer(r, access, parse_access, Call::SetAccess)
+    }),
+    get(b"/api/v1/installer/input-token", SESSION, |r, access| {
+        installer(r, access, ignore_body, InstallerCall::GetInputToken)
+    }),
+    post(b"/api/v1/installer/input-token", SESSION, |r, access| {
+        installer(
+            r,
+            access,
+            parse::<InputTokenRequest>,
+            Call::ChangeInputToken,
+        )
     }),
     // The installer.
     get(b"/api/v1/installer/limits", SESSION, |r, access| {
@@ -731,14 +748,24 @@ impl fmt::Debug for MqttUpdate {
 }
 
 /// The measurement part of a PUT, validated by `config` as far as it can be alone. An absent
-/// `grid_power_limit_topic`, `battery_power_topic` or `solar_power_topic` (the `keep_` flags) is
-/// filled in with the stored one by [`crate::mqtt::resource::stage_measurements`].
+/// `grid_power_limit_topic`, `battery_power_topic` or `solar_power_topic` (the `keep_` flags) and an
+/// absent `http_inputs` are filled in with the stored ones by
+/// [`crate::mqtt::resource::stage_measurements`]; until then `measurements.http_inputs` is 0.
 #[derive(Clone, Debug)]
 pub struct MeasurementsUpdate {
     pub measurements: MqttMeasurements,
     pub keep_power_limit_topic: bool,
     pub keep_battery_power_topic: bool,
     pub keep_solar_power_topic: bool,
+    pub http_inputs: Option<u8>,
+}
+
+/// The vehicle settings of a PUT, as [`MeasurementsUpdate`]:
+/// [`crate::mqtt::resource::stage_vehicle`] fills in an absent `http_inputs`.
+#[derive(Clone, Debug)]
+pub struct VehicleUpdate {
+    pub settings: VehicleSettings,
+    pub http_inputs: Option<u8>,
 }
 
 /// A validated Wi-Fi join body (`POST installer/wifi-join`). `psk` is `None` when the request had
@@ -968,6 +995,22 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
     })
 }
 
+/// The `http_inputs` of the resource whose first reading is `first`, as its record holds them; 422
+/// for a name that is unknown, twice there or of another resource.
+fn http_inputs(names: Option<ReadingNames>, first: Quantity) -> Result<Option<u8>, ApiError> {
+    let Some(ReadingNames(set)) = names else {
+        return Ok(None);
+    };
+    set.filter(|set| set >> first.index() << first.index() == *set)
+        .and_then(|set| u8::try_from(set >> first.index()).ok())
+        .map(Some)
+        .ok_or(ApiError::InvalidField {
+            field: "http_inputs",
+            min: None,
+            max: None,
+        })
+}
+
 /// Shape (400), then `config`'s rules for the measurement part (422).
 fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
     let r: InstallerMeasurementsUpdate = parse(body)?;
@@ -988,20 +1031,25 @@ fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
         keep_power_limit_topic: r.grid_power_limit_topic.is_none(),
         keep_battery_power_topic: r.battery_power_topic.is_none(),
         keep_solar_power_topic: r.solar_power_topic.is_none(),
+        http_inputs: http_inputs(r.http_inputs, Quantity::GridPower)?,
     })
 }
 
 /// Shape (400), then the rules that `config` can hold the vehicle settings to alone (422).
-fn parse_vehicle(body: &[u8]) -> Result<VehicleSettings, ApiError> {
+fn parse_vehicle(body: &[u8]) -> Result<VehicleUpdate, ApiError> {
     let r: InstallerVehicleUpdate = parse(body)?;
-    config::validate_vehicle(&VehicleInput {
+    let settings = config::validate_vehicle(&VehicleInput {
         soc_topic: &r.soc_topic,
         range_topic: &r.range_topic,
         range_unit: &r.range_unit,
         charge_time_left_topic: &r.charge_time_left_topic,
         charge_limit_topic: &r.charge_limit_topic,
     })
-    .map_err(invalid_field)
+    .map_err(invalid_field)?;
+    Ok(VehicleUpdate {
+        settings,
+        http_inputs: http_inputs(r.http_inputs, Quantity::VehicleSoc)?,
+    })
 }
 
 /// Shape (400, which the bounded types give for an over-long value), then the configuration's

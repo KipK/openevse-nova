@@ -71,9 +71,9 @@ fn stage(rig: &mut Rig, body: &str) -> Result<(), ApiError> {
         let Call::Installer(InstallerCall::PutVehicle(gated), _) = call else {
             panic!("not the vehicle PUT")
         };
-        let settings = gated.open(authorized)?;
+        let update = gated.open(authorized)?;
         rig.mqtt_results.clear();
-        stage_vehicle(&mut rig.config, rig.slots, settings)
+        stage_vehicle(&mut rig.config, rig.slots, update)
     })
 }
 
@@ -137,7 +137,7 @@ fn a_unit_without_the_record_shows_no_topic() {
     let mut rig = rig();
     let ex = get(&mut rig, &ReadingCells::new(), 0);
     sample(SCHEMA, "nothing_set", &ex);
-    let want = r#"{"soc_topic":"","range_topic":"","range_unit":"km","charge_time_left_topic":"","charge_limit_topic":"","mqtt_state":"disabled","readings":{"soc":null,"range":null,"charge_time_left":null,"charge_limit":null},"refused":[]}"#;
+    let want = r#"{"soc_topic":"","range_topic":"","range_unit":"km","charge_time_left_topic":"","charge_limit_topic":"","http_inputs":[],"mqtt_state":"disabled","readings":{"soc":null,"range":null,"charge_time_left":null,"charge_limit":null},"refused":[]}"#;
     assert_eq!(ex.body, want);
 }
 
@@ -393,6 +393,78 @@ fn a_put_clears_the_values_of_the_car_only() {
     assert!(readings[Quantity::GridPower.index()].is_some());
 }
 
+// ---- m3-http-inputs 2.3 ----
+
+/// The four topics empty, and this list.
+fn over_http(list: &str) -> String {
+    let empty = doc([""; 4], "km");
+    format!(
+        r#"{},"http_inputs":{list}}}"#,
+        empty.strip_suffix('}').expect("an object")
+    )
+}
+
+#[test]
+fn http_inputs_are_stored_kept_and_replaced() {
+    for (n, name) in ["soc", "range", "charge_time_left", "charge_limit"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut rig = rig();
+        let ex = store(&mut rig, &over_http(&format!(r#"["{name}"]"#)));
+        sample(SCHEMA, "http_inputs", &ex);
+        assert_eq!(stored(&rig).http_inputs, 1 << n, "{name}");
+        let shown = format!(r#""http_inputs":["{name}"],"mqtt_state""#);
+        assert!(ex.body.contains(&shown), "{}", ex.body);
+        // A client that does not know the field.
+        store(&mut rig, &doc([""; 4], "mi"));
+        assert_eq!(stored(&rig).http_inputs, 1 << n, "{name} kept");
+        assert_eq!(get(&mut rig, &ReadingCells::new(), 0).status, 200);
+        // It cannot take it back to MQTT without saying so; one that knows it can.
+        assert_field(&put(&mut rig, &four()), "http_inputs");
+        let four = four();
+        let four = format!("{},{}", &four[..four.len() - 1], r#""http_inputs":[]}"#);
+        store(&mut rig, &four);
+        assert_eq!(stored(&rig).http_inputs, 0);
+    }
+}
+
+#[test]
+fn an_invalid_list_of_http_inputs_stores_nothing() {
+    let mut rig = rig();
+    for list in [
+        r#"["soc","soc"]"#,
+        r#"["soc","speed"]"#,
+        r#"["grid_power"]"#,
+        r#"["soc","solar_power"]"#,
+    ] {
+        assert_field(&put(&mut rig, &over_http(list)), "http_inputs");
+    }
+    for list in ["null", "{}", "[0]"] {
+        assert_error(&put(&mut rig, &over_http(list)), 400, "invalid_body");
+    }
+    assert!(!rig.flash(true), "nothing stored");
+}
+
+/// I5: the choice for the car touches neither the choice nor the readings of the meter.
+#[test]
+fn a_store_of_the_car_keeps_the_meter() {
+    let mut rig = rig();
+    let volts = installer_measurements::topics([("grid_voltage_topic", "meter/v")]);
+    let over_http_too = volts.replace('}', r#","http_inputs":["grid_power"]}"#);
+    installer_measurements::store(&mut rig, &over_http_too);
+    let mqtt = rig.config.mqtt().clone();
+    let cells = ReadingCells::new();
+    let list = [("meter/v", Quantity::GridVoltage)];
+    let mut rx = SessionRx::new(cells.rev(), false);
+    dispatch(&cells, &mut rx, &list, "meter/v", b"231", false, 0);
+    let before = cells.snapshot().readings;
+    let body = over_http(r#"["soc","range"]"#);
+    assert_eq!(put_with(&mut rig, &body, true, &cells).status, 200);
+    assert_eq!(rig.config.mqtt(), &mqtt);
+    assert_eq!(cells.snapshot().readings, before);
+}
+
 #[test]
 fn the_widest_document_fits_its_buffer() {
     // Four topics of 52 bytes that take 6 characters each in JSON.
@@ -422,5 +494,5 @@ fn the_widest_document_fits_its_buffer() {
     // `exchange` renders into `STATE_BUF` bytes and panics if the body does not fit.
     let ex = exchange(|b| render_vehicle(&view, b));
     assert_eq!(ex.body.matches("-2147483648").count(), 4);
-    assert_eq!(ex.body.len(), 1_821);
+    assert_eq!(ex.body.len(), 1_838);
 }

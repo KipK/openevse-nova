@@ -128,6 +128,8 @@ pub struct Rig {
     pub solar_results: Vec<Result<(), ApiError>>,
     /// Outcomes of AP password writes, in order.
     pub ap_password_results: Vec<Result<(), ApiError>>,
+    /// Outcomes of the changes of the input token, in order.
+    pub token_results: Vec<Result<(), ApiError>>,
     /// Completions of the meter jobs, for the energy handlers.
     pub energy: api::energy::EnergyResults,
     /// The staged PUT whose verdict has not come yet, with its value.
@@ -222,6 +224,7 @@ impl Rig {
             shedding_results: Vec::new(),
             solar_results: Vec::new(),
             ap_password_results: Vec::new(),
+            token_results: Vec::new(),
             energy: api::energy::EnergyResults::new(),
             writing: None,
             gen: 0,
@@ -361,6 +364,9 @@ impl Rig {
                 }
                 if let Some(r) = api::installer::ap_password_result(&other) {
                     self.ap_password_results.push(r);
+                }
+                if let Some(r) = api::input_token::stored_result(&other) {
+                    self.token_results.push(r);
                 }
                 None
             }

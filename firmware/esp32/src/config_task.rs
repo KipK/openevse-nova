@@ -21,7 +21,8 @@
 //!    back to step 1 too while a row may start, so that an Off applied then goes before it. Each
 //!    completion is delivered, in the order the manager produced it and before the next
 //!    `poll_write`, to `InstallerAuth::completed`, `Applier::completed` (then `SUBMIT_WAKE` while
-//!    an apply is pending), the system, AP password, shedding and solar PUT waiters
+//!    an apply is pending), the input token's waiter (`token_path::RESULT`), the system, AP password,
+//!    shedding and solar PUT waiters
 //!    ([`SYSTEM_RESULT`], [`AP_PASSWORD_RESULT`],
 //!    [`SHEDDING_RESULT`], [`SOLAR_RESULT`], stored shedding or solar settings also reaching
 //!    core 1); the meter job waiters'
@@ -54,6 +55,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use api::energy::EnergyResults;
 use api::error::ApiError;
+use api::input_token::stored_result;
 use api::installer::{ap_password_result, shedding_result, solar_result, system_result};
 use api::installer_auth::InstallerAuth;
 use config::{Completion, ConfigManager, HistoryOp, HistoryResult, RecordKey, Step};
@@ -253,6 +255,9 @@ fn deliver(completion: Completion) {
     }
     if let Some(result) = ap_password_result(&completion) {
         AP_PASSWORD_RESULT.signal(result);
+    }
+    if let Some(result) = stored_result(&completion) {
+        crate::token_path::RESULT.signal(result);
     }
     // Core 1 acts on stored settings only, from its next turn; before the PUT is answered
     // (`m2-load-shedding` D8). A solar store also writes the shared refresh delay.

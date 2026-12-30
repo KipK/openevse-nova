@@ -36,7 +36,7 @@
 
 use core::fmt;
 
-use config::ConfigManager;
+use config::{ConfigManager, StageError};
 use evse_core::charger::{
     ChargeStatus, Command, LinkStatus, Mode, PauseCause, SessionLimitView, UserSettings,
 };
@@ -119,6 +119,13 @@ pub fn restart_waits_for_user_write(
         config.observe_user(now_ms, settings, limit.map(|view| view.limit));
     }
     config.user_write_due(now_ms)
+}
+
+/// Whether a change of the input token that was staged has not ended yet: it is in the manager until its
+/// completion. Its client waits for the answer, and a revocation cut here would leave the token stored
+/// (`m3-http-inputs` D2).
+pub fn restart_waits_for_input_token(config: &ConfigManager) -> bool {
+    config.input_token_stage_allowed() == Err(StageError::Busy)
 }
 
 /// At each check of a restart, before [`restart_waits_for_user_write`]: a user write that waits for

@@ -84,6 +84,8 @@ const ROUTES: &[Row] = &[
     ("POST", "/api/v1/auth/logout", "{}", None, "Logout"),
     ("POST", "/api/v1/auth/pin", "{}", TOKEN, "SetPin"),
     ("PUT", "/api/v1/installer/access", "{}", None, "SetAccess"),
+    ("GET", "/api/v1/installer/input-token", "", None, "GetInputToken"),
+    ("POST", "/api/v1/installer/input-token", "{}", None, "ChangeInputToken"),
 
     ("GET", "/api/v1/installer/limits", "", None, "GetLimits"),
     ("PUT", "/api/v1/installer/limits", "{}", None, "PutLimits"),

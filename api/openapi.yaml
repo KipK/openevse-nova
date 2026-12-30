@@ -124,7 +124,7 @@ info:
       | `display` (the page Light and screen) | `installer/led`, `installer/display-text`, `controller/display` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
-      `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
+      `input-token`, `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
     - An open page is open to anyone who reaches the charger, on the home network and through its
       access point. The Host, Origin and media type rules above still keep other web sites out.
     - While the unit is unclaimed, `POST /api/v1/auth/pin` sets the first PIN without a session,
@@ -1627,6 +1627,158 @@ paths:
                       code: storage_error
                 busy:
                   summary: Factory reset running
+                  value:
+                    error:
+                      code: busy
+  /api/v1/installer/input-token:
+    get:
+      tags: [installer]
+      operationId: getInstallerInputToken
+      summary: Whether an input token is stored
+      description: |
+        The input token lets a meter or a home automation send readings over HTTP, and nothing else.
+        One exists at a time. It is never shown again after `POST` has answered. Always with a
+        session, whatever pages are open.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Whether a token is stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputTokenStatus"
+              examples:
+                configured:
+                  summary: "Scenario: Lost issue response (a token is stored, replace it)"
+                  value:
+                    configured: true
+                none:
+                  summary: No token
+                  value:
+                    configured: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/PinUnavailable"
+    post:
+      tags: [installer]
+      operationId: postInstallerInputToken
+      summary: Issue or revoke the input token
+      description: |
+        Always with a session **and** the current PIN, checked like a login: a wrong one is 401
+        `wrong_pin` and counts toward the lockout. `issue` makes a new token of 256 random bits, which
+        takes the place of the one before, for every sender. `revoke` removes it, also when there is
+        none. The 200 comes once the change is stored, with `Cache-Control: no-store`. Without an
+        answer, the change may have been stored: read the status, and issue again. A change of the
+        PIN, a logout and a restart keep the token; a factory reset removes it. Readings already
+        accepted stay, and age.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InputTokenRequest"
+            examples:
+              issue:
+                summary: Issue or replace the token
+                value:
+                  action: issue
+                  current_pin: "482916"
+              revoke:
+                summary: "Scenario: Revocation during charging"
+                value:
+                  action: revoke
+                  current_pin: "482916"
+              stolen_session:
+                summary: "Scenario: Stolen session (401 wrong_pin)"
+                value:
+                  action: issue
+                  current_pin: "000000"
+      responses:
+        "200":
+          description: Stored. The new token after `issue`, the status after `revoke`.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/InputToken"
+                  - $ref: "#/components/schemas/InputTokenStatus"
+              examples:
+                issued:
+                  summary: The new token, shown this once
+                  value:
+                    token: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                revoked:
+                  summary: No token any more
+                  value:
+                    configured: false
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          description: No valid session, also one that ended while the PIN was checked, or a wrong `current_pin`.
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorUnauthorized"
+                  - $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                stolen_session:
+                  summary: "Scenario: Stolen session"
+                  value:
+                    error:
+                      code: wrong_pin
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: Nothing changed, the token of before still works.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+              examples:
+                image_not_confirmed:
+                  summary: The new firmware is not confirmed yet
+                  value:
+                    error:
+                      code: image_not_confirmed
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "503":
+          description: |
+            Not stored. `busy`: nothing changed, the token of before still works (a factory reset or
+            another change is running, or there are no random numbers yet). `storage_error`: the write
+            failed. After `issue`, the token of before still works; after `revoke`, no token is accepted
+            until the next restart, which brings it back: revoke again.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorStorageError"
+                  - $ref: "#/components/schemas/ErrorBusy"
+              examples:
+                storage_error:
+                  summary: "Scenario: Busy or failed write"
+                  value:
+                    error:
+                      code: storage_error
+                busy:
+                  summary: "Scenario: Busy or failed write"
                   value:
                     error:
                       code: busy
@@ -3139,7 +3291,8 @@ paths:
       operationId: getInstallerMeasurements
       summary: Read the measurement topics and readings
       description: |
-        The stored topic of each measurement (empty when not set), `use_retained`, the connection
+        The stored topic of each measurement (empty when not set), the measurements that come over
+        HTTP (`http_inputs`), `use_retained`, the connection
         state of the MQTT client (`mqtt_state`) and the latest readings. Readings are raw numbers
         in thousandths of the unit (`value_milli`: milliwatts, milliamperes, millivolts), or the
         reason the last payload was refused (`error`), each with its age on Nova's monotonic
@@ -3168,6 +3321,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: connected
                     readings:
                       grid_power: null
@@ -3190,6 +3344,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: true
+                    http_inputs: []
                     mqtt_state: connected
                     readings:
                       grid_power: null
@@ -3197,6 +3352,29 @@ paths:
                       grid_current_l2: null
                       grid_current_l3: null
                       grid_voltage: null
+                      grid_power_limit: null
+                      battery_power: null
+                      solar_power: null
+                http_inputs:
+                  summary: "Scenario: Different sources"
+                  value:
+                    grid_power_topic: ""
+                    grid_current_l1_topic: ""
+                    grid_current_l2_topic: ""
+                    grid_current_l3_topic: ""
+                    grid_voltage_topic: meter/v
+                    grid_power_limit_topic: ""
+                    battery_power_topic: ""
+                    solar_power_topic: ""
+                    use_retained: false
+                    http_inputs: [grid_power, grid_current_l1]
+                    mqtt_state: connected
+                    readings:
+                      grid_power: null
+                      grid_current_l1: null
+                      grid_current_l2: null
+                      grid_current_l3: null
+                      grid_voltage: { value_milli: 231000, age_ms: 2000, retained: false }
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
@@ -3212,6 +3390,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: connected
                     readings:
                       grid_power: null
@@ -3234,6 +3413,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: yielded
                     readings:
                       grid_power: null
@@ -3256,6 +3436,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: connected
                     readings:
                       grid_power: null
@@ -3282,7 +3463,9 @@ paths:
         included) and the client reconnects. The stored MQTT connection settings are kept
         (`/api/v1/installer/mqtt`). An empty topic clears it; `grid_power_limit_topic` absent keeps
         the stored topic, as `battery_power_topic` and `solar_power_topic` absent do, and
-        `use_retained` absent stores `false`. A topic also set as a vehicle
+        `use_retained` absent stores `false`. `http_inputs` absent keeps the stored choice; a measurement
+        in it must have an empty topic, the kept one included, else 422 `invalid_field` naming
+        `http_inputs`, as for a name that is unknown or twice there. A topic also set as a vehicle
         topic (`/api/v1/installer/vehicle`) or under the stored base
         topic is 422 `invalid_field` naming that topic. The 200 comes once the record is stored
         and carries the stored document, as the `GET` does. Refused with 409
@@ -3324,6 +3507,15 @@ paths:
                   grid_current_l3_topic: ""
                   grid_voltage_topic: meter/volts
                   grid_power_limit_topic: ""
+              http_inputs:
+                summary: "Scenario: Different sources"
+                value:
+                  grid_power_topic: ""
+                  grid_current_l1_topic: ""
+                  grid_current_l2_topic: ""
+                  grid_current_l3_topic: ""
+                  grid_voltage_topic: meter/v
+                  http_inputs: [grid_power, grid_current_l1]
               topic_with_wildcard:
                 summary: "Scenario: Invalid topic (422, a `#` in a topic)"
                 value:
@@ -3352,6 +3544,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: connecting
                     readings:
                       grid_power: null
@@ -3374,6 +3567,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: connecting
                     readings:
                       grid_power: null
@@ -3396,6 +3590,7 @@ paths:
                     battery_power_topic: ""
                     solar_power_topic: ""
                     use_retained: false
+                    http_inputs: []
                     mqtt_state: connecting
                     readings:
                       grid_power: null
@@ -3467,6 +3662,12 @@ paths:
                     error:
                       code: invalid_field
                       field: grid_current_l1_topic
+                invalid_http_input:
+                  summary: "Scenario: Invalid list"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: http_inputs
                 topic_too_long:
                   summary: A topic over 52 bytes
                   value:
@@ -3503,7 +3704,8 @@ paths:
       operationId: getInstallerVehicle
       summary: Read the vehicle topics and readings
       description: |
-        The stored topic of each value of the car (empty when not set), `range_unit`, the
+        The stored topic of each value of the car (empty when not set), the values that come over HTTP
+        (`http_inputs`), `range_unit`, the
         connection state of the MQTT client (`mqtt_state`), the latest readings and `refused`, the
         topics whose subscription the broker refused or did not answer in this session. A reading
         is a raw number in thousandths of the unit (`value_milli`), or the reason the payload was
@@ -3530,6 +3732,7 @@ paths:
                     range_unit: km
                     charge_time_left_topic: ""
                     charge_limit_topic: ""
+                    http_inputs: []
                     mqtt_state: connected
                     readings: {soc: null, range: null, charge_time_left: null, charge_limit: null}
                     refused: []
@@ -3541,6 +3744,7 @@ paths:
                     range_unit: km
                     charge_time_left_topic: ""
                     charge_limit_topic: car/charge_limit
+                    http_inputs: []
                     mqtt_state: connected
                     readings:
                       soc: { error: not_a_number, age_ms: 500, retained: false }
@@ -3556,6 +3760,7 @@ paths:
                     range_unit: mi
                     charge_time_left_topic: ""
                     charge_limit_topic: ""
+                    http_inputs: []
                     mqtt_state: connected
                     readings:
                       soc: { value_milli: 62400, age_ms: 3000, retained: false }
@@ -3579,7 +3784,7 @@ paths:
         reconnects. Measurement readings, the received power limit, the voltage and what load
         shedding and solar charging worked out stay. An empty topic clears it. A topic that is
         under the stored base topic, used twice, or also a measurement topic is 422
-        `invalid_field` naming its field. The 200 comes once the record is stored and carries the
+        `invalid_field` naming its field. `http_inputs` is as in `/api/v1/installer/measurements`. The 200 comes once the record is stored and carries the
         stored document, as the `GET` does. Refused with 409 `image_not_confirmed` until the
         running image is marked valid; nothing is queued.
       security:
@@ -3631,6 +3836,7 @@ paths:
                     range_unit: mi
                     charge_time_left_topic: ""
                     charge_limit_topic: ""
+                    http_inputs: []
                     mqtt_state: connecting
                     readings: {soc: null, range: null, charge_time_left: null, charge_limit: null}
                     refused: []
@@ -3682,6 +3888,12 @@ paths:
                     error:
                       code: invalid_field
                       field: range_topic
+                invalid_http_input:
+                  summary: "Scenario: Invalid list"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: http_inputs
                 topic_too_long:
                   summary: A topic over 52 bytes
                   value:
@@ -9318,6 +9530,34 @@ components:
         current_pin:
           type: string
           maxLength: 32
+    InputTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [action, current_pin]
+      properties:
+        action:
+          type: string
+          enum: [issue, revoke]
+        current_pin:
+          type: string
+          maxLength: 32
+    InputToken:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The new token, shown this once.
+    InputTokenStatus:
+      type: object
+      additionalProperties: false
+      required: [configured]
+      properties:
+        configured:
+          type: boolean
+          description: A token is stored.
     InstallerShedding:
       type: object
       additionalProperties: false
@@ -9866,6 +10106,7 @@ components:
         - battery_power_topic
         - solar_power_topic
         - use_retained
+        - http_inputs
         - mqtt_state
         - readings
       properties:
@@ -9896,6 +10137,14 @@ components:
         use_retained:
           type: boolean
           description: Retained messages are accepted as readings, marked `retained`.
+        http_inputs:
+          type: array
+          maxItems: 8
+          uniqueItems: true
+          items:
+            type: string
+            enum: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit, battery_power, solar_power]
+          description: The measurements that come over HTTP, in the order of `readings`. Their topics are empty.
         mqtt_state:
           $ref: "#/components/schemas/MqttState"
         readings:
@@ -9990,10 +10239,18 @@ components:
             `retained`, so a value is there at once after a connect. Absent means `false`, the safe
             default: a client that does not know the option turns it off rather than keeping it.
             Storing it, either way, clears the readings and starts a new session.
+        http_inputs:
+          type: array
+          items:
+            type: string
+          description: |
+            Every measurement that comes over HTTP, by its name in `readings`, in any order; the others
+            come from their topic. Absent keeps the stored choice. A string that is no measurement,
+            twice there, or whose topic is not empty, is 422 `invalid_field` naming `http_inputs`.
     InstallerVehicle:
       type: object
       additionalProperties: false
-      required: [soc_topic, range_topic, range_unit, charge_time_left_topic, charge_limit_topic, mqtt_state, readings, refused]
+      required: [soc_topic, range_topic, range_unit, charge_time_left_topic, charge_limit_topic, http_inputs, mqtt_state, readings, refused]
       properties:
         soc_topic:
           type: string
@@ -10011,6 +10268,14 @@ components:
         charge_limit_topic:
           type: string
           maxLength: 52
+        http_inputs:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items:
+            type: string
+            enum: [soc, range, charge_time_left, charge_limit]
+          description: The values that come over HTTP, in the order of `readings`. Their topics are empty.
         mqtt_state:
           $ref: "#/components/schemas/MqttState"
         readings:
@@ -10130,6 +10395,11 @@ components:
           type: string
           maxLength: 72
           description: The car's own charge limit, 0 to 100 %.
+        http_inputs:
+          type: array
+          items:
+            type: string
+          description: Every value that comes over HTTP, as in `InstallerMeasurementsUpdate`.
     InstallerApPasswordUpdate:
       type: object
       additionalProperties: false

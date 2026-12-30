@@ -42,6 +42,7 @@ pub const GATE_COUNT: usize = Gate::ALL.len();
 /// `temperature_limited` and `safety_check_disabled`.
 /// 3,380 B since `m4-rfid` (D6): `rfid` and `remote_start`.
 /// 3,408 B since `m3-disable-while-paused` (D8): 3,407 B with `vehicle_wake`.
+/// Unchanged by `m3-http-inputs`: the widest measurements document is 2,828 B with `http_inputs`.
 pub const STATE_BUF: usize = 3408;
 /// Enough for every error envelope (a test renders them all into it); 208 B before the ninth gate.
 pub const ERROR_BUF: usize = 224;

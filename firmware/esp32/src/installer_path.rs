@@ -15,7 +15,8 @@
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no
 //! lock and never waits on the radio), the controller's own settings and its restart (answered by
 //! `controller_path`), the access by badge (`installer/rfid`, `m4-rfid`: the access check and the
-//! PUT lock here, the rest in `rfid_path`), and the `installer_submit` task.
+//! PUT lock here, the rest in `rfid_path`), whether an input token is stored (its change is in
+//! `token_path`, under the PUT lock), and the `installer_submit` task.
 //!
 //! Access (`m3-settings-by-subject` D1, D2): [`answer`] checks the access that the route table gave
 //! the call, once, before anything else: an open page of the route, else 409 or a live session or
@@ -68,6 +69,7 @@
 
 use api::auth::{Access, Authorized};
 use api::error::ApiError;
+use api::input_token::render_status;
 use api::installer::{
     self, LimitsView, PutPoll, RESUBMIT_MS, render_display_text, render_host_names, render_led,
     render_limits, render_put_limits, render_put_shedding, render_put_solar,
@@ -281,11 +283,16 @@ pub async fn answer(
         }
         InstallerCall::PutVehicle(gated) => {
             let _serialised = begin_put(&mqtt::RESULT, buf, || {
-                let settings = gated.open(&authorized)?;
-                with_config(|c| stage_vehicle(c, &SLOTS, settings)).unwrap_or(Err(ApiError::Busy))
+                let update = gated.open(&authorized)?;
+                with_config(|c| stage_vehicle(c, &SLOTS, update)).unwrap_or(Err(ApiError::Busy))
             })?;
             let result = mqtt::RESULT.wait().await;
             return render_vehicle_now(result, buf);
+        }
+        InstallerCall::GetInputToken(gated) => {
+            gated.open(&authorized)?;
+            let stored = read_config(|c| c.input_token_configured()).ok_or(ApiError::Busy)?;
+            render_status(stored, buf)
         }
         // Load shedding (`m2-load-shedding` D8, D10): the system PUT's lock and flow.
         InstallerCall::GetShedding(gated) => {
@@ -425,6 +432,14 @@ fn begin_put(
     if buf.len() < STATE_BUF {
         return Err(ApiError::Busy);
     }
+    stage_put(verdict, stage)
+}
+
+/// [`begin_put`] for an answer that fits any reply buffer.
+pub(crate) fn stage_put(
+    verdict: &Signal<CriticalSectionRawMutex, Result<(), ApiError>>,
+    stage: impl FnOnce() -> Result<(), ApiError>,
+) -> Result<PutGuard, ApiError> {
     let serialised = PUT_LOCK.try_lock().map_err(|_| ApiError::Busy)?;
     verdict.reset();
     stage()?;

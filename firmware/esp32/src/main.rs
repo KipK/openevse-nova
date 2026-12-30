@@ -62,6 +62,7 @@ mod sntp;
 mod stack;
 mod status_led;
 mod storage;
+mod token_path;
 mod validity;
 mod watchdog;
 mod wifi;

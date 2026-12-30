@@ -63,18 +63,19 @@ impl fmt::Debug for Sessions {
     }
 }
 
-fn hex_encode(bytes: &[u8; 16]) -> [u8; TOKEN_LEN] {
+/// Lower-case hex; `HEX` is twice the length of `bytes`.
+pub(crate) fn hex_encode<const HEX: usize>(bytes: &[u8]) -> [u8; HEX] {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = [0u8; TOKEN_LEN];
-    for (i, b) in bytes.iter().enumerate() {
-        out[2 * i] = DIGITS[usize::from(b >> 4)];
-        out[2 * i + 1] = DIGITS[usize::from(b & 15)];
+    let mut out = [0u8; HEX];
+    for ([high, low], b) in out.as_chunks_mut().0.iter_mut().zip(bytes) {
+        *high = DIGITS[usize::from(b >> 4)];
+        *low = DIGITS[usize::from(b & 15)];
     }
     out
 }
 
 /// The token of `Bearer <token>`; the scheme is case-insensitive (RFC 7235).
-fn bearer_token(header: &[u8]) -> Option<&[u8]> {
+pub(crate) fn bearer_token(header: &[u8]) -> Option<&[u8]> {
     let (scheme, token) = header.split_at_checked(7)?;
     scheme.eq_ignore_ascii_case(b"bearer ").then_some(token)
 }

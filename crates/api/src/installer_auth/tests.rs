@@ -1941,8 +1941,8 @@ fn a_factory_reset_clears_the_option() {
 #[test]
 fn every_redacting_type_shows_none_of_its_secret_bytes() {
     use crate::dto::{
-        ConsoleRapiRequest, FactoryResetRequest, InstallerApPasswordUpdate, LoginRequest,
-        PinRequest, WifiJoinRequest,
+        ConsoleRapiRequest, FactoryResetRequest, InputTokenRequest, InstallerApPasswordUpdate,
+        LoginRequest, PinRequest, WifiJoinRequest,
     };
     use config::{Credentials, PinRecord, Provisioning, Secret, SystemInput};
 
@@ -2005,6 +2005,7 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
         (format!(r#"{{"ap_psk":"{AP_PSK}"}}"#)),
         (format!(r#"{{"command":"{TYPED}"}}"#)),
         (format!(r#"{{"wifi_ssid":"home","wifi_psk":"{PSK}"}}"#)),
+        (format!(r#"{{"action":"issue","current_pin":"{PIN}"}}"#)),
     ];
     shown.push(format!(
         "{:?}",
@@ -2030,6 +2031,10 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
         "{:?}",
         crate::route::parse::<WifiJoinRequest>(bodies[5].as_bytes()).unwrap()
     ));
+    shown.push(format!(
+        "{:?}",
+        crate::route::parse::<InputTokenRequest>(bodies[6].as_bytes()).unwrap()
+    ));
     for (path, body) in [
         ("/api/v1/auth/login", &bodies[0]),
         ("/api/v1/auth/pin", &bodies[1]),
@@ -2037,6 +2042,7 @@ fn every_redacting_type_shows_none_of_its_secret_bytes() {
         ("/api/v1/installer/ap-password", &bodies[3]),
         ("/api/v1/installer/console/rapi", &bodies[4]),
         ("/api/v1/installer/wifi-join", &bodies[5]),
+        ("/api/v1/installer/input-token", &bodies[6]),
     ] {
         let method = if path.ends_with("ap-password") {
             "PUT"

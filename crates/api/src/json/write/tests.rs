@@ -23,6 +23,8 @@ use serde::Serialize;
 
 use super::to_slice;
 use crate::error::ApiError;
+use crate::input_token::{self, TokenChange};
+use crate::lockout::PinMatched;
 use crate::mqtt::dispatch::{dispatch, ReadingCells, SessionRx};
 use crate::mqtt::reconnect::ErrorKind;
 use crate::mqtt::resource::{self, ConnectionState, MqttView, SessionStatus, VehicleResource};
@@ -341,6 +343,9 @@ fn answers() {
             .unwrap();
     }
     at_every_length(|buf| installer::render_host_names(&system, buf));
+    at_every_length(|buf| input_token::render_status(true, buf));
+    let change = TokenChange::issue([0x5a; 32]).approve(PinMatched::for_tests());
+    at_every_length(|buf| change.render(buf));
 }
 
 fn mqtt() {
@@ -398,7 +403,7 @@ fn errors() {
 }
 
 /// Every type given to [`to_slice`] outside the tests.
-const DOCUMENTS: [&str; 30] = [
+const DOCUMENTS: [&str; 32] = [
     "Accepted",
     "AcceptedDoc",
     "AnswerDoc",
@@ -409,6 +414,8 @@ const DOCUMENTS: [&str; 30] = [
     "EventFrame",
     "InfoDoc",
     "InfoFrame",
+    "InputTokenDoc",
+    "InputTokenStatusDoc",
     "InstallerDisplayTextDoc",
     "InstallerHostNamesDoc",
     "InstallerLedDoc",

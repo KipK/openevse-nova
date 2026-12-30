@@ -69,6 +69,7 @@ READS = {
     "installer/led": "rest_delay_s",
     "installer/display-text": "display_text",
     "installer/rfid": "record_ok",
+    "installer/input-token": "configured",
 }
 
 ANY = object()  # a field that must be there, whatever its value
@@ -114,6 +115,7 @@ WRITES = [
     # A page that is always protected cannot be named; the password of the request is not looked at.
     ("PUT", "installer/access", {"open_pages": ["electrical"], "current_pin": TEST_PIN}, 422,
      {"code": "invalid_field", "field": "open_pages"}),
+    ("POST", "installer/input-token", {"action": "issue", "current_pin": TEST_PIN}, 200, {"token": ANY}),
     ("PUT", "installer/mqtt", MQTT, 200, {"port": 1884, "base_topic": "nova/x"}),
     ("PUT", "installer/measurements", MEASUREMENTS, 200, MEASUREMENTS),
     ("PUT", "installer/vehicle", VEHICLE, 200, VEHICLE),

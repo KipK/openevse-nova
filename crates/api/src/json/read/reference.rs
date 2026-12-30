@@ -1,7 +1,7 @@
 //! The body types as `serde-json-core` read them for the first releases: the reference of the reader.
 //! A body type of a later date has no twin here; its own scenarios test it.
 
-use std::{format, string::String};
+use std::{format, string::String, vec::Vec};
 
 use serde::{de::Error, Deserialize, Deserializer, Serialize};
 
@@ -17,6 +17,33 @@ impl<'de, const N: usize> Deserialize<'de> for Text<N> {
         let text: String = serde_json::from_str(&format!("\"{raw}\"")).map_err(D::Error::custom)?;
         let text = text.as_str().try_into();
         text.map(Self).map_err(|_| D::Error::custom("too long"))
+    }
+}
+
+const READINGS: [&str; 12] = [
+    "grid_power",
+    "grid_current_l1",
+    "grid_current_l2",
+    "grid_current_l3",
+    "grid_voltage",
+    "grid_power_limit",
+    "battery_power",
+    "solar_power",
+    "soc",
+    "range",
+    "charge_time_left",
+    "charge_limit",
+];
+
+/// The names that were given, in the order of [`READINGS`]; `None` when one is unknown or twice there.
+#[derive(Serialize)]
+pub struct ReadingNames(Option<Vec<&'static str>>);
+
+impl<'de> Deserialize<'de> for ReadingNames {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let given = Vec::<&str>::deserialize(d)?;
+        let known: Vec<_> = (READINGS.into_iter().filter(|name| given.contains(name))).collect();
+        Ok(Self((known.len() == given.len()).then_some(known)))
     }
 }
 
@@ -263,6 +290,8 @@ pub struct InstallerMeasurementsUpdate {
     pub solar_power_topic: Option<Text<72>>,
     #[serde(default)]
     pub use_retained: bool,
+    #[serde(default, deserialize_with = "present")]
+    pub http_inputs: Option<ReadingNames>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -273,6 +302,8 @@ pub struct InstallerVehicleUpdate {
     pub range_unit: Text<8>,
     pub charge_time_left_topic: Text<72>,
     pub charge_limit_topic: Text<72>,
+    #[serde(default, deserialize_with = "present")]
+    pub http_inputs: Option<ReadingNames>,
 }
 
 #[derive(Deserialize, Serialize)]

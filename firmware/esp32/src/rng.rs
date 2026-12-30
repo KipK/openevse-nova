@@ -1,6 +1,6 @@
 //! Random numbers for everything that must not be guessed (change `m1-firmware-integration`,
 //! design D13, task 4.5): the embassy-net seed (source ports, DNS ids, TCP sequence numbers), the
-//! SNTP nonce, and, with the HTTP server, the session tokens and the PIN salts.
+//! SNTP nonce, and, with the HTTP server, the session tokens, the input token and the PIN salts.
 //!
 //! Two rules:
 //! 1. esp32s3: the `TrngSource` (SAR ADC entropy) is created once at boot and kept in a static for
@@ -20,7 +20,8 @@
 //!
 //! Each purpose logs its first draw, so the L2 log order shows that the radio started before the
 //! first seed, nonce, token or salt (`tests/l2/test_sntp.py`, `test_scenario_random_draws_wait_for_the_radio`).
-//! `Token` and `PinSalt` are drawn by the login and PIN routes (`auth.rs`, task 5.6), `BootId` once by
+//! `Token` and `PinSalt` are drawn by the login and PIN routes (`auth.rs`, task 5.6), `InputToken` by
+//! its route (`token_path.rs`), `BootId` once by
 //! `http::init` (`console_path.rs`).
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +53,8 @@ pub enum Purpose {
     /// The 32-bit boot identifier of the console (`m1-debug-console` D3), drawn once when the
     /// HTTP server starts. Not a secret: it only tells boots apart.
     BootId,
+    /// The 32 bytes of a token for the HTTP reports (`m3-http-inputs` D2).
+    InputToken,
     /// The jitter of one MQTT reconnection delay (`m2-mqtt-client` D3). Not a secret.
     MqttJitter,
     /// A draw made on purpose before the radio started (test images), which must be refused.
@@ -62,7 +65,7 @@ pub enum Purpose {
     DebugRng,
 }
 
-static FIRST: [AtomicBool; 8] = [const { AtomicBool::new(true) }; 8];
+static FIRST: [AtomicBool; 9] = [const { AtomicBool::new(true) }; 9];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

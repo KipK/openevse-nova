@@ -801,6 +801,14 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "route_put_access",
         &exchange(|b| render::json(200, &EmptyDoc {}, b)),
     );
+    let token = exchange(|b| api::input_token::render_status(false, b));
+    for (method, case) in [
+        ("GET", "route_get_input_token"),
+        ("POST", "route_revoke_input_token"),
+    ] {
+        let path = "/api/v1/installer/input-token";
+        done(method, path, "InputTokenStatus", case, &token);
+    }
     done(
         "PUT",
         "/api/v1/installer/ap-password",

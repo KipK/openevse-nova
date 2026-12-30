@@ -3,12 +3,14 @@
 
 use std::{format, string::String, vec, vec::Vec};
 
+use evse_core::measurement::Quantity;
 use proptest::prelude::*;
 use serde::{de::DeserializeOwned, Serialize, Serializer};
 use serde_json::Value;
 
 use super::{read, reference, Read};
 use crate::dto::{self, SecretText, Text};
+use crate::mqtt::resource::reading_name;
 
 impl<const N: usize> Serialize for Text<N> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -25,6 +27,17 @@ impl<const N: usize> Serialize for SecretText<N> {
 impl Serialize for dto::PageNames {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_seq(self.0.into_iter().flat_map(config::Pages::names))
+    }
+}
+
+impl Serialize for dto::ReadingNames {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let quantities =
+            |set: u16| (Quantity::ALL.into_iter()).filter(move |q| set >> q.index() & 1 == 1);
+        let names = self
+            .0
+            .map(|set| quantities(set).map(reading_name).collect::<Vec<_>>());
+        names.serialize(s)
     }
 }
 
@@ -77,8 +90,8 @@ bodies! {
     InstallerHostNamesUpdate r#"{"extra_host_names":["nova.lan","évse"]}"#
     InstallerLedUpdate r#"{"brightness_pct":40,"rest_brightness_pct":0,"rest_delay_s":4294967295}"#
     InstallerMqttUpdate r#"{"enabled":true,"host":"broker","port":1883,"protocol":"5","client_id":"nova","user":"me","password":"~\"\\\ud83d\ude00","base_topic":"n","home_assistant":true,"accept_commands":false}"#
-    InstallerMeasurementsUpdate r#"{"grid_power_topic":"p","grid_current_l1_topic":"1","grid_current_l2_topic":"2","grid_current_l3_topic":"3","grid_voltage_topic":"v","grid_power_limit_topic":"m","battery_power_topic":"b","solar_power_topic":"s","use_retained":true}"#
-    InstallerVehicleUpdate r#"{"soc_topic":"a","range_topic":"b","range_unit":"km","charge_time_left_topic":"c","charge_limit_topic":"d"}"#
+    InstallerMeasurementsUpdate r#"{"grid_power_topic":"p","grid_current_l1_topic":"1","grid_current_l2_topic":"2","grid_current_l3_topic":"3","grid_voltage_topic":"v","grid_power_limit_topic":"m","battery_power_topic":"b","solar_power_topic":"s","use_retained":true,"http_inputs":["grid_current_l1","solar_power"]}"#
+    InstallerVehicleUpdate r#"{"soc_topic":"a","range_topic":"b","range_unit":"km","charge_time_left_topic":"c","charge_limit_topic":"d","http_inputs":["soc"]}"#
     WifiJoinRequest r#"{"wifi_ssid":"home","wifi_psk":"hunter2~hunter2"}"#
     InstallerApPasswordUpdate r#"{"ap_psk":"hunter2~hunter2"}"#
     FactoryResetRequest r#"{"confirm":"factory-reset","current_pin":"1"}"#

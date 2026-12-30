@@ -9,7 +9,10 @@ use core::ops::Deref;
 use config::Pages;
 use heapless::{String, Vec};
 
+use evse_core::measurement::Quantity;
+
 use crate::json::{body, Read, Reader};
+use crate::mqtt::resource::reading_name;
 
 body! {
     /// `{}`: the body of the commands and routes that carry no data.
@@ -268,6 +271,52 @@ impl Read for PageNames {
     }
 }
 
+/// A list of names of readings, as one bit per [`Quantity::index`], or `None` when a name is unknown
+/// or twice there. Read as [`PageNames`].
+#[derive(Debug, Default)]
+pub struct ReadingNames(pub Option<u16>);
+
+impl Read for ReadingNames {
+    fn read(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        let mut set = Some(0);
+        r.items(b"[", b"]", &mut |r| {
+            let name = r.string()?;
+            let mut all = Quantity::ALL.into_iter();
+            let bit = all
+                .find(|q| reading_name(*q) == name)
+                .map(|q| 1 << q.index());
+            set = set
+                .zip(bit)
+                .filter(|(set, bit)| set & bit == 0)
+                .map(|(set, bit)| set | bit);
+            Some(())
+        })?;
+        self.0 = set;
+        Some(())
+    }
+}
+
+/// What to do with the token of the HTTP reports (m3-http-inputs D2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub enum TokenAction {
+    /// The default until the body is read, and never given out.
+    #[default]
+    Issue,
+    Revoke,
+}
+
+impl Read for TokenAction {
+    fn read(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        *self = match r.string()? {
+            "issue" => TokenAction::Issue,
+            "revoke" => TokenAction::Revoke,
+            _ => return None,
+        };
+        Some(())
+    }
+}
+
 /// Room for more slots than a request body can hold (a slot is at least 42 B of its 1024), so
 /// that too many are a 422 naming `slots` and never a 400.
 pub const SLOT_DTO_ROOM: usize = 24;
@@ -384,6 +433,11 @@ body! {
         pub current_pin: Text<32>,
     }
 
+    pub struct InputTokenRequest {
+        pub action: TokenAction,
+        pub current_pin: Text<32>,
+    }
+
     /// `PUT installer/mqtt` (m2-mqtt-client D7): the whole connection settings; a measurement topic
     /// or `use_retained` here is a 400 (m2-measurements-page D3). Every string has a little more
     /// room than `config`'s bound, so a value that is only too long is a 422 naming its field and
@@ -421,6 +475,8 @@ body! {
         /// Absent is `false`, the safe default: a client that does not know the option turns it off
         /// rather than keeping it silently (D11).
         pub use_retained: bool = default,
+        /// The readings that come over HTTP. Absent keeps the stored choice (m3-http-inputs D3).
+        pub http_inputs: Option<ReadingNames> = optional,
     }
 
     /// `PUT installer/vehicle` (m3-vehicle-data D6): the whole document. Bounds as for
@@ -431,6 +487,8 @@ body! {
         pub range_unit: Text<8>,
         pub charge_time_left_topic: Text<72>,
         pub charge_limit_topic: Text<72>,
+        /// As in [`InstallerMeasurementsUpdate`].
+        pub http_inputs: Option<ReadingNames> = optional,
     }
 
     /// `POST installer/wifi-join`. Over 32 or 63 bytes is 400; the configuration's rules are 422
