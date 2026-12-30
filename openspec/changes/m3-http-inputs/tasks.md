@@ -67,9 +67,9 @@ Done and reviewed (two medium findings fixed: Home Assistant line for a sensor i
 
 ## 6. Integration gates
 
-- [ ] 6.1 [L1] Run the affected host and API checks and release ESP32 and test ESP32-S3 builds. Record flash and stack margins against existing gates, including the 1422864-byte release ceiling.
+- [x] 6.1 [L1] Run the affected host and API checks and release ESP32 and test ESP32-S3 builds. Record flash and stack margins against existing gates, including the 1422864-byte release ceiling.
 - [x] 6.2 [L2] Check stream and upload coexistence under reporting, heap floors and storage across upgrade and automatic rollback. Record results with the chip and image used, including the MQTT-only regression suite.
-- [ ] 6.3 Review I1–I5 against the code, test evidence and residual risks. Verify required group code and safety reviews are recorded and high findings are closed.
+- [x] 6.3 Review I1–I5 against the code, test evidence and residual risks. Verify required group code and safety reviews are recorded and high findings are closed.
 
 6.2, at L2 only (`test` esp32s3 on esp-emu, images of the UI commit before the rebase):
 
@@ -78,6 +78,20 @@ Done and reviewed (two medium findings fixed: Home Assistant line for a sensor i
 - Heap: same lowest free heap with reports, without them and with MQTT instead. It depends on how many requests overlap, not on this change.
 - The pause of about 1 s is older than this change: three connections opened within 5 ms overflow the Wi-Fi receive queue (5 frames) and a lost frame is sent again after 1 s. A queue of 16 removes it, for 1.6 KB of heap per queued frame. Not measured on a board. Not changed here.
 - MQTT regression run once, green: `test_mqtt`, `test_mqtt_state`, `test_mqtt_discovery`, `test_vehicle`, `test_events`, `test_stream_heap`, `test_ota_hold`, `test_ota_refusals`, `test_assets`, `test_auth`, `test_installer`, `test_config_storage`. `test_shedding`, `test_solar` and `test_vehicle_wake` are left to the nightly run, to be read before archiving. `test_mqtt_flood` is a manual soak and was not run.
+
+6.1: `tools/check.sh` passes on the merged tree (the UI and API areas ran before a rename of one variable in `restart.rs`, which they do not cover). `release esp32`: 1,389,056 B, 33,808 B under the ceiling; `test esp32s3`: 1,439,104 B. The main stack stays under its bound in the load test of 4.5 (emulator).
+
+6.3: each group had its code review, and groups 2 and 3 their safety review; the design had both. No high finding is open. The findings on the code are fixed, the one on I3 (battery first with MQTT turned off) included.
+
+| | Enforced by | Evidence |
+|---|---|---|
+| I1 | `input_report::accept`: token, reset, revision, body, commit in one synchronous call | L1 order and property tests, L2 slow bodies |
+| I2 | one critical section, one receive time, one call site (`mqtt_never_acts.rs`) | L1 all-or-none race and structural tests |
+| I3 | the unchanged rules of `evse-core`, `configured_bits` | L1 traces over MQTT, HTTP and both, L2 shedding and solar timings |
+| I4 | verifier dropped in RAM before its store, borrowed witness | L1 power cuts at every step, L2 power cuts |
+| I5 | separate revisions, no command and no flash path | L1 structural tests, L2 600 s feed without a flash operation |
+
+Residual risks: plain HTTP on the local network with no replay protection, and an unwiped heap copy of a token (D3); the time under the lock and the Wi-Fi queue of 5 frames are not measured on a board.
 
 ## 7. Owner hardware checks
 
