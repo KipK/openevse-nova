@@ -10,4 +10,4 @@
 
 ## 2. Hardware
 
-- [ ] 2.1 Production charger with a car, load shedding active: whole amperes on the page and in Home Assistant, current under the power; details: "OK" and "32 A or more" [L3, owner]
+- [x] 2.1 Production charger with a car, load shedding active: whole amperes on the page and in Home Assistant, current under the power; details: "OK" and "32 A or more" [L3, owner]. Result: confirmed by the owner on the production charger, 2026-12-30 (firmware 451b08e). The word "Power" was then taken off the screen at the owner's request [L1]

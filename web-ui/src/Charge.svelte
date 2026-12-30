@@ -252,7 +252,8 @@
       {/if}
       {#if !noFigures}
       <dl class={['power', 'tile', powerView.show === 'greyed' && 'old']}>
-        <dt>{t('charge.power')}</dt>
+        <!-- "kW" says it on screen. -->
+        <dt class="sr-only">{t('charge.power')}</dt>
         <dd>
           {#if power !== null}
             {power} <span class="power-unit">{t('unit.kw')}</span>
@@ -484,7 +485,6 @@
   .power dd { font-size: 1.25rem; line-height: .96; }
   .live-charge h2 { max-width: none; font-size: .82rem; letter-spacing: .1em; text-transform: uppercase; }
   .charge-bolt { width: 1.15rem; height: 1.15rem; margin-inline-end: .28rem; vertical-align: -.2rem; }
-  .live-charge .power { display: flex; flex-direction: column-reverse; gap: 3px; }
   .live-charge .power dd { font-size: clamp(2.8rem, 6vw, 4.55rem); font-weight: 880; letter-spacing: -.065em; }
   .power-unit { font-size: .8em; letter-spacing: -.02em; }
   .power small { margin-inline-start: .4em; }

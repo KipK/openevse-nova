@@ -72,7 +72,7 @@ Pendant la charge, ce bloc se remplit comme une jauge : selon la batterie de vot
 
 | À l’écran | Signification |
 |---|---|
-| **Puissance** | la vitesse de la charge, en kW, et le courant que la voiture prend, en ampères |
+| **kW** et **A** | la puissance de la charge, et le courant que la voiture prend |
 | **Maximum autorisé** | le courant le plus fort que la voiture peut prendre en ce moment |
 | **Limite choisie** | le courant maximal que vous avez réglé |
 | **Batterie** ou **Autonomie** | la valeur de votre voiture, si [Nova la reçoit](vehicle.md) |

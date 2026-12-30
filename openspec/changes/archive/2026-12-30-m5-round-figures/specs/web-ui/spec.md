@@ -12,7 +12,7 @@ The web page SHALL show every figure with one decimal at most, and without a dec
 - **THEN** the page shows 16 A
 
 ### Requirement: The Charge screen shows the current with the power
-The Charge screen SHALL show the measured current in the same block as the power, in smaller type: under the power during a charge, beside it on the shortest screens. It SHALL follow the power when it is greyed, and SHALL be absent when no current is known.
+The Charge screen SHALL show the measured current in the same block as the power, in smaller type: under the power during a charge, beside it on the shortest screens. It SHALL follow the power when it is greyed, and SHALL be absent when no current is known. The word "Power" SHALL be given to screen readers only: "kW" says it on screen.
 
 #### Scenario: Charging with a battery value
 - **WHEN** a charge runs at 7286 W and 31680 mA and the car gives its state of charge

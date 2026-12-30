@@ -351,6 +351,8 @@ describe('D3 Charge health layers', () => {
     expect(fact('Power').querySelector('dd')?.textContent).toMatch(/^\s*7\.3\s*kW\s*31\.7 A\s*$/);
     expect(fact('Session energy').textContent).toContain('7.9 kWh');
     expect(document.querySelector('.maximum strong')?.textContent).toBe('16 A');
+    // "kW" says it on screen: the word is for screen readers only.
+    expect(fact('Power').querySelector('dt')?.classList.contains('sr-only')).toBe(true);
     await send('charging', snapshot => { snapshot.measurements.current_ma = null; });
     expect(fact('Power').querySelector('small')).toBeNull();
   });

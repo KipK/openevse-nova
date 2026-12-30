@@ -72,7 +72,7 @@ During a charge, this block fills like a gauge: with your car’s battery, or el
 
 | On screen | What it means |
 |---|---|
-| **Power** | how fast the car is charging, in kW, and the current it takes, in amps |
+| **kW** and **A** | how fast the car is charging, and the current it takes |
 | **Allowed maximum** | the most current the car may take right now |
 | **Chosen limit** | the limit you chose |
 | **Battery** or **Range** | your car’s value, if [Nova receives it](vehicle.md) |
