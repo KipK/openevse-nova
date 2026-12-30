@@ -17,7 +17,7 @@ const stored = { enabled: true, reference: 'grid', accepted_grid_power_w: 0, hol
 const off = { enabled: false, power_limit_w: null, current_limit_ma: null, refresh_delay_s: 90, fallback: 'stop', rise_filter_s: 60 };
 const meters = (over: Record<string, Json> = {}, readings: Record<string, Json> = {}) => ({
   ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, ''])),
-  grid_power_topic: 'meter/power', use_retained: false, mqtt_state: 'connected', ...over,
+  grid_power_topic: 'meter/power', use_retained: false, http_inputs: [], mqtt_state: 'connected', ...over,
   readings: { ...Object.fromEntries(quantities.map(quantity => [quantity, null])), ...readings },
 });
 const mqtt = {
@@ -349,7 +349,7 @@ describe('the Solar section shows the meter in words', () => {
 });
 
 describe('the Measurements page with solar charging', () => {
-  const row = (quantity: string) => document.getElementById(`measurement-${quantity}-topic`)!;
+  const row = (quantity: string) => document.getElementById(`measurement-${quantity}`)!;
   const folded = (quantity: string) => !!row(quantity).closest('details');
   const rowText = (quantity: string) => row(quantity).closest('.row')!.textContent!.replace(/\s+/g, ' ');
   const measurements = (over: Page = {}) => installer({ hash: '#measurements', ...over });
@@ -405,7 +405,7 @@ describe('the Measurements page with solar charging', () => {
     await save();
     expect(page()).toContain('too long together: remove 12 characters from the topics or the MQTT texts.');
     expect(form().querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
-    if (hash === '#measurements') expect((row('grid_power') as HTMLInputElement).value).toBe('meter/power');
+    if (hash === '#measurements') expect((document.getElementById('measurement-grid_power-topic') as HTMLInputElement).value).toBe('meter/power');
   });
 
   it('scenario_save_in_a_slot: warns only once the sun can decide', async () => {

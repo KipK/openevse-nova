@@ -14,7 +14,7 @@ const advance = vi.advanceTimersByTimeAsync;
 const stored = { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 };
 const meters = {
   grid_power_topic: 'meter/power', grid_current_l1_topic: '', grid_current_l2_topic: '', grid_current_l3_topic: '',
-  grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, mqtt_state: 'connected',
+  grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, http_inputs: [], mqtt_state: 'connected',
   readings: { grid_power: null, grid_voltage: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_power_limit: null },
 };
 const limits = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
@@ -172,7 +172,7 @@ describe('Load shedding section', () => {
   it('names all three currents on a three-phase unit, and says when MQTT is off', async () => {
     await section({ ...stored, current_limit_ma: 45000 }, stateFixture('sheddingActive'), { mqtt_state: 'disabled', grid_current_l1_topic: 'm/l1' }, 3);
     expect(screen.getByText(/needs the L1, L2 and L3 currents in Measurements/)).toBeTruthy();
-    expect(screen.getByText(/MQTT is off, so Nova receives no meter values\./)).toBeTruthy();
+    expect(screen.getByText(/MQTT is off, so Nova receives no values over MQTT\./)).toBeTruthy();
   });
 
   it('shows the unit’s value, not the draft, when another client stores the settings', async () => {

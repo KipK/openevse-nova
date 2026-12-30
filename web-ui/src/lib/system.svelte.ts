@@ -214,10 +214,9 @@ export function createSolar(connection: Connection) {
 }
 
 /** The measurements document, read once by a page that only names what is not set up: a failed read says nothing. */
-export function createMeter(connection: Connection) {
+export function createMeter(connection: Connection, allowed = pageAccess(connection)) {
   let document = $state.raw<MeasurementsDocument>();
   let asked = false;
-  const allowed = pageAccess(connection);
   $effect(() => {
     if (asked || !connection.health.installerActions || !allowed()) return;
     asked = true;

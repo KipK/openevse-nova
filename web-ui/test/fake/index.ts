@@ -20,6 +20,9 @@ export function installFakeApi(): FakeApi {
   // The Access page reads it: the contract's own example, with no addition running.
   const access = '/api/v1/installer/rfid';
   http.byDefault('GET', access, json(200, { ...answerFixture(access), scan: { waiting: false, left_s: null, result: null } }));
+  // Access reads whether an input token is stored.
+  const token = '/api/v1/installer/input-token';
+  http.byDefault('GET', token, json(200, answerFixture(token)));
   const real = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket };
   globalThis.fetch = http.fetch as typeof fetch;
   globalThis.WebSocket = ws.WebSocket as unknown as typeof WebSocket;

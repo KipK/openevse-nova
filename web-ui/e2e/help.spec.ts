@@ -16,7 +16,7 @@ const longest = (() => {
 
 const names = ['grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit'];
 const measurements = {
-  ...Object.fromEntries(names.map(name => [`${name}_topic`, ''])), use_retained: false, mqtt_state: 'connected',
+  ...Object.fromEntries(names.map(name => [`${name}_topic`, ''])), use_retained: false, http_inputs: [], mqtt_state: 'connected',
   readings: Object.fromEntries(names.map(name => [name, null])),
 };
 const mqtt = {
@@ -160,6 +160,7 @@ test('an unsaved edit is kept after the guide link', async ({ page }) => {
   await serve(page);
   await open(page, '#measurements');
   const topic = page.locator('#measurement-grid_power-topic');
+  await page.locator('#measurement-grid_power-source').selectOption('mqtt');
   await topic.fill('typed/not/saved');
   await page.getByRole('button', { name: 'Aide : Puissance réseau', exact: true }).click();
   const link = page.getByRole('dialog').getByRole('link');

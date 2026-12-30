@@ -1,7 +1,10 @@
 # Vehicle
 
-Nova can read your car’s values from **MQTT**, for example from Home Assistant. Each **topic** (message name) carries only a number.
+Nova can get your car’s values from Home Assistant, for example. For each value, choose a **Source**:
 
-Fill in the values you have and leave the others empty. The time left is in seconds. For the range, choose the unit your messages use.
+- **MQTT**: enter the **topic** (message name), which carries only a number.
+- **HTTP**: your sender gives the value to Nova, only when it changes.
+
+Leave the values you don’t have disabled. The time left is in seconds. For the range, choose the unit your sender uses.
 
 [Full guide](../../en/vehicle.md#set-the-topics)

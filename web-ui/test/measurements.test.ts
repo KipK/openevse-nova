@@ -13,7 +13,7 @@ const advance = vi.advanceTimersByTimeAsync;
 const noReadings = Object.fromEntries(quantities.map(quantity => [quantity, null]));
 const topics = Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, '']));
 const doc = (over: Record<string, Json> = {}, readings: Record<string, Json> = {}): Json =>
-  ({ ...topics, grid_power_topic: 'meter/power', use_retained: false, mqtt_state: 'connected', ...over,
+  ({ ...topics, grid_power_topic: 'meter/power', use_retained: false, http_inputs: [], mqtt_state: 'connected', ...over,
     readings: { ...noReadings, ...readings } });
 const mqttDoc = (over: Record<string, Json> = {}): Json => ({
   enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova', user: '', base_topic: 'nova/garage', home_assistant: false, accept_commands: false, password_set: false,
@@ -74,15 +74,22 @@ async function go(hash: string) {
 }
 const send = async (state: Json) => { fake.ws.last.sendState(state); await advance(0); };
 const input = (quantity: Quantity) => document.getElementById(`measurement-${quantity}-topic`) as HTMLInputElement | null;
-const rowText = (quantity: Quantity) => input(quantity)!.closest('.row')!.textContent!.replace(/\s+/g, ' ');
-const folded = (quantity: Quantity) => !!input(quantity)!.closest('details');
+const row = (quantity: Quantity) => document.getElementById(`measurement-${quantity}`)?.closest<HTMLElement>('.row') ?? null;
+const rowText = (quantity: Quantity) => row(quantity)!.textContent!.replace(/\s+/g, ' ');
+const folded = (quantity: Quantity) => !!row(quantity)!.closest('details');
+const choose = (quantity: Quantity, source: 'off' | 'mqtt' | 'http') =>
+  fireEvent.change(document.getElementById(`measurement-${quantity}-source`)!, { target: { value: source } });
 const page = () => document.querySelector('main')!.textContent!.replace(/\s+/g, ' ');
 const saveButton = () => screen.getByRole('button', { name: t('system.save') });
 async function save() {
   await fireEvent.submit(saveButton().closest('form')!);
   for (let i = 0; i < 3; i++) await advance(0);
 }
-const type = (quantity: Quantity, value: string) => fireEvent.input(input(quantity)!, { target: { value } });
+/** Type a topic, choosing MQTT first on a row that has none. */
+async function type(quantity: Quantity, value: string) {
+  if (!input(quantity)) await choose(quantity, 'mqtt');
+  await fireEvent.input(input(quantity)!, { target: { value } });
+}
 const sent = (at = 0) => JSON.parse(fake.http.sent('PUT', path)[at]!.body!);
 const links = () => screen.queryAllByRole('link').map(link => link.getAttribute('href'))
   .filter(href => href === '#mqtt' || href === '#measurements');
@@ -115,7 +122,7 @@ describe('which measurements load shedding needs', () => {
   // INV5, for each measurement.
   it.each(quantities.flatMap(quantity => [[quantity, false], [quantity, true]] as const))(
     'never folds a stored %s topic (single phase %s), nor any row once lost', (quantity, single) => {
-      const stored = { ...topics, [`${quantity}_topic`]: 'a/b', use_retained: false } as never;
+      const stored = { ...topics, [`${quantity}_topic`]: 'a/b', use_retained: false, http_inputs: [] } as never;
       expect(placeRows(stored, [], single, false).shown).toContain(quantity);
       expect(placeRows(stored, [], single, true).folded).toEqual([]);
     });
@@ -138,7 +145,7 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
     await type('grid_power', 'm/p');
     await save();
     expect(fake.http.sent('PUT', path)).toHaveLength(1);
-    expect(sent()).toEqual({ ...topics, grid_power_topic: 'm/p', use_retained: false });
+    expect(sent()).toEqual({ ...topics, grid_power_topic: 'm/p', use_retained: false, http_inputs: [] });
     expect(screen.getByText(t('mqtt.saved'))).toBeTruthy();
     expect(t('mqtt.saved')).toContain(is('reconnects', 'reconnecte'));
   });
@@ -236,13 +243,13 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
   it('scenario_single_phase_unit', async () => {
     await start({ phases: 1 });
     expect(rowText('grid_current_l1')).toContain(is('Current of the phase the charger is on', 'Courant de la phase où est branchée la borne'));
-    expect([input('grid_current_l2'), input('grid_current_l3')]).toEqual([null, null]);
+    expect([row('grid_current_l2'), row('grid_current_l3')]).toEqual([null, null]);
   });
 
   it('shows a stored L2 topic on a single-phase unit so that it can be cleared', async () => {
     await start({ phases: 1, reads: [json(200, doc({ grid_current_l2_topic: 'm/l2' }))] });
     expect(folded('grid_current_l2')).toBe(false);
-    expect(input('grid_current_l3')).toBeNull();
+    expect(row('grid_current_l3')).toBeNull();
   });
 
   it('scenario_grid_power_needed', async () => {
@@ -334,7 +341,7 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
 
   it('scenario_broker_not_connected', async () => {
     await start({ reads: [json(200, doc({ mqtt_state: 'backoff' }))] });
-    expect(page()).toContain(is('Not connected to the broker: no new value arrives.', 'Pas de connexion au broker : aucune nouvelle valeur n’arrive.'));
+    expect(page()).toContain(is('Not connected to the broker: no new value arrives over MQTT.', 'Pas de connexion au broker : aucune nouvelle valeur n’arrive par MQTT.'));
     expect(links()).toEqual(['#mqtt']);
   });
 
@@ -364,8 +371,8 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
   });
 
   const warning = () => is(
-    'Load shedding is on. After saving, charging pauses or drops to 6 A until two new meter values arrive (this can take over a minute). It stays so without MQTT or a topic that load shedding needs.',
-    'Le délestage est activé. Après l’enregistrement, la charge se met en pause ou passe à 6 A jusqu’à deux nouvelles valeurs du compteur (parfois plus d’une minute). Cela reste ainsi sans MQTT ou sans un topic nécessaire au délestage.');
+    'Load shedding is on. After saving, charging pauses or drops to 6 A until two new meter values arrive (this can take over a minute). It stays so without one of the values that load shedding needs.',
+    'Le délestage est activé. Après l’enregistrement, la charge se met en pause ou passe à 6 A jusqu’à deux nouvelles valeurs du compteur (parfois plus d’une minute). Cela reste ainsi sans l’une des valeurs nécessaires au délestage.');
 
   it.each(['#measurements', '#mqtt'])('scenario_save_with_shedding_on and removing a needed topic (%s)', async hash => {
     await start({ hash, state: stateFixture('sheddingActive'), shed: shedding({ power_limit_w: 9000 }) });
@@ -532,11 +539,11 @@ describe('what the first review found unproven', () => {
       expect(input(quantity)!.closest('.row')!.querySelector('h3')!.textContent).toBe(t('mqtt.' + quantity));
     }
     await save();
-    expect(sent()).toEqual({ ...six, use_retained: false });
+    expect(sent()).toEqual({ ...six, use_retained: false, http_inputs: [] });
     // What is typed in a row is stored for that measurement.
     for (const quantity of quantities) await type(quantity, `typed/${quantity}`);
     await save();
-    expect(sent(1)).toEqual({ ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `typed/${quantity}`])), use_retained: false });
+    expect(sent(1)).toEqual({ ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `typed/${quantity}`])), use_retained: false, http_inputs: [] });
   });
 
   it('shows each of eight distinct readings under its own measurement', async () => {

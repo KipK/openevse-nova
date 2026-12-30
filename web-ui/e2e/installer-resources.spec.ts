@@ -10,7 +10,7 @@ const { states, info } = extractFixtures(openapi);
 const paths = parse(openapi).paths;
 const limit = { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
 const vehicle = {
-  soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', mqtt_state: 'connected', refused: [],
+  soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', http_inputs: [], mqtt_state: 'connected', refused: [],
   readings: { soc: null, range: null, charge_time_left: null, charge_limit: null },
 };
 
@@ -53,7 +53,7 @@ async function serve(page: Page, pages: string[] = ['schedule']) {
   }));
   const meters = ['grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit'];
   await page.route('/api/v1/installer/measurements', route => route.fulfill({ json: {
-    ...Object.fromEntries(meters.map(name => [`${name}_topic`, ''])), grid_power_topic: 'meter/power', use_retained: false,
+    ...Object.fromEntries(meters.map(name => [`${name}_topic`, ''])), grid_power_topic: 'meter/power', use_retained: false, http_inputs: [],
     mqtt_state: 'connected', readings: Object.fromEntries(meters.map(name => [name, null])),
   } }));
   await page.route('/api/v1/installer/system', route => route.fulfill({
@@ -159,6 +159,7 @@ test('a page is opened, used without a password, then closed again', async ({ pa
   const unit = await serve(page, ['schedule', 'vehicle']);
   await page.goto('/#vehicle');
   const topic = page.locator('#vehicle-soc-topic');
+  await page.locator('#vehicle-soc-source').selectOption('mqtt');
   await topic.fill('car/soc');
   await expect(page.getByLabel('Installer password', { exact: true })).toHaveCount(0);
   unit.open(['schedule']);

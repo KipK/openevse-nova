@@ -4,7 +4,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang, t } from '../src/lib/i18n.svelte';
-import { infoFixture, apiError, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
+import { answerFixture, infoFixture, apiError, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
 
 const path = '/api/v1/installer/vehicle';
 const wake = '/api/v1/installer/wake';
@@ -378,12 +378,15 @@ describe('the limit window', () => {
 });
 
 describe('the Vehicle section', () => {
-  const topics = { soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '' };
+  const topics = { soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', http_inputs: [] };
   const nothing = { soc: null, range: null, charge_time_left: null, charge_limit: null };
   const doc = (over: Record<string, Json> = {}, readings: Record<string, Json> = {}): Json =>
     ({ ...topics, mqtt_state: 'connected', refused: [], ...over, readings: { ...nothing, ...readings } });
   const field = (input: string) => document.getElementById(`vehicle-${input}-topic`) as HTMLInputElement;
-  const row = (input: string) => field(input).closest('.row')!.textContent!.replace(/\s+/g, ' ');
+  const row = (input: string) => document.getElementById(`vehicle-${input}`)!.closest('.row')!.textContent!.replace(/\s+/g, ' ');
+  const choose = (input: string, source: 'off' | 'mqtt' | 'http') =>
+    fireEvent.change(document.getElementById(`vehicle-${input}-source`)!, { target: { value: source } });
+  const meterOverMqtt = { ...answerFixture('/api/v1/installer/measurements') };
   const unit = () => document.getElementById('vehicle-unit') as HTMLSelectElement | null;
   const save = async () => {
     await fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
@@ -394,6 +397,8 @@ describe('the Vehicle section', () => {
     fake.http.on('POST', '/api/v1/auth/login', json(200, { token: '0123456789abcdef0123456789abcdef' }))
       .on('GET', path, json(200, document_))
       .on('GET', wake, json(200, { wake_vehicle: false, short_charge: false }));
+    // Read while load shedding is on, to know whether a measurement comes over MQTT.
+    fake.http.byDefault('GET', '/api/v1/installer/measurements', json(200, meterOverMqtt));
     await start(first, '#vehicle');
     await settle();
     const pin = document.querySelector<HTMLInputElement>('input[type=password]')!;
@@ -404,9 +409,11 @@ describe('the Vehicle section', () => {
 
   it('scenario_nothing_set', async () => {
     await section(doc());
-    expect(screen.getAllByRole('textbox')).toHaveLength(4);
-    for (const input of ['soc', 'range', 'charge_time_left', 'charge_limit']) expect(field(input).value).toBe('');
-    expect(screen.getByText('Nova reads these values of the car over MQTT.')).toBeTruthy();
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    for (const input of ['soc', 'range', 'charge_time_left', 'charge_limit']) {
+      expect((document.getElementById(`vehicle-${input}-source`) as HTMLSelectElement).value).toBe('off');
+    }
+    expect(screen.getByText('Shows the car’s battery and sets limits on it.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Help: Vehicle' })).toBeTruthy();
     expect(unit()).toBeNull();
   });
@@ -414,6 +421,7 @@ describe('the Vehicle section', () => {
   it('offers the unit with a range topic and stores the whole document', async () => {
     fake.http.on('PUT', path, json(200, doc({ range_topic: 'car/range', range_unit: 'mi' })));
     await section(doc());
+    await choose('range', 'mqtt');
     await fireEvent.input(field('range'), { target: { value: 'car/range' } });
     await fireEvent.change(unit()!, { target: { value: 'mi' } });
     await save();
@@ -440,7 +448,7 @@ describe('the Vehicle section', () => {
   });
 
   it('scenario_mqtt_off', async () => {
-    await section(doc({ mqtt_state: 'disabled' }));
+    await section(doc({ mqtt_state: 'disabled', soc_topic: 'car/soc' }));
     expect(screen.getByText(/MQTT is off/)).toBeTruthy();
     expect(screen.getByRole('link', { name: /MQTT/ }).getAttribute('href')).toBe('#mqtt');
   });
@@ -468,6 +476,7 @@ describe('the Vehicle section', () => {
     fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'range_topic' }));
     await section(doc(), stateFixture('sheddingActive'));
     expect(document.getElementById('vehicle-warning')!.textContent).toBe('Nova reconnects; charging may slow or pause if the meter value is late.');
+    await choose('range', 'mqtt');
     await fireEvent.input(field('range'), { target: { value: 'car/#' } });
     await save();
     expect(field('range').getAttribute('aria-invalid')).toBe('true');

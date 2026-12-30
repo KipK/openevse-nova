@@ -47,7 +47,7 @@ async function start(...reads: ReturnType<typeof json>[]) {
   fake.http.on('GET', '/api/v1/state', json(200, snapshot))
     .on('POST', login, json(200, { token: '0123456789abcdef0123456789abcdef' }))
     .on('GET', path, ...(reads.length ? reads : [json(200, document_())]))
-    .on('GET', '/api/v1/installer/measurements', json(200, { grid_power_topic: 'meter/power', use_retained: false }));
+    .on('GET', '/api/v1/installer/measurements', json(200, { grid_power_topic: 'meter/power', use_retained: false, http_inputs: [] }));
   render(App);
   await advance(0);
   fake.ws.last.accept();

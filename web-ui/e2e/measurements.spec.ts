@@ -10,7 +10,7 @@ const topic = 'maison/energie/compteur/linky/puissance_instantanee';
 const names = ['grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit'];
 const topics = Object.fromEntries(names.map((name, i) => [`${name}_topic`, i < 2 ? `${topic}${i}` : '']));
 const measurements = {
-  ...topics, use_retained: false, mqtt_state: 'backoff',
+  ...topics, use_retained: false, http_inputs: [], mqtt_state: 'backoff',
   readings: {
     ...Object.fromEntries(names.map(name => [name, null])),
     grid_power: { value_milli: -12400000, age_ms: 3000000, retained: true },
@@ -71,11 +71,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.keyboard.press('Tab');
       await expect(summary).toBeFocused();
       await page.keyboard.press('Enter');
-      await expect(page.locator('#measurement-grid_power_limit-topic')).toBeVisible();
+      await expect(page.locator('#measurement-grid_power_limit-source')).toBeVisible();
       // Each row starts with its "?", which WebKit, as Safari by default, tabs to like any button here.
       await page.keyboard.press('Tab');
       await page.keyboard.press('Tab');
-      await expect(page.locator('#measurement-grid_current_l1-topic')).toBeFocused();
+      await expect(page.locator('#measurement-grid_current_l1-source')).toBeFocused();
       await check(page, `measurements-fr-360-${colorScheme}`);
 
       await page.goto('/#mqtt');
@@ -92,7 +92,8 @@ test('French measurements after a damaged record, 360×640: every row unfolded',
   try {
     await open(page, '#measurements', true);
     await expect(page.locator('details')).toHaveCount(0);
-    await expect(page.locator('input[id$=-topic]')).toHaveCount(8);
+    await expect(page.locator('select[id$=-source]')).toHaveCount(8);
+    await expect(page.locator('input[id$=-topic]')).toHaveCount(2);
     await check(page, 'measurements-lost-fr-360');
   } finally {
     await page.close();

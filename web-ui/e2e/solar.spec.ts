@@ -9,7 +9,7 @@ const names = ['grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2
 const measurements = {
   ...Object.fromEntries(names.map(name => [`${name}_topic`, ''])),
   grid_power_topic: 'maison/energie/compteur/linky/puissance', battery_power_topic: 'maison/batterie/puissance',
-  use_retained: false, mqtt_state: 'connected',
+  use_retained: false, http_inputs: [], mqtt_state: 'connected',
   readings: {
     ...Object.fromEntries(names.map(name => [name, null])),
     grid_power: { value_milli: -12400000, age_ms: 3000, retained: false },

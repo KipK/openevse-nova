@@ -3,11 +3,13 @@
   import Help from './Help.svelte';
   import InstallerForm, { optionSwitch, saveButton, unitValue } from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
+  import Source from './Source.svelte';
   import ResourceForm from './ResourceForm.svelte';
   import { formatDuration } from './lib/charge';
   import { createEditor } from './lib/editor.svelte';
   import { formatNumber, t } from './lib/i18n.svelte';
-  import { createSystem, installerWriteError } from './lib/system.svelte';
+  import { hasTopic, quantities, savedKey } from './lib/mqtt';
+  import { createMeter, createSystem, installerWriteError } from './lib/system.svelte';
   import { toVehicleSettings, vehicleInputs, type VehicleDocument, type VehicleInput } from './lib/vehicle';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -23,19 +25,31 @@
   // A refusal that no field carries is said beside the save button.
   const unplaced = $derived(!!saveError && !['range_unit', ...vehicleInputs.map(input => `${input}_topic`)].includes(invalid ?? ''));
   const sheddingOn = $derived(!!connection.latest?.shedding && connection.latest.shedding.state !== 'off');
+  // A save ends the MQTT session: it delays the meter only if a measurement comes that way. Unknown without a
+  // session, which the measurements need when their pages are closed.
+  const meterRead = createMeter(untrack(() => connection), () => sheddingOn && connection.installer.unlocked);
+  const meter = $derived(meterRead.document);
+  const warns = $derived(sheddingOn && doc?.mqtt_state !== 'disabled' && (!meter || hasTopic(meter, quantities)));
   // The highest value Nova uses, by field.
   const highest: Record<VehicleInput, number> = { soc: 100, range: 2000, charge_time_left: 604800, charge_limit: 100 };
 
   function latest(input: VehicleInput) {
-    if (!doc![`${input}_topic`]) return t('shedding.input.missing');
+    const http = doc!.http_inputs.includes(input);
+    if (!http && !doc![`${input}_topic`]) return t('shedding.input.missing');
     const reading = doc!.readings[input];
-    if (!reading) return t('measurements.nothing');
+    if (!reading) return t(http ? 'source.silent' : 'measurements.nothing');
     const number = reading.value_milli === undefined ? null : reading.value_milli / 1000;
     const unit = input === 'range' ? 'unit.' + doc!.range_unit : input === 'charge_time_left' ? 'unit.seconds' : 'unit.percent';
     const what = number === null ? t('mqtt.reading.' + reading.error)
       : number < 0 || number > highest[input] ? t('mqtt.reading.out_of_range') : t(unit, { value: formatNumber(number) });
     return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
   }
+
+  // As in the name of the field a sender reports.
+  const fieldUnit = (input: VehicleInput) => input === 'range' ? form!.range_unit : input === 'charge_time_left' ? 's' : 'pct';
+  const overHttp = (input: VehicleInput, http: boolean) => {
+    form!.http_inputs = vehicleInputs.filter(other => other === input ? http : form!.http_inputs.includes(other));
+  };
 
   async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
@@ -62,7 +76,7 @@
 
 {#if form && doc}
   <InstallerForm onsubmit={submit}>
-    {#if doc.mqtt_state !== 'connected'}
+    {#if doc.mqtt_state !== 'connected' && hasTopic(form, vehicleInputs)}
       <p data-notice role="status">{t(doc.mqtt_state === 'disabled' ? 'measurements.mqtt_off' : 'measurements.not_connected')}
         <PageLink to="mqtt" dirty={editor.dirty || wake.dirty} unsaved={doc.mqtt_state === 'disabled' ? 'link.save_first_mqtt' : undefined} /></p>
     {/if}
@@ -71,8 +85,11 @@
       <p>{t('vehicle.intro')}</p>
       <Help topic="vehicle" label={t('nav.vehicle')} />
     </div>
+    {#if form.http_inputs.length}<p>{t('source.token')} <PageLink to="access" dirty={editor.dirty || wake.dirty} /></p>{/if}
     {#each vehicleInputs as input (input)}
       {@const id = 'vehicle-' + input}
+      {@const unit = fieldUnit(input)}
+      {@const http = form.http_inputs.includes(input)}
       {@const field = `${input}_topic` as const}
       <div class="row">
         <h2 {id}>{t(input === 'range' ? 'limit.range' : 'vehicle.' + input)}</h2>
@@ -81,12 +98,10 @@
           {#if doc.refused.includes(field)}<strong>{t('vehicle.refused')}</strong>{/if}
           {#if doc.readings[input]?.retained}<br /><small>{t('mqtt.retained_marker')}</small>{/if}
         </div>
-        <label id={id + '-label'} for={id + '-topic'}>{t('measurements.topic')}</label>
-        <input id={id + '-topic'} bind:value={form[field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
-          aria-labelledby="{id} {id}-label" aria-invalid={invalid === field}
-          aria-describedby={invalid === field ? id + '-error' : undefined} />
-        {#if invalid === field}<p id={id + '-error'} data-error role="status">{t('mqtt.invalid_topic')}</p>{/if}
-        {#if input === 'range' && form.range_topic}
+        <Source {id} kind="vehicle" field="{input}_{unit}" unit={unit === 'pct' ? '%' : unit}
+          {disabled} saved={editor.view.saved} {http} bind:topic={form[field]}
+          invalid={invalid === field} setHttp={on => overHttp(input, on)} />
+        {#if input === 'range' && (form.range_topic || http)}
           <label for="vehicle-unit">{t('vehicle.unit')}</label>
           <select id="vehicle-unit" bind:value={form.range_unit} {disabled} aria-invalid={invalid === 'range_unit'}>
             {#each ['km', 'mi'] as unit (unit)}<option value={unit}>{unit}</option>{/each}
@@ -95,9 +110,9 @@
       </div>
     {/each}
     {#if unplaced}<p role="status">{t(installerWriteError(saveError!))}</p>{/if}
-    {#if editor.view.saved}<p role="status">{t(doc.mqtt_state === 'disabled' ? 'shedding.saved' : 'mqtt.saved')}</p>{/if}
-    {#if sheddingOn}<p id="vehicle-warning" data-notice>{t('vehicle.shedding_save_warning')}</p>{/if}
-    {@render saveButton(disabled, editor.view.saving, sheddingOn ? 'vehicle-warning' : undefined)}
+    {#if editor.view.saved}<p role="status">{t(savedKey(doc, vehicleInputs))}</p>{/if}
+    {#if warns}<p id="vehicle-warning" data-notice>{t('vehicle.shedding_save_warning')}</p>{/if}
+    {@render saveButton(disabled, editor.view.saving, warns ? 'vehicle-warning' : undefined)}
   </InstallerForm>
 {:else}
   <p role="status">{t(editor.view.readError ? 'system.read_failed' : 'app.loading')}</p>

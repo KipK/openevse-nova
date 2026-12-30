@@ -45,7 +45,7 @@ function state() {
 
 function readings(age_ms: number) {
   return {
-    ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, ''])), grid_power_topic: 'meter/power', use_retained: false,
+    ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, ''])), grid_power_topic: 'meter/power', use_retained: false, http_inputs: [],
     mqtt_state: 'connected',
     readings: { ...Object.fromEntries(quantities.map(quantity => [quantity, null])), grid_power: { value_milli: 3_000_000, age_ms } },
   };

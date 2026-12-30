@@ -6,6 +6,7 @@
   import SheddingStatus from './SheddingStatus.svelte';
   import type { Topic } from './lib/help';
   import { t, formatNumber } from './lib/i18n.svelte';
+  import { hasSource, mqttMissing } from './lib/mqtt';
   import { createOptionForm } from './lib/option-form.svelte';
   import { neededInputs, toForm, type SheddingForm } from './lib/shedding';
   import { createMeter, createShedding } from './lib/system.svelte';
@@ -31,7 +32,7 @@
   const currentSet = $derived(settings.value('current_limit_a') != null);
   // From the typed limits, so that a missing value is named before the save.
   const missing = $derived(meter
-    ? neededInputs(enabled, powerSet, currentSet, phases).filter(name => !meter![`${name}_topic`])
+    ? neededInputs(enabled, powerSet, currentSet, phases).filter(name => !hasSource(meter!, name))
     : []);
   const needsCurrent = $derived(missing.some(name => name !== 'grid_power'));
 
@@ -72,7 +73,7 @@
     {@render extra('enabled')}
     {#if enabled}
       <small>{t('shedding.limits_hint')}</small>
-      {#if meter?.mqtt_state === 'disabled'}{@render notice('shedding.mqtt_off', 'mqtt', 'link.save_first_mqtt')}{/if}
+      {#if meter && mqttMissing(meter, neededInputs(enabled, powerSet, currentSet, phases))}{@render notice('shedding.mqtt_off', 'mqtt', 'link.save_first_mqtt')}{/if}
       {@render numeric('power_limit_w', 'power_limit')}
       {#if missing.includes('grid_power')}{@render notice('shedding.needs_power', 'measurements')}{/if}
       {@render numeric('current_limit_a', 'current_limit', singlePhase ? 'shedding.current_limit_a_hint_single' : undefined)}

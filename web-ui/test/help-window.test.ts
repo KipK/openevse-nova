@@ -14,7 +14,7 @@ const raw = (topic: Topic, lang: string, ref = 'main') => `https://raw.githubuse
 const help = (body: string, last = '[Guide](../../load-shedding.md#quick-setup)') => `# Title\n\n${body}\n\n${last}\n`;
 const meters = {
   grid_power_topic: 'meter/power', grid_current_l1_topic: '', grid_current_l2_topic: '', grid_current_l3_topic: '',
-  grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, mqtt_state: 'connected',
+  grid_voltage_topic: '', grid_power_limit_topic: '', use_retained: false, http_inputs: [], mqtt_state: 'connected',
   readings: { grid_power: null, grid_voltage: null, grid_current_l1: null, grid_current_l2: null, grid_current_l3: null, grid_power_limit: null,
     battery_power: null, solar_power: null },
 };
@@ -67,7 +67,7 @@ async function start(hash: string, { build = 'main', phases = 3, state = stateFi
     }))
     .on('GET', '/api/v1/installer/wake', json(200, { wake_vehicle: false, short_charge: false }))
     .on('GET', '/api/v1/installer/vehicle', json(200, {
-      soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '',
+      soc_topic: '', range_topic: '', range_unit: 'km', charge_time_left_topic: '', charge_limit_topic: '', http_inputs: [],
       mqtt_state: 'connected', readings: { soc: null, range: null, charge_time_left: null, charge_limit: null }, refused: [],
     }));
   render(App);
@@ -123,7 +123,7 @@ const pages: Record<string, [string, Topic][]> = {
   '#vehicle': [['Help: Wake the car', 'wake'], ['Help: Short charge at plug-in', 'wake'], ['Help: Vehicle', 'vehicle']],
   '#network': [['Help: Extra host names', 'extra_host_names']],
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
-  '#access': [['Help: Badges', 'badge']],
+  '#access': [['Help: Badges', 'badge'], ['Help: HTTP token', 'input_token']],
   '#status': [['Help: Controller firmware', 'old_controller']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
@@ -447,9 +447,9 @@ describe('the short lines', () => {
     const all = (value: string | null, patterns: readonly RegExp[]) => patterns.forEach(pattern => expect(value).toMatch(pattern));
     await start('#measurements');
     all(described('measurement-grid_power-topic'), want.power);
-    all(described('measurement-grid_current_l1-topic'), want.current);
-    all(described('measurement-grid_voltage-topic'), want.voltage);
-    all(described('measurement-grid_power_limit-topic'), want.received);
+    all(described('measurement-grid_current_l1-source'), want.current);
+    all(described('measurement-grid_voltage-source'), want.voltage);
+    all(described('measurement-grid_power_limit-source'), want.received);
     all(document.getElementById('measurement-retained-hint')!.textContent, want.retained);
     await go('#shedding');
     all(described('shedding-power_limit_w'), want.powerLimit);

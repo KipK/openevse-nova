@@ -8,7 +8,7 @@
   import { pageAccess } from './lib/access';
   import { createEditor } from './lib/editor.svelte';
   import { t } from './lib/i18n.svelte';
-  import { hasNoTopic, toForm, toUpdate, type MeasurementsDocument, type MqttDocument } from './lib/mqtt';
+  import { hasNoSource, toForm, toUpdate, type MeasurementsDocument, type MqttDocument } from './lib/mqtt';
   import { installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -35,7 +35,7 @@
     if (asked || !editor.online || !allowed()) return;
     asked = true;
     untrack(() => connection.api.installer<MeasurementsDocument>('GET', '/api/v1/installer/measurements'))
-      .then(document => { noTopic = hasNoTopic(document); })
+      .then(document => { noTopic = hasNoSource(document); })
       .catch(() => {});
   });
 

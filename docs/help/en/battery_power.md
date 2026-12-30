@@ -1,6 +1,6 @@
 # Battery power
 
-With **Car first**, enter the battery’s MQTT topic, for example nova/meter/battery_power. With **Battery first**, this reading is optional.
+With **Car first**, set up the battery’s source (an MQTT topic such as nova/meter/battery_power, or HTTP). With **Battery first**, this reading is optional.
 
 Send watts at regular intervals while the sensor is reporting.
 

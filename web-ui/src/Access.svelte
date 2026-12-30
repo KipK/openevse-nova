@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InputToken from './InputToken.svelte';
   import Installer from './Installer.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import { ApiError, sendCredential } from './lib/api';
@@ -109,6 +110,7 @@
     {@render saveButton(disabled || !!remaining, saving)}
   </InstallerForm>
 </section>
+<InputToken {connection} {now} />
 <Installer {connection} {now} title={t('auth.pin')} />
 
 <style>

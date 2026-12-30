@@ -11,7 +11,7 @@ export const unitKey: Record<Quantity, string> = {
   battery_power: 'unit.watts', solar_power: 'unit.watts',
 };
 
-export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range'; age_ms: number; retained?: boolean };
+export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range' | 'unavailable'; age_ms: number; retained?: boolean };
 export type MqttState = 'disabled' | 'waiting_network' | 'connecting' | 'connected' | 'backoff' | 'yielded';
 export type MqttStatus = {
   state: MqttState;
@@ -35,7 +35,7 @@ export type MqttSettings = {
 };
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
 
-export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean };
+export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean; http_inputs: Quantity[] };
 export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
 
 /** A number input binds a number, or null when it is emptied; an empty port is sent as 0 and refused by the device. */
@@ -63,20 +63,37 @@ export function toUpdate({ password, clear_password, port, home_assistant, accep
 }
 
 /** The PUT document. It always carries `use_retained`: an absent one would mean false. */
-export function toTopics({ mqtt_state: _, readings: __, ...topics }: MeasurementsDocument): MeasurementSettings {
-  return topics;
+export function toTopics({ mqtt_state: _, readings: __, http_inputs, ...topics }: MeasurementsDocument): MeasurementSettings {
+  // In the order of this page: a choice taken back then leaves the form as it was.
+  return { ...topics, http_inputs: quantities.filter(quantity => http_inputs.includes(quantity)) };
 }
 
-export const hasNoTopic = (stored: MeasurementsDocument) => quantities.every(quantity => !stored[`${quantity}_topic`]);
+export const hasSource = (stored: MeasurementSettings, quantity: Quantity) =>
+  !!stored[`${quantity}_topic`] || stored.http_inputs.includes(quantity);
+export const hasNoSource = (stored: MeasurementsDocument) => !quantities.some(quantity => hasSource(stored, quantity));
+
+/** Whether one of these values is set to come from a topic. */
+export const hasTopic = <N extends string>(settings: Record<`${N}_topic`, string>, names: readonly N[]) =>
+  names.some(name => !!settings[`${name}_topic`]);
+
+/** MQTT is off and a limit or a solar setting waits for it, or nothing comes over HTTP either. */
+export const mqttMissing = (meter: MeasurementsDocument, used: readonly Quantity[]) =>
+  meter.mqtt_state === 'disabled' && (!meter.http_inputs.length || hasTopic(meter, used));
+
+/** What a save of sources says. With HTTP alone there is no broker to speak of. */
+export const savedKey = <N extends string>(stored: Record<`${N}_topic`, string> & { http_inputs: N[]; mqtt_state: MqttState },
+  names: readonly N[]) =>
+  stored.http_inputs.length && !hasTopic(stored, names) ? 'source.saved'
+    : stored.mqtt_state === 'disabled' ? 'shedding.saved' : 'mqtt.saved';
 
 /**
  * The rows of the Measurements page, placed from the stored documents only. A stored topic is never folded or hidden.
  * L2 and L3 do not exist on a single-phase unit unless stored, so that they can be cleared.
  */
 export function placeRows(topics: MeasurementSettings, needed: readonly Quantity[], singlePhase: boolean, unfoldAll: boolean) {
-  const existing = quantities.filter(quantity => !singlePhase || !!topics[`${quantity}_topic`]
+  const existing = quantities.filter(quantity => !singlePhase || hasSource(topics, quantity)
     || (quantity !== 'grid_current_l2' && quantity !== 'grid_current_l3'));
   const shown = existing.filter(quantity => unfoldAll || quantity === 'grid_power' || quantity === 'grid_voltage'
-    || needed.includes(quantity) || !!topics[`${quantity}_topic`]);
+    || needed.includes(quantity) || hasSource(topics, quantity));
   return { shown, folded: existing.filter(quantity => !shown.includes(quantity)) };
 }

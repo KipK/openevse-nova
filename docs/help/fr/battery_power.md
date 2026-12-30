@@ -1,6 +1,6 @@
 # Puissance de la batterie
 
-Avec **La voiture d’abord**, renseignez le topic MQTT de la batterie, par exemple nova/meter/battery_power. Avec **La batterie d’abord**, la mesure est facultative.
+Avec **La voiture d’abord**, renseignez la source de la batterie (un topic MQTT comme nova/meter/battery_power, ou HTTP). Avec **La batterie d’abord**, la mesure est facultative.
 
 Envoyez des watts à intervalles réguliers tant que le capteur répond.
 

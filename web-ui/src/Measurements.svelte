@@ -4,10 +4,11 @@
   import Help from './Help.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
+  import Source from './Source.svelte';
   import { formatDuration } from './lib/charge';
   import { createEditor } from './lib/editor.svelte';
   import { getLang, t } from './lib/i18n.svelte';
-  import { placeRows, toTopics, unitKey, type MeasurementsDocument, type Quantity } from './lib/mqtt';
+  import { hasSource, hasTopic, placeRows, quantities, savedKey, toTopics, unitKey, type MeasurementsDocument, type Quantity } from './lib/mqtt';
   import { neededInputs, type SheddingInput } from './lib/shedding';
   import { solarInputs } from './lib/solar';
   import { createShedding, createSolar, installerWriteError } from './lib/system.svelte';
@@ -60,8 +61,10 @@
   }
 
   function latest(quantity: Quantity) {
-    if (!doc![`${quantity}_topic`]) return t('shedding.input.missing');
+    if (!hasSource(doc!, quantity)) return t('shedding.input.missing');
     const reading = doc!.readings[quantity];
+    const http = doc!.http_inputs.includes(quantity);
+    if (!reading && http) return t('source.silent');
     if (!reading) return t('measurements.nothing') + (doc!.mqtt_state === 'connected' ? ' ' + t('measurements.ignored') : '');
     const what = reading.value_milli === undefined ? t('mqtt.reading.' + reading.error) : value(quantity, reading.value_milli);
     return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
@@ -80,6 +83,11 @@
     const status = inputs?.[quantity]?.status;
     return status === 'stale' || status === 'error' ? status : undefined;
   }
+
+  const units: Record<string, string> = { 'unit.watts': 'W', 'unit.amps': 'A', 'unit.voltage': 'V' };
+  const overHttp = (quantity: Quantity, http: boolean) => {
+    form!.http_inputs = quantities.filter(other => other === quantity ? http : form!.http_inputs.includes(other));
+  };
 
   async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
@@ -101,6 +109,8 @@
   <!-- The three current rows share one text. -->
   {@const topic = quantity.replace(/_l\d/, '') as
     'grid_power' | 'grid_voltage' | 'grid_current' | 'grid_power_limit' | 'battery_power' | 'solar_power'}
+  {@const unit = units[unitKey[quantity]]}
+  {@const http = form!.http_inputs.includes(quantity)}
   <div class="row">
     <div class="with-help">
       <h3 {id}>{name(quantity)}</h3>
@@ -112,24 +122,24 @@
       {#if doc!.readings[quantity]?.retained}<br /><small>{t('mqtt.retained_marker')}</small>{/if}
     </div>
     {#if used}<strong>{t(used)}</strong>{/if}
-    <small id={id + '-hint'}>{t('measurements.hint.' + topic)}</small>
-    <label id={id + '-label'} for={id + '-topic'}>{t('measurements.topic')}</label>
-    <input id={id + '-topic'} bind:value={form![field]} {disabled} autocapitalize="none" autocomplete="off" spellcheck="false"
-      aria-labelledby="{id} {id}-label" aria-invalid={invalid === field}
-      aria-describedby="{id}-hint {id}-error" />
-    {#if invalid === field}<p id={id + '-error'} data-error role="status">{t('mqtt.invalid_topic')}</p>{/if}
+    <small id={id + '-hint'}>{t(quantity === 'grid_power_limit' && http
+      ? 'source.hint_limit' : 'measurements.hint.' + topic)}</small>
+    <Source {id} kind="measurements" field="{quantity}_{unit!.toLowerCase()}" unit={unit!}
+      hint={id + '-hint'} {disabled} saved={editor.view.saved} {http}
+      bind:topic={form![field]} invalid={invalid === field} setHttp={on => overHttp(quantity, on)} />
   </div>
 {/snippet}
 
 {#if form && doc && rows && ready}
   <InstallerForm onsubmit={submit}>
     {#if connection.lost.measurements}<p data-notice role="status">{t('lost.measurements')}</p>{/if}
-    {#if doc.mqtt_state !== 'connected'}
+    {#if doc.mqtt_state !== 'connected' && hasTopic(form, quantities)}
       <p data-notice role="status">{t(doc.mqtt_state === 'disabled' ? 'measurements.mqtt_off' : 'measurements.not_connected')}
         <PageLink to="mqtt" dirty={editor.dirty} unsaved={doc.mqtt_state === 'disabled' ? 'link.save_first_mqtt' : undefined} /></p>
     {/if}
     {#if editor.view.readError}<p role="status">{t('system.read_failed')}</p>{/if}
     <p>{t('measurements.intro')}</p>
+    {#if form.http_inputs.length}<p>{t('source.token')} <PageLink to="access" dirty={editor.dirty} /></p>{/if}
     <div class="with-help">
       <h2>{t('measurements.group')}</h2>
       <Help topic="measurements" label={t('nav.measurements')} />
@@ -147,7 +157,7 @@
     </div>
     <small id="measurement-retained-hint">{t('mqtt.use_retained_hint')}</small>
     {#if unplaced}<p role="status">{t(installerWriteError(saveError!), { count: Number(saveError!.details.over_bytes) })}</p>{/if}
-    {#if editor.view.saved}<p role="status">{t(doc.mqtt_state === 'disabled' ? 'shedding.saved' : 'mqtt.saved')}</p>{/if}
+    {#if editor.view.saved}<p role="status">{t(savedKey(doc, quantities))}</p>{/if}
     {#if !connection.lost.measurements && connection.lost.connection}
       <p data-notice role="status">{t('lost.connection_too')} <PageLink to="mqtt" dirty={editor.dirty} /></p>
     {/if}

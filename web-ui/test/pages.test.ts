@@ -53,7 +53,7 @@ const documents: Record<string, Json> = {
   [root + 'shedding']: { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 90, fallback: 'stop', rise_filter_s: 60 },
   [root + 'wake']: { wake_vehicle: false, short_charge: false },
   [root + 'vehicle']: {
-    ...topics(['soc', 'range', 'charge_time_left', 'charge_limit']), range_unit: 'km', mqtt_state: 'connected', refused: [],
+    ...topics(['soc', 'range', 'charge_time_left', 'charge_limit']), range_unit: 'km', http_inputs: [], mqtt_state: 'connected', refused: [],
     readings: { soc: null, range: null, charge_time_left: null, charge_limit: null },
   },
   [root + 'system']: { hostname: 'nova-garage', wifi_ssid: 'home', wifi_psk_set: true, sntp_server: 'pool.ntp.org' },
@@ -64,7 +64,7 @@ const documents: Record<string, Json> = {
       dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
   },
   [root + 'measurements']: {
-    ...topics(gridInputs), grid_power_topic: 'meter/power', use_retained: false, mqtt_state: 'connected',
+    ...topics(gridInputs), grid_power_topic: 'meter/power', use_retained: false, http_inputs: [], mqtt_state: 'connected',
     readings: Object.fromEntries(gridInputs.map(name => [name, null])),
   },
   [root + 'energy']: { total_wh: 1000, import_allowed: false, controller_total_wh: null, import_wh: null },
@@ -281,10 +281,14 @@ it('restarts Nova from an open Firmware page without a password', async () => {
 
 const soc = () => document.getElementById('vehicle-soc-topic') as HTMLInputElement;
 const closedNotice = 'This page now asks for the password. Nothing was saved.';
+async function typeSoc(topic: string) {
+  await fireEvent.change(document.getElementById('vehicle-soc-source')!, { target: { value: 'mqtt' } });
+  await fireEvent.input(soc(), { target: { value: topic } });
+}
 
 it('shows the login when info says the page was closed, and keeps what was typed', async () => {
   const { announce } = await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle', root + 'wake'] });
-  await fireEvent.input(soc(), { target: { value: 'car/soc' } });
+  await typeSoc('car/soc');
   await announce([]);
   expect(text(closedNotice)).toBe(true);
   expect(login()).not.toBeNull();
@@ -297,7 +301,7 @@ it('shows the login when info says the page was closed, and keeps what was typed
 it('shows the login when a save is refused before info, and keeps what was typed', async () => {
   fake.http.on('PUT', root + 'vehicle', apiError(401, 'unauthorized'));
   await start({ hash: '#vehicle', open: ['vehicle'], reads: [root + 'vehicle', root + 'wake'] });
-  await fireEvent.input(soc(), { target: { value: 'car/soc' } });
+  await typeSoc('car/soc');
   await fireEvent.submit(soc().form!);
   await settle();
   expect(text(closedNotice)).toBe(true);

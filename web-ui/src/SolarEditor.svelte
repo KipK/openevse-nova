@@ -5,6 +5,7 @@
   import PageLink from './PageLink.svelte';
   import type { Topic } from './lib/help';
   import { t, formatNumber } from './lib/i18n.svelte';
+  import { hasSource, mqttMissing } from './lib/mqtt';
   import type { Quantity } from './lib/mqtt';
   import { createOptionForm } from './lib/option-form.svelte';
   import { solarInputs, type SolarForm } from './lib/solar';
@@ -89,7 +90,7 @@
 <!-- What one input reads, or what is missing for it. -->
 {#snippet input(quantity: 'grid_power' | 'battery_power' | 'solar_power')}
   {@const name = t('mqtt.' + quantity)}
-  {#if meter && !meter[`${quantity}_topic`]}
+  {#if meter && !hasSource(meter, quantity)}
     {#if inputs.used.includes(quantity)}{@render measurements(t('solar.needs', { name }))}{/if}
   {:else if stored && connection.health.layer === 'charger'}
     {@const sentence = live(quantity)}
@@ -106,7 +107,7 @@
       <p data-notice role="status">{t('solar.mode_active')}</p>
     {/if}
     {#if enabled}
-      {#if meter?.mqtt_state === 'disabled'}
+      {#if meter && mqttMissing(meter, inputs.used)}
         <p data-notice role="status">{t('shedding.mqtt_off')} <PageLink to="mqtt" dirty={settings.dirty} unsaved="link.save_first_mqtt" /></p>
       {/if}
       {@render selectField('solar-reference', 'solar_reference', t(names.reference), t(`solar.reference_${reference}_hint`),
