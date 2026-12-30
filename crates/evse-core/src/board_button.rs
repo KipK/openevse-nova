@@ -142,9 +142,9 @@ impl BoardButton {
         gesture
     }
 
-    /// The stage at the last sample; `None` when releasing or holding on can do nothing. While an
-    /// edge is not yet believed, time stands still at it: the stage shown is the one it will act
-    /// on.
+    /// The stage at the last sample; `None` before 2 s of a first hold, and once the gesture is over
+    /// or can no longer act. While an edge is not yet believed, time stands still at it: the stage
+    /// shown is the one it will act on.
     pub fn stage(&self) -> Option<Stage> {
         let at_ms = self.edge_ms.or(self.last_ms)?;
         match self.phase {

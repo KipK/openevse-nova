@@ -322,13 +322,34 @@ fn any_run() -> impl Strategy<Value = (bool, u64, u64, i64)> {
     (any::<bool>(), length, period, jump)
 }
 
+/// The four runs of a reset gesture, each around its bounds.
+fn near_a_reset() -> impl Strategy<Value = Vec<(bool, u64, u64, i64)>> {
+    let period = prop_oneof![4 => Just(20u64), 1 => 1..=500u64];
+    let hold = prop_oneof![3 => 9_900..20_100u64, 1 => 9_900..10_100u64];
+    let pause = prop_oneof![3 => 40..9_000u64, 1 => 9_000..15_100u64];
+    (hold, pause, 1_900..5_100u64, 40..200u64, period).prop_map(
+        |(hold, pause, confirm, end, period)| {
+            vec![
+                (true, hold, period, 0),
+                (false, pause, period, 0),
+                (true, confirm, period, 0),
+                (false, end, period, 0),
+            ]
+        },
+    )
+}
+
 proptest! {
-    /// I1: one gesture gives at most one action, on any trace of levels and times.
+    /// I1: one gesture gives at most one action, on any trace of levels and times; and a reset only
+    /// from the stage that announces it.
     #[test]
-    fn i1_one_gesture_one_action(runs in prop::collection::vec(any_run(), 1..24)) {
+    fn i1_one_gesture_one_action(blocks in prop::collection::vec(
+        prop_oneof![3 => any_run().prop_map(|run| vec![run]), 1 => near_a_reset()],
+        1..24,
+    )) {
         let mut trace = Vec::new();
         let mut now = 10_000u64;
-        for (pressed, length, period, jump) in runs {
+        for (pressed, length, period, jump) in blocks.into_iter().flatten() {
             now = now.saturating_add_signed(jump);
             let end = now + length;
             while now < end {
@@ -337,11 +358,18 @@ proptest! {
             }
         }
         let mut button = BoardButton::new();
-        let all: Vec<_> = trace
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &(at, pressed))| Some((i, given(button.sample(at, pressed)?))))
-            .collect();
+        let mut all = Vec::new();
+        for (i, &(at, pressed)) in trace.iter().enumerate() {
+            let stage = button.stage();
+            if let Some(gesture) = button.sample(at, pressed).map(given) {
+                let announced = match gesture {
+                    Given::Access => Stage::Access,
+                    Given::Reset => Stage::Confirm,
+                };
+                prop_assert_eq!(stage, Some(announced));
+                all.push((i, gesture));
+            }
+        }
         prop_assert_eq!(all, expected(&trace));
     }
 }
