@@ -987,5 +987,17 @@
   "token.once": "New token, shown only once",
   "token.done": "Done",
   "source.saved": "Saved. Values arrive with the next report.",
-  "token.revoke_failed": "Not saved: the token is refused until the restart. Revoke it again."
+  "token.revoke_failed": "Not saved: the token is refused until the restart. Revoke it again.",
+  "backup.title": "Settings file",
+  "backup.download": "Download the settings",
+  "backup.file": "Restore from a file",
+  "backup.restore": "Restore",
+  "backup.invalid": "This charger cannot restore this file.",
+  "backup.circuit": "This file is for another circuit: maximum current, phases or voltage differ.",
+  "backup.shedding_off": "Load shedding will be turned off.",
+  "backup.same": "The charger already has these settings.",
+  "backup.off_first": "Choose Off on the Charge screen first.",
+  "backup.changed": "The settings have just changed. Check the list again.",
+  "backup.stopped": "Restore stopped at {page}. {why}",
+  "backup.done": "Settings restored. Check the measurements, then choose the mode."
 }

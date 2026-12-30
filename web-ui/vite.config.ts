@@ -3,6 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 import en from './src/locales/en.json';
 import fr from './src/locales/fr.json';
+import { shortenKeys } from './scripts/message-keys.mjs';
 import { componentScope } from './scripts/scopes.mjs';
 
 // Keep Vite's CSS ordering and minification, then ship the stylesheet inside the existing script.
@@ -51,6 +52,22 @@ function packFrench(): Plugin {
   };
 }
 
+function packKeys(): Plugin {
+  return {
+    name: 'nova-pack-keys',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle: {
+      order: 'post',
+      handler(_, bundle) {
+        const js = bundle['app.js'];
+        if (js?.type !== 'chunk') return this.error('Expected app.js to shorten the message keys');
+        js.code = shortenKeys(js.code, this.parse(js.code), Object.keys(en));
+      },
+    },
+  };
+}
+
 // `npm run dev` against a real unit: NOVA_TARGET=http://<unit address> in `.env.local` or the environment.
 // The proxy sends the unit's own Host and drops Origin: Nova's guard refuses a foreign Origin, and a
 // request without one is allowed (as curl). Dev only: the build and the preview do not use it.
@@ -82,6 +99,7 @@ export default defineConfig(({ mode, command }) => {
       svelte(command === 'build' ? { compilerOptions: { cssHash: componentScope() } } : {}),
       packStyles(),
       packFrench(),
+      packKeys(),
     ],
     server: target ? { proxy: devProxy(target) } : undefined,
     base: '/',

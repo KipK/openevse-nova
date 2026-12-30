@@ -2,8 +2,10 @@
 
 ## 0. Before the implementation
 
-- [ ] 0.1 [L1] Measure the UI size on main (`tools/ui-size.sh`) and the bytes left. Record them here.
-- [ ] 0.2 Design review by a fresh `architect`, then `safety-reviewer`. Record the resolutions here and close the blocking findings.
+- [x] 0.1 [L1] Measure the UI size on main (`tools/ui-size.sh`) and the bytes left. Record them here.
+
+  2026-12-30, on d8a34fd9: 129,828 B, 1,244 B left.
+- [x] 0.2 Design review by a fresh `architect`, then `safety-reviewer`. Record the resolutions here and close the blocking findings.
 
   Architect, 2026-12-30: go with changes, the restore from the page is kept.
   1. Size, about 1,300 B left: measured with the real page (0.1, 1.3) before any review of the code. If it does not fit, the owner chooses.
@@ -15,18 +17,39 @@
   7. I3 speaks of the last state received.
   8. Facts corrected: read-only storage, unconfirmed image, vehicle record without a warning. No code for them.
   9. Only top-level fields are checked in the page. The charger refuses the others.
-  10. Phone: the file is kept and the comparison can be asked again.
+  10. Phone: the comparison says that it failed, and the file can be chosen again.
+
+  Safety, 2026-12-30: go with changes, no path above the limits of the installation found.
+  1. "The charger stays in Off" was not checked: removed from the page and the guides.
+  2. Saving the measurements forgets the received power limit: in the risks and in both guides.
+  3. The shared delay reached load shedding before it was turned off: the delay in use is now kept until then (D4), with a test.
+  4. Tests added: exact reads (I2), refused sections, lost stream and mode changed during the last section (I3), double confirmation (I4), lock before and during, permanent limit without the controller.
+  5. The voltage in use is the old one until a restart: in the risks and in both guides.
+  6. Self-check below, row for a restart in the risks.
 
 ## 1. The page
 
-- [ ] 1.1 [L1] `web-ui/src/lib/backup.ts`: the table of sections, the file, the checks of D3 and the comparison, without any component. Tests: round trip, sentinel secrets and live values left out (I2), missing and unknown fields, version, circuit, hostile strings.
-- [ ] 1.2 [L1] `Backup.svelte` on Access: download, list, warnings, confirmation, restore. Tests: each scenario of the delta, with the requests seen by the fake unit (I1, I3, I4).
-- [ ] 1.3 [L1] The texts in English and French. Check: `npm run check`, `npm test`, `npm run build`, `tools/ui-size.sh origin/main` recorded here, under 131,072 B.
-- [ ] 1.4 [L1] Browser test (`npm run test:e2e -- --project=chromium`): the file is downloaded, changed, chosen and restored, phone width, both languages, no accessibility fault. A picture for the owner.
+- [x] 1.1 [L1] `web-ui/src/lib/backup.ts`: the table of sections, the file, the checks of D3 and the comparison, without any component. Tests: round trip, sentinel secrets and live values left out (I2), missing and unknown fields, version, circuit, hostile strings.
+- [x] 1.2 [L1] `Backup.svelte` on Access: download, list, warnings, confirmation, restore. Tests: each scenario of the delta, with the requests seen by the fake unit (I1, I3, I4).
+- [x] 1.3 [L1] The texts in English and French. Check: `npm run check`, `npm test`, `npm run build`, `tools/ui-size.sh origin/main` recorded here, under 131,072 B.
+- [x] 1.4 [L1] Browser test (`npm run test:e2e -- --project=chromium`): the file is downloaded, changed, chosen and restored, phone width, both languages, no accessibility fault. A picture for the owner.
+
+- [x] 1.5 [L1] The build shortens the message keys (D5). Tests: same name in the table and its uses, keys built from parts kept, order of the table kept. The browser tests run on the built page.
+
+  2026-12-30: check without error, 1,335 tests, all pass. UI 130,839 B, +1,011 B, 233 B left. The browser tests found two faults that the unit tests cannot see: a key that is whole and also the start of a built one lost its text, and the page had no style without the shared form. Both are fixed, the first with a test. The Chromium tests all passed at their last run, in several runs since the fixes; the whole series runs again in 2.3.
+
+## Safety self-check (1.1, 1.2)
+
+1. Check then use: the settings are read again after the confirmation, and the mode is checked before each write. The page knows the last state received only (I3); each write is checked and stored whole by the charger.
+2. Await points: after each one, `gone` and the mode are checked again before the next write.
+3. Cancellation and drop: leaving or locking Access destroys the component and sets `gone`; the write under way ends, no other starts.
+4. Partial failure: the sections sent stay, the others are as before; the order of D4 keeps load shedding on.
+5. Time and ordering: one request at a time; no clock is compared.
+6. Invariants: I1 to I4, mapped to their tests in 2.2.
 
 ## 2. Guides and reviews
 
-- [ ] 2.1 The guides in both languages: what the file holds and does not, replacing a board, what to do after a stop, check the measurements before leaving Off. Check: `npm run check` (links and help).
+- [x] 2.1 The guides in both languages: what the file holds and does not, replacing a board, what to do after a stop, check the measurements before leaving Off. Check: `npm run check` (links and help).
 - [ ] 2.2 One code review by an agent that did not write the page, and one safety review of the diff. Close the high findings. Map I1 to I4 to their tests here.
 - [ ] 2.3 [L1] `tools/check.sh` on the merged tree, with the size of `release esp32` recorded here.
 

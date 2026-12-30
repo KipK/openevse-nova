@@ -987,5 +987,17 @@
   "token.once": "Nouveau jeton, affiché une seule fois",
   "token.done": "Terminé",
   "source.saved": "Enregistré. Les valeurs arrivent au prochain envoi.",
-  "token.revoke_failed": "Non enregistré : jeton refusé jusqu’au redémarrage. Révoquez-le à nouveau."
+  "token.revoke_failed": "Non enregistré : jeton refusé jusqu’au redémarrage. Révoquez-le à nouveau.",
+  "backup.title": "Fichier des réglages",
+  "backup.download": "Télécharger les réglages",
+  "backup.file": "Restaurer depuis un fichier",
+  "backup.restore": "Restaurer",
+  "backup.invalid": "Cette borne ne peut pas restaurer ce fichier.",
+  "backup.circuit": "Ce fichier vient d’un autre circuit : courant maximal, phases ou tension différents.",
+  "backup.shedding_off": "Le délestage sera désactivé.",
+  "backup.same": "La borne a déjà ces réglages.",
+  "backup.off_first": "Choisissez d’abord Arrêt sur l’écran Charge.",
+  "backup.changed": "Les réglages viennent de changer. Relisez la liste.",
+  "backup.stopped": "Restauration arrêtée à {page}. {why}",
+  "backup.done": "Réglages restaurés. Vérifiez les mesures, puis choisissez le mode."
 }

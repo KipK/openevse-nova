@@ -21,11 +21,11 @@ The file SHALL carry no password, token, badge, access rule, network or broker s
 - **THEN** the file holds the schedule and the load shedding settings, and neither the badge, the password, the token nor any reading
 
 ### Requirement: A file is compared before anything is written
-Once a file is chosen, Access SHALL read the settings of the charger again and list each page that would change, with the old and the new value of each field. It SHALL say when load shedding would be turned off and when measurement sources would change. It SHALL treat the content of the file as text, keep no copy in the browser storage, and send nothing before the installer confirms. If the settings of the charger changed after the list was made, it SHALL show the new list and ask again.
+Once a file is chosen, Access SHALL read the settings of the charger again and list each page that would change, with the old and the new value of each field. It SHALL say when load shedding would be turned off. It SHALL treat the content of the file as text, keep no copy in the browser storage, and send nothing before the installer confirms. If the settings of the charger changed after the list was made, it SHALL show the new list and ask again.
 
 #### Scenario: A source and load shedding change
 - **WHEN** the file turns load shedding off and reads grid power over HTTP instead of MQTT
-- **THEN** Load shedding and Measurements are listed with their fields, both warnings are shown, and nothing is sent
+- **THEN** Load shedding and Measurements are listed with their fields, the page says that load shedding will be turned off, and nothing is sent
 
 #### Scenario: Another installer saves meanwhile
 - **WHEN** load shedding is turned on from another device after the list was made, and the file turns it off
@@ -35,8 +35,8 @@ Once a file is chosen, Access SHALL read the settings of the charger again and l
 - **WHEN** the file holds the settings of the charger
 - **THEN** the page says that they are the same and offers no confirmation
 
-#### Scenario: Cancelled or locked
-- **WHEN** the installer cancels, locks or leaves Access before confirming
+#### Scenario: Locked or left before confirming
+- **WHEN** the installer locks or leaves Access before confirming
 - **THEN** nothing is sent and the file is forgotten
 
 ### Requirement: A file that does not fit is refused before any write
@@ -68,6 +68,7 @@ The restore SHALL be possible only in mode Off. It SHALL send only the settings 
 #### Scenario: Load shedding turned off last
 - **WHEN** the installer confirms, in Off, a file that changes the measurements and turns load shedding off
 - **THEN** the measurements are sent first, then load shedding
+- **AND** a stop before load shedding leaves it on, with the refresh delay that it had
 
 #### Scenario: Locked or left during the restore
 - **WHEN** Access is locked or left while a section is being sent
@@ -75,14 +76,14 @@ The restore SHALL be possible only in mode Off. It SHALL send only the settings 
 
 #### Scenario: Not in Off
 - **WHEN** the charger is in mode Normal
-- **THEN** the page asks to choose Off first and the confirmation is disabled
+- **THEN** the confirmation sends nothing, and the page asks to choose Off first
 
 #### Scenario: Mode changed during the restore
 - **WHEN** another device chooses Normal after the first section was sent
 - **THEN** no further section is sent and the page says that the restore is not complete
 
 ### Requirement: An incomplete restore says where it stopped
-After a stop, Access, when it is still shown, SHALL name the page whose settings were not confirmed, give the reason of the refusal or say that the answer was lost, and send nothing again by itself. A new comparison, asked by the installer, SHALL list only what still differs.
+After a stop, Access, when it is still shown, SHALL name the page whose settings were not confirmed, give the reason of the refusal or say that the answer was lost, and send nothing again by itself. Choosing the file again SHALL list only what still differs.
 
 #### Scenario: Refused half-way
 - **WHEN** the load shedding settings were stored and the measurements are refused because a topic is already a vehicle topic

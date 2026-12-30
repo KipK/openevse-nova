@@ -37,6 +37,8 @@ Every byte of the UI ships in the firmware image, and the size gate is hard. For
   the build packs, minifies and scopes them. Never go back to `css: 'injected'` or `?inline`.
 - **Texts**: short lines, both languages. Explanations go behind "?" (`docs/help/`), which costs the image nothing.
   Reuse an existing key when the words are the same.
+- **Message keys** are shortened by the build (`scripts/message-keys.mjs`). A key built from parts keeps its name: build one
+  with `+` or a template, never with `join` or `concat`. Never use a key as an `id` that something else looks for.
 - **No new runtime dependency, font or picture.**
 - **Measure**: run `tools/ui-size.sh origin/main` after the build and give the signed difference in the task or commit.
   A difference larger than planned is looked into before the review. Raising the limit is the owner's decision.

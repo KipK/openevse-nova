@@ -105,6 +105,7 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
   for (const locale of ['en-GB', 'fr-FR'] as const) {
     for (const colorScheme of ['light', 'dark'] as const) {
       const french = locale === 'fr-FR';
+      const texts = JSON.parse(readFileSync(new URL(`../src/locales/${french ? 'fr' : 'en'}.json`, import.meta.url), 'utf8'));
       const name = `${locale.slice(0, 2)}-${width}x${height}-${colorScheme}`;
       test(`settings by subject, ${name}`, async ({ browser, baseURL }) => {
         const page = await browser.newPage({ baseURL, viewport: { width, height }, colorScheme, locale, bypassCSP: true });
@@ -125,7 +126,7 @@ for (const [width, height] of [[360, 640], [1280, 720]] as const) {
           await expect(switches).toHaveCount(10);
           await expect(page.getByRole('heading', { name: 'Badges' })).toBeVisible();
           await switches.nth(9).uncheck();
-          await expect(page.locator('[id="access.firmware"]')).toBeVisible();
+          await expect(page.getByText(texts['access.firmware'])).toBeVisible();
           await check(page, `access-${name}`, width);
           await page.goto('/#electrical');
           await expect(page.getByRole('slider', { name: french ? 'Courant maximal du circuit' : 'Maximum current of the circuit' })).toHaveValue('26');

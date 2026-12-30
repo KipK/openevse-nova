@@ -46,23 +46,25 @@ Everything is shown as text, from the parsed object that will be sent. Nothing o
 ### D4. Comparing, then writing
 
 1. Read every resource again. List each page that changes, with its fields: old value, new value. If nothing differs, say so.
-2. Warn when the file turns load shedding off, and when it changes measurements: the new sources must be checked before leaving Off.
+2. Warn when the file turns load shedding off. The new measurement sources are in the list, and the last message asks to check them before choosing a mode.
 3. On confirmation, read again. If the charger changed since the list was made, show the new list and wait for a new confirmation.
-4. Send the sections that differ, one at a time, through the usual queue, in this order: load shedding, measurements, vehicle, solar, schedule, wake, light, screen text, permanent limit. Load shedding moves to the end when the file has it off. So a restore that stops while it turns load shedding on leaves it on, and one that stops while it turns it off leaves it on too. When it is on before and after, a stop can leave the new limits on the old sources: the mode Off makes this acceptable, not the order. The refresh delay that solar shares with load shedding is the one of load shedding.
+4. Send the sections that differ, one at a time, through the usual queue, in this order: load shedding, measurements, vehicle, solar, schedule, wake, light, screen text, permanent limit. Load shedding moves to the end when the file has it off. So a restore that stops while it turns load shedding on leaves it on, and one that stops while it turns it off leaves it on too. When it is on before and after, a stop can leave the new limits on the old sources: the mode Off makes this acceptable, not the order. The refresh delay that solar shares with load shedding is the one of load shedding. When the file has load shedding off, solar is sent with the delay in use, and the new one goes with load shedding, last: a stop never leaves load shedding on with a longer delay.
 5. Stop at the first refusal or lost answer, when the last state received is not Off, and when Access is locked or left. Never repeat a request by itself. The restore lives in the component: once Access is gone it is over, also after a new login. The charger would not stop it, since the resources of an open page need no session.
-6. After a stop, name the page where it happened (a lock or leaving the page removes Access and its message; choosing the file again shows what is left), and compare again only on the installer's request. The list then shows what is left.
+6. After a stop, name the page where it happened (a lock or leaving the page removes Access and its message; choosing the file again shows what is left), and compare again only when the installer chooses the file again. The list then shows what is left.
 
-The page never changes the mode. It ends with: check the measurements, then choose the mode.
+The page never changes the mode. It ends with: check the measurements, then choose the mode. It does not say that the charger is in Off, since another device can change that at any time.
 
 ### D5. Size
 
-Existing labels are used (names of the pages, refusals). Fields are shown under their name in the file (`power_limit_w: 9000 → 6000`): a table of translated names would cost about as much as the rest, for a list that the installer reads once. If the total passes the budget, cut texts, never raise the limit without the owner.
+Existing labels are used (names of the pages, refusals). Fields are shown under their name in the file (`power_limit_w: 9000 → 6000`): a table of translated names would cost about as much as the rest, for a list that the installer reads once. The limit is not raised without the owner.
+
+Measured: the first page cost 2,341 B where 1,244 B were left. Without its introduction, Cancel, Try again and second warning it costs 1,907 B. The rest comes from the build, which shortens the message keys (`web-ui/scripts/message-keys.mjs`): a key was shipped in full in the table and at each use. A key that the code may build from parts keeps its name, so no text can go missing. Gain: about 950 B. The change ends at +1,011 B, with 233 B left.
 
 ## Risks / Trade-offs
 
 | Event | Result |
 |---|---|
-| Power cut, page closed, lock or lost link between two sections | The sections sent are in force, the others are as before, Off stays. Choose the file again |
+| Power cut, restart asked from another device, page closed, lock or lost link between two sections | The sections sent are in force, the others are as before, Off stays. Choose the file again |
 | Cut within 30 s after the end | The schedule and the permanent limit may be the old ones. The comparison shows it |
 | Answer lost | Said as unknown, nothing sent again |
 | Someone leaves Off on another device during the restore | The page stops at the next state. Each section in force passed its own checks |
@@ -72,7 +74,9 @@ Existing labels are used (names of the pages, refusals). Fields are shown under 
 | No controller link | Everything else is restored, and the restore stops at the permanent limit. Load shedding, if the file turns it off, stays on |
 | Storage read-only | The first section that needs a write is refused. A schedule alone is accepted, and the charger's own warning says that it will be lost on restart |
 | Vehicle record unreadable | The charger has no warning for it: the file holds empty vehicle sources, as the page shows them |
-| Phone: connection suspended while the file is chosen | The comparison fails, the file is kept, "Try again" compares |
+| Phone: connection suspended while the file is chosen | The comparison fails and says so. Choose the file again |
+| The measurements change while a power limit is received | Saving the measurements forgets the received limit, as on their page. Only the configured limit applies until it is sent again (MQTT gives a retained one back at once). The guide says so |
+| New voltage saved but Nova not restarted | The circuit check compares the stored voltage; the old one is in use until the restart. The guide says to restart |
 | A valid file with the wrong meter | The list and the warning show it. No software can tell |
 
 **Invariants.** I1. No request is sent to write before the confirmation of the list shown. I2. The file and the restore never carry a password, a token, a badge, an access rule, the network, the broker or the circuit limits. I3. The restore never changes the mode, and writes nothing while the last state received is not Off. I4. No write is sent twice for one confirmation.
