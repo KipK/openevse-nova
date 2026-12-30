@@ -13,10 +13,10 @@
 
 One commit for the group: a key of `RecordKey::ALL` needs its map code, reset order and mark policy to build. Groups 1 to 3 each end with `firmware/esp32/build.sh release esp32`, its size noted here.
 
-- [ ] 1.1 [L1] Implement fixed MQTT and Vehicle source masks in `config`. Check 0x80 fixtures, round trips, exact 560-byte fit, excess bytes, overlap rejection, bad bits and independent records.
-- [ ] 1.2 [L1] Add the verifier record and redaction in `config` and `nova-nvs`. Verify only a digest survives storage and inspection never prints it or a secret.
-- [ ] 1.3 [L1] Extend `nvs-map` key, cache, collection and regression handling per probe 0.1. Verify torn writes, collection, damaged newest item and tombstone never expose a retired verifier, with a power cut at every write of issue, replacement and revocation (I4).
-- [ ] 1.4 [L1] Integrate the configuration writer, reset order and image confirmation policy. Check reset prefixes, automatic rollback, an unreadable verifier that does not block the mark, revocation without a record, no boot rewrite and competing or failed stores.
+- [x] 1.1 [L1] Implement fixed MQTT and Vehicle source masks in `config`. Check 0x80 fixtures, round trips, exact 560-byte fit, excess bytes, overlap rejection, bad bits and independent records.
+- [x] 1.2 [L1] Add the verifier record and redaction in `config` and `nova-nvs`. Verify only a digest survives storage and inspection never prints it or a secret.
+- [x] 1.3 [L1] Extend `nvs-map` key, cache, collection and regression handling per probe 0.1. Verify torn writes, collection, damaged newest item and tombstone never expose a retired verifier, with a power cut at every write of issue, replacement and revocation (I4).
+- [x] 1.4 [L1] Integrate the configuration writer, reset order and image confirmation policy. Check reset prefixes, automatic rollback, an unreadable verifier that does not block the mark, revocation without a record, no boot rewrite and competing or failed stores. Done 2026-12-30, reviewed (code and safety): release esp32 1,373,568 B, headroom 49,296 B.
 
 ## 2. Authorization and installer API
 
