@@ -22,6 +22,7 @@ Anyone on your Wi-Fi can start or stop charging and change the schedule. To star
 - [First setup, Wi-Fi and updates](installation.md)
 - [Maximum currents, safety checks and calibration](charger-settings.md) (installer)
 - [Connect your electricity meter and home automation](home-meter.md)
+- [Build an integration with the HTTP and WebSocket API](../../api/README.md)
 - [Show and control Nova in Home Assistant](home-assistant.md)
 - [Load shedding](load-shedding.md#quick-setup) and [solar settings](solar-charging.md#quick-setup)
 - [Secure access over HTTPS](https-access.md#what-you-need)

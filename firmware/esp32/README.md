@@ -1,27 +1,26 @@
 # firmware/esp32
 
 Nova firmware for the classic ESP32 (`openevse_wifi_v1`, default) and the ESP32-S3 (L2 emulation):
-`no_std` esp-hal + esp-rtos (Embassy) + esp-radio. Promoted from the M0 spike `spikes/fw-nostd`
-(change `m1-firmware-integration`, design D1); the spike stays frozen for reference. Toolchain pins:
-`spikes/TOOLCHAIN.md`. Own Cargo workspace, excluded from the host workspace.
+`no_std` esp-hal + esp-rtos (Embassy) + esp-radio. The firmware has its own Cargo workspace.
+See the [toolchain versions](../../spikes/TOOLCHAIN.md) and the [original prototype](../../spikes/fw-nostd/README.md).
 
-Status (change `m1-firmware-integration`, groups 1 to 8 built and checked at L1/L2; the L3 bench checks are the owner's,
-see the change's tasks 9.x): boots, logs and starts both cores. Core 1 runs the control turn (design D4, `src/control.rs`):
+The dual-core layout has been checked on the host (L1) and in emulation (L2).
+Core 1 runs the control loop (`src/control.rs`):
 the `uart_rx` task feeds a same-core pipe, the `control` task owns the `evse_core::Charger` and the RAPI TX, and the
-cross-core statics of design D3 live in `src/shared.rs`. Before core 1 starts it reads the partition table, classifies `nvs`
+cross-core statics live in `src/shared.rs`. Before core 1 starts it reads the partition table, classifies `nvs`
 (formats only blank or upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
-`ParkedFlash` (design D7) and logs the configuration state; the `config` task owns the flash after that. Core 0 runs the `wifi`,
+`ParkedFlash` and logs the configuration state; the `config` task owns the flash after that. Core 0 runs the `wifi`,
 `sntp`, `mdns`, HTTP (`src/http.rs`: the v1 API, the embedded UI shell `ui/index.html`, the event stream, installer routes, OTA) and
 supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No TLS or build-time credentials. `test` and `emu`
-images add the `/debug/...` hook routes (`src/hooks.rs`, design D13); a release image answers 404 there.
+images add the `/debug/...` hook routes (`src/hooks.rs`); a release image answers 404 there.
 
-Badge reader (`src/rfid.rs`, change `m4-rfid`): the `rfid` task polls about every 250 ms, 5 s after a bus error.
+Badge reader (`src/rfid.rs`): the `rfid` task polls about every 250 ms, 5 s after a bus error.
 Every classic ESP32 image for hardware (release and bench test) owns I2C0 and the PN532 on SDA GPIO21 / SCL GPIO22
 (`cfg(rfid_driver)`, `build.rs`; 100 kHz, 50 ms per transaction); `esp32s3` and `emu` test images have a simulated
 reader (`POST /debug/rfid`), an `esp32s3` release image none. The console says `rfid: badge presented, known: B`
 (never a number), `rfid: the reader failed: ...` after 10 s without a completed poll and `rfid: the reader answers`.
 
-Board button (`src/button.rs`, change `m4-physical-recovery`): GPIO0, pressed = low, pull-up, sampled every 20 ms
+Board button (`src/button.rs`): GPIO0, pressed = low, pull-up, sampled every 20 ms
 by the `button` task. Every classic ESP32 image for hardware reads the pin (`cfg(button_driver)`, `build.rs`),
 configured after start; the `esp32s3` and `emu` test images have a simulated level (`POST /debug/button
 {"hold_ms": n}`), and `POST /debug/ap-window {"s":5..=300}` shortens the 300 s of the access point it opens. A hold
@@ -30,39 +29,39 @@ of 2 to 10 s asks for that access point. The console says `button: access point 
 reset without the PIN, taken only with the storage writable, the link up and no vehicle; a refusal is
 `button: factory reset refused` with its reason.
 
-Status LEDs (`src/status_led.rs`, change `m4-status-led`): every image runs the `led` task (what it shows is
+Status LEDs (`src/status_led.rs`): every image runs the `led` task (what it shows is
 `evse_core::status_led`); only the hardware release image drives the 14 WS2812 on GPIO17 through the RMT
 (`cfg(led_driver)`, `build.rs`), since `esp32s3` and `emu` images have RAPI on that pin. Test images log
 `led: test rgb=[r, g, b] brightness=N` for each colour of the start test, then `led: colour=C effect=E brightness=N`
 at each change.
 
-Text on the controller's display (change `m4-controller-display`): the `led` task also makes it
+Text on the controller's display: the `led` task also makes it
 (`evse_core::screen`) and leaves it with its time in `shared::SCREEN`; every control turn gives the link the screen
 in force (the controller's own text once it is 10 s old), and the link sends what differs. Test images log
 `screen: nova colour=N "first line" "second line"` or `screen: controller` at each change.
 
-Wi-Fi (`src/wifi.rs`, task 4.1, design D10): the station joins the network of the stored `system` record
+Wi-Fi (`src/wifi.rs`): the station joins the network of the stored `system` record
 (retries back off 1 to 10 s, one per 60 s while a client is associated to the access point); with no stored
 SSID, or after 60 s without a station, a WPA2 access point named after the hostname comes up (password: the
 `provisioning` record, else `openevse`, read once at start and never logged) and stops when the station
 connects. The decisions are `config::wifi::WifiPolicy` (host-tested); the task feeds it radio events. There is
 no build-time or hard-coded network any more: L2 images get esp-emu's `myssid`/`mypassword` from
 `nova-nvs provision --fixture l2` merged into the image (`tests/l2/ci-run.sh`). The access point has its own network stack
-and DHCP server (`src/ap_dhcp.rs`), and the HTTP server answers on it (192.168.4.1). The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`, task 4.2);
+and DHCP server (`src/ap_dhcp.rs`), and the HTTP server answers on it (192.168.4.1). The station's DHCP client sends the stored hostname in option 12 (`src/net.rs`);
 Nova takes no name from the lease.
 
-Access (change `m3-settings-by-subject`): the route table of `api` says which pages give access to a route; the
+Access: the route table of `api` says which pages give access to a route; the
 installer may open pages (`PUT /api/v1/installer/access`, session and current PIN, stored with the PIN). Access,
 Electrical installation and Safety have no page that can be open. `info` shows `open_pages` and `phases`. The hook
 routes of bench images ignore open pages.
 
-Setup network (change `m1-setup-network`, design D1 to D6; details there, not repeated here):
+Setup network:
 - Captive portal, on the access point only. Its stack answers every A query with 192.168.4.1 (`api::captive::dns_reply`,
   inside the `ap_dhcp` task) and nothing listens on port 53 of the station. A GET or HEAD whose Host is not the unit's,
   on a path outside `/api/` and `/debug/`, gets a body-free 302 (`api::captive::classify`, before `api::route`): the
   probe paths of Android, Apple and Windows go to `http://192.168.4.1/?portal`, any other path to `http://192.168.4.1/`.
   API paths, other methods and a missing Host keep the guard's 403. The device address allowed in Host and Origin is the
-  one of the interface the request came through (I19): 192.168.4.1 on the access point, the station address on the station.
+  one of the interface the request came through: 192.168.4.1 on the access point, the station address on the station.
 - `POST /api/v1/installer/wifi-join {wifi_ssid, wifi_psk?}` on both interfaces, installer session (or the Network page open): 202
   `{join: n}`, then `info.network.join` is `joining`, `joined` or `failed` (`wrong_password`, `not_found`, `no_address`, `not_saved`, `failed`).
   Through the station the 202 leaves first (1 s grace, `JOIN_GRACE`) and then the link is cut; the connect is bounded at
@@ -82,7 +81,7 @@ APP CPU is never started and the control turn runs on core 0 in its own esp-rtos
 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` on esp32 so v1.x boards boot at all. Test images can take
 the single-core path on any chip with `-- --features force-single-core` (implies `test-hooks`).
 
-MQTT (`src/mqtt.rs`, change `m2-mqtt-client`, design D3 to D8; details there, not repeated here): one `mqtt` task on
+MQTT (`src/mqtt.rs`): one `mqtt` task on
 core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
 `mqtt` record, no TLS. It subscribes to the topics of the measurements, raw numbers (grid power, the current of L1, L2 and L3, voltage,
 power limit, battery power, solar power), and of the car (state of charge, range, remaining charge time, charge limit; all
@@ -90,21 +89,21 @@ readings in `shared::MQTT_READINGS`) and publishes a minimal state under its bas
 `online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
 (`crates/api/tests/mqtt_never_acts.rs`).
 - Routes (`src/installer_path.rs`, installer session or an open page): the one `mqtt` record has two resources, each PUT keeping the
-  other part (`m2-measurements-page` D2, D3). `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
+  other part. `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
   `GET`/`PUT /api/v1/installer/measurements`: the eight topics, `use_retained`, `mqtt_state` and the readings. A stored
-  PUT of either clears every reading and reconnects. `GET`/`PUT /api/v1/installer/vehicle` (`m3-vehicle-data` D6): the
+  PUT of either clears every reading and reconnects. `GET`/`PUT /api/v1/installer/vehicle`: the
   four topics of the car, a record of its own; a stored PUT clears the values of the car only and reconnects. The broker
   may refuse a vehicle topic without ending the session: `refused` names it.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.
-- Heap rule (D5): a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
+- Heap rule: a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
   boxed future from the heap when an attempt starts, and frees them when it ends. It starts only if the heap keeps
   `HEAP_FLOOR_BYTES` after them, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
   Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
-- Upload yield (D5, task 5.6): a firmware upload with its proof (the PIN matched, or the Firmware page is open) asks the session to end (abort, no DISCONNECT, so
+- Upload yield: a firmware upload with its proof (the PIN matched, or the Firmware page is open) asks the session to end (abort, no DISCONNECT, so
   the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`). The
   task then stays `yielded` until the restart after the update. After a refused or abandoned upload it attempts again
-  once the upload's token and memory are gone (I10, within 2000 ms; an upload abandoned during a sector write waits
+  once the upload's token and memory are gone (within 2000 ms; an upload abandoned during a sector write waits
   for the `config` task to drop its block). Readings keep their receive time.
 
 ## Build
@@ -122,15 +121,14 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 | `test` | `test-hooks` | esp32s3 for L2, esp32 for bench hardware |
 | `emu` | `test-hooks`, `emu-poll-rx`, `emu-console-uart0` | esp32, esp-emu only, **never flashed**: its console is UART0 = the controller's RAPI line on `openevse_wifi_v1`; every `$` is printed as `~` |
 
-`build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination (design D13). Output:
+`build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination. Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
-`nvs` image + app, for esp-emu). The build fails above the gate of its kind
-(`m1-web-ui` design D13): 1,422,864 B for `release` (the 1,572,864 B bound minus the 150,000 B kept for TLS 1.3
-only with `embedded-tls`, `m2-mqtt-client` D2, lowered from 400,000 B on 2026-12-19; the TLS images of M6 get 1,572,864 B, for that kind only), 1,572,864 B for `test` and `emu`, which
-are never shipped and carry no TLS; `NOVA_SIZE_GATE` overrides the gate of any kind (to lower it). `build.rs`
+`nvs` image + app, for esp-emu). The build limits are 1,422,864 B for `release` and
+1,572,864 B for `test` and `emu`. The release limit reserves 150,000 B for future TLS support.
+Use `NOVA_SIZE_GATE` to lower the limit for any image kind. `build.rs`
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 131,072 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
-header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3 (task 1.6).
+header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3.
 `.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB. On esp32 that stack is what DRAM leaves after
 the statics and the main heap, and `MAIN_BYTES` (`src/heap.rs`) is the balancing item, per kind; the `release esp32` CI job
 also builds `test esp32` (the bench image) so that a static growth that only breaks its link is caught.
@@ -138,8 +136,8 @@ also builds `test esp32` (the bench image) so that a static growth that only bre
 [--fixture l2 | --installer-max-ma N ...]`, `tools/nova-nvs/README.md`) into the `.merged.bin` at the `nvs` row of the partition table; the
 app image is unchanged. `NOVA_SIZE_REPORT=<file>` appends one size line per build (CI uploads it). `test` images also take
 `-- --features force-single-core` (the single-core layout on any chip), `-- --features force-hook-gate` (the installer-session gate of
-the hook routes on any chip) and `-- --features no-handover-note` (the image never reads, clears or writes the hand-over note, as an image
-from before `m2-ota-not-while-charging`: the downgrade image of `tests/l2/test_ota_handover.py`, built by `ci-run.sh nova build` with
+the hook routes on any chip) and `-- --features no-handover-note` (the image never reads, clears or writes the hand-over note, to simulate
+an older firmware version in `tests/l2/test_ota_handover.py`, built by `ci-run.sh nova build` with
 `--version-suffix m`; it implies `test-hooks`, so `build.rs` and `check-guard.sh` refuse it in release and emu images); `NOVA_SNTP_PORT=<port>` (test and emu images only) moves the SNTP port for L2, a release image always uses 123.
 `NOVA_VERSION` (crate version + `+` + revision, also in the app descriptor) and `BUILD_UNIX_S`
 (`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit and of its version
@@ -151,15 +149,15 @@ the home, checkout, target and toolchain paths, so a clean build of one commit i
 `<crate>+<describe>.<s>`, and `--fail-boot <seconds>` adds the `fail-boot` feature (a panic that many seconds after start, decimals
 allowed such as `0.5`, `src/fail_boot.rs`; the OTA rollback probe, `tests/l2/README.md`). `--fail-boot-early` (with `--fail-boot`)
 moves the panic into `storage::boot`, before the self-mark's invalidating write and before any target: the entry stays bootable and the
-boots loop (m1-ota design D5/D7 residual, scenario 13). Their images are named `nova-test-<chip>[-fail-boot][-<s>]`; `build.rs` and
+board keeps restarting. Their images are named `nova-test-<chip>[-fail-boot][-<s>]`; `build.rs` and
 `check-guard.sh` refuse all three in release and emu images. The `test-hooks` routes `/debug/ota-reset`, `/debug/ota-hold` and
 `/debug/ota-flip` (`src/hooks.rs`) cut an update between two flash calls, hold its switch between the `otadata` erase and write, and
-flip a byte before a read-back (m1-ota task 3.5).
+flip a byte before a read-back.
 
 ## Version of a release
 
 A version is a tag `vX.Y.Z` on a clean commit, pushed before its image is published. The UI of that image reads its
-help texts and guide links from that tag on GitHub (`m2-online-help` D4); any other build reads `main`.
+help texts and guide links from that tag on GitHub; any other build reads `main`.
 
 ```sh
 git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0   # on the clean commit to publish
@@ -171,11 +169,11 @@ that the commit has no such tag, or that the tree is not clean. A tag that is on
 help on the units (GitHub answers 404) until it is pushed. Do not move a pushed tag: a mistake in a help text stays
 until the next version.
 
-## Over-the-air update (change m1-ota)
+## Over-the-air update
 
 `POST /api/v1/installer/firmware` takes the raw app image (`dist/nova-<kind>-<chip>.bin`, not the `.merged.bin`) with an
-installer session and the step-up PIN (design D2), or with neither while the Firmware page is open
-(`m3-settings-by-subject` D7; `Nova-Installer-Pin` is then not read). The token comes from `POST /api/v1/auth/login`; the PIN header is the
+installer session and the step-up PIN, or with neither while the Firmware page is open
+(`Nova-Installer-Pin` is then ignored). The token comes from `POST /api/v1/auth/login`; the PIN header is the
 base64 of the PIN bytes. A Nova image is accepted; an image that is not Nova's (for example upstream's) is refused
 unless the query says `?confirm=foreign-image`. The answer is `202 {"project","version","foreign"}` after the switch, then
 the unit restarts by itself:
@@ -187,11 +185,11 @@ curl -H "Authorization: Bearer $T" -H "Nova-Installer-Pin: $(printf %s "$PIN" | 
      "http://<unit>/api/v1/installer/firmware"
 ```
 
-A new image confirms itself 30 s after it starts (the self-mark, design D7). Until then its `otadata` entry says "not
+A new image confirms itself 30 s after it starts. Until then its `otadata` entry says "not
 confirmed": an image that panics, resets or loses power in those 30 s is replaced by the previous image at the next
 restart, and the old image reports `last_update_failed`.
 
-### Not while charging and the update hold (change m2-ota-not-while-charging)
+### Not while charging and the update hold
 
 - **A charge refuses the upload.** With the link up and a fresh reading showing status `charging` (state 0x03), the route
   answers `409 {"error":{"code":"charge_in_progress"}}` before the body is read and again right after the PIN matched, or at once when the page is open: no
@@ -213,7 +211,7 @@ restart, and the old image reports `last_update_failed`.
 ### Hand-over note
 
 A Nova that finds the controller asleep at its start takes it for a stop by someone else, unless the previous run left a
-note saying that the sleep is Nova's own gate pause (change `m2-pause-across-restart`). The note is three words in RTC
+note saying that the sleep is Nova's own gate pause. The note is three words in RTC
 slow memory (`[magic, otadata sequence, check]`, one persistent static, address checked by `build.sh`), with no flash
 write. The sequence is that of the `otadata` entry the bootloader boots next: the running image's own entry (1 on a unit
 flashed over USB) or, after a held update's switch, the entry the switch writes. There is no note when `otadata` cannot be
@@ -255,8 +253,7 @@ After an update's switch every restart, an installer restart included, waits as 
 ### L2 tests of the update
 
 `tests/l2/test_ota_hold.py` (the hold and its release paths), `test_ota_handover.py` (the note), the 409 in
-`test_ota_timing.py` and the heap rows in `test_stream_heap.py`; see `tests/l2/README.md` "OTA tests". The hardware checks
-(tasks 9.x) are the owner's.
+`test_ota_timing.py` and the heap rows in `test_stream_heap.py`; see `tests/l2/README.md` "OTA tests". Hardware checks (L3) are reserved for the owner.
 
 Two test images that differ (for the L2 OTA tests; the suffix changes the app descriptor version, `build` in `/api/v1/info`):
 
@@ -276,9 +273,9 @@ RAPI line, so power the controller off or disconnect it while `espflash flash --
 
 L2 smoke: `L2_CHIP=<esp32s3|esp32> tests/l2/ci-run.sh nova all` (see `tests/l2/README.md`).
 
-## L3: first boot of the esp32 test image on the 4 MB board (task 1.6, pending, owner only)
+## L3: first boot of the esp32 test image on the 4 MB board (pending, owner only)
 
-Run in part on 2026-12-10 (task 1.6 notes): OTA boot under the upstream bootloader on v1.0 and 10 min of RAPI link
+Run in part on 2026-12-10: OTA boot under the upstream bootloader on v1.0 and 10 min of RAPI link
 with the controller emulated through a USB-serial dongle on GPIO1/3. Steps 4 and 5 (GPIO16 log, `HEAP`/`STACK` figures)
 are still to do. The image carries the 2026-12-09 bench fixes: the APP CPU is parked at
 the top of `main` (so `start_second_core` and the boot-time format never see a running core), the image header
@@ -307,12 +304,11 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
 5. Pass: no panic, no reset loop and no `CoreAlreadyRunning` over 10 minutes; the bootloader accepts the image
    (no "Image requires chip rev"); `<total>` of the main stack at least 32,768 (the build gives 86,784 B for the release
    image); main high-water under about 24,000 B (esp-emu esp32s3 measured 17,904 B; the spike's OTA code needed 19,296 B);
-   core 1 keeps polling RAPI. Copy the `HEAP` and `STACK` lines, the reset reason and the first 60 lines of the log
-   back to the task: they go into design D14.
-6. Not covered yet: a run-time write through `ParkedFlash` with core 1 running ("one write stored and read back")
-   needs the `config` task (task 2.4); the only flash write at boot is the format of step 4. The D7 reasoning that
-   `OtherCoreRunning` is never reached is in `src/flash.rs` and design D7.
-7. Way back: with the self-mark (m1-ota), an image that never marks itself is replaced by the previous image at its next
+   core 1 keeps polling RAPI. Save the `HEAP` and `STACK` lines, the reset reason and the first 60 lines of the log
+   with the bench results.
+6. This procedure only checks the format at boot. To check a run-time write through `ParkedFlash` with
+   core 1 running, save a setting and read it back. See `src/flash.rs` for the `OtherCoreRunning` guard.
+7. Way back: with the self-mark, an image that never marks itself is replaced by the previous image at its next
    restart (a panic, a reset or a power cut after its first write of `otadata`), so a bad
    bench image installed by OTA needs no cable. USB is still needed if the image panics before the self-mark, or on a board
    whose previous image is not usable: flash the previous image over USB (the board's USB-serial shares GPIO1/3 with the

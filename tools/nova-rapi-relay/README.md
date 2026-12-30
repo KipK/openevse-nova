@@ -88,7 +88,7 @@ everything else is forwarded as before. Bad checksums still get `$NK^21`. Contro
 | `$FF <letter> <0\|1>` | `$OK`, updates the flags word (letters B D F G L O P R T V Z, E accepted without a flag); anything else `$NK`. With `--no-button` (a controller built without `BTN_MENU`, as the 9.x Wi-Fi builds) `$FF B` gets `$NK` too, with the sequence id, and changes nothing. `$GE` flags field (`%04x`) is replaced by this word (initial 0001) |
 | `$GF` reply | the simulator's three fault counts, printed in decimal, are re-printed in hexadecimal as the controller does (`%x %x %x`) |
 
-**Maximums, service level, self-test, cable** (changes `m3-controller-installer-tools`, `m3-cable-current-detection`):
+**Maximums, service level, self-test, cable**:
 
 | Command | Reply / effect |
 |---|---|
@@ -112,7 +112,7 @@ A deaf controller (between `$FR` and `$AB` with `fr-real on`, or `overheat slow`
 loses the rest, and reads it when it listens again. An overheating (`$FF T`, flag 0x0400) is looked at once the start is over (not while boot
 locked): 0x0A, flag 0x0002, `$SB` refused, `$GG` current 0, `$GP` 75.0 °C, an `$AT` at `overheat on|off`.
 
-**Hot controller** (`hot half`, `hot quarter`, `hot off`; change `m3-controller-health`, facts F2 to F5). Going hot lowers
+**Hot controller** (`hot half`, `hot quarter`, `hot off`). Going hot lowers
 the current to a half or a quarter of the maximum (32 A: 16 or 8 A; 6 A at least), even when the ESP asked for less, and
 `hot off` puts it back to the maximum. Each change sends `$SC <n> V` to the simulator and `$AT` to the ESP. While hot, a
 `$SC` above the current applied is answered `$NK <applied>` and not forwarded; one at or below it is forwarded (a lower one
@@ -120,7 +120,7 @@ is followed by an `$AT`); the `$GP` ambient sensors read 66.0 (half) or 69.0 °C
 `$AT` carry the current applied. It does not wait for a charge (the controller throttles only while charging), and a
 `reboot` or `$FR` ends it.
 
-**Display** (change `m4-controller-display`, fact F17). `$F0`, `$FP` and `$FB` are read from the raw command as the
+**Display**. `$F0`, `$FP` and `$FB` are read from the raw command as the
 controller's tokenizer does: every space ends a word and `$FP` puts the spaces of its text back. A command of more than
 10 words, the command and the sequence id included, is answered `$NK` without sequence id.
 
@@ -152,8 +152,6 @@ cd tools/nova-rapi-relay
 /usr/bin/python3 -m venv .venv && .venv/bin/pip install pytest
 .venv/bin/pytest -q
 ```
-
-Tests are named after the scenarios of `openspec/changes/m0-foundations/specs/rapi-test-relay/spec.md`.
 
 ## Verify against the real simulator
 

@@ -3,7 +3,7 @@
 | Component | Version |
 |---|---|
 | espup | 0.19.0 |
-| Xtensa Rust (`esp` channel) | 1.100.0.0 (`rustc 1.100.0-nightly (860c29730 2026-11-16)`; was 1.97.0.0 until task 1.9 of `m1-firmware-integration`) |
+| Xtensa Rust (`esp` channel) | 1.100.0.0 (`rustc 1.100.0-nightly (860c29730 2026-11-16)`) |
 | xtensa-esp-elf GCC | esp-16.1.0_20260609 |
 | Xtensa LLVM (esp-clang) | esp-22.1.4_20260825 (installed by espup with 1.100.0.0) |
 | espflash | 4.7.0 |
@@ -22,7 +22,7 @@ espup install --targets esp32,esp32s3 --toolchain-version 1.100.0.0 \
 selects it for everything under `spikes/`. The host workspace (`crates/`) keeps the stable
 toolchain from the root `rust-toolchain.toml` and never needs Xtensa.
 
-Known risk (design): the Xtensa fork had ICE/miscompile bugs in 2026 — do not bump the version
+Known risk: the Xtensa fork had ICE/miscompile bugs in 2026 — do not bump the version
 without re-running the spikes and L3 smoke checks.
 
 ## fw-std (ESP-IDF std spike)
@@ -46,7 +46,7 @@ Build: `cd spikes/fw-std && . ~/export-esp.sh && ./build.sh <esp32|esp32s3> <tls
 (output `dist/fw-std-<chip>-<tls|notls>.bin`, per-variant `target/<chip>-<tls|notls>/`).
 Credentials are build-time env only: `NOVA_WIFI_SSID`, `NOVA_WIFI_PSK`, `NOVA_MQTT_HOST`, `NOVA_TLS_URL`.
 
-## Verified: esp-hal builds for both chips (task 1.2)
+## Verified: esp-hal builds for both chips
 
 Checked 2026-12-08 with the toolchain above. `esp-generate 2.0.0` (`cargo install esp-generate --locked`)
 templates build as-is, and so does `fw-nostd` (esp-hal 1.2.3 + esp-rtos 0.4.0 + esp-radio 1.0.0-beta.1):
@@ -60,10 +60,10 @@ cargo build --release --no-default-features --features esp32s3,tls \
 ```
 
 The firmware (`firmware/esp32`) moved to esp-hal 1.3.0, esp-rtos 0.5.0, esp-radio 1.0.0-rc.0,
-esp-alloc 0.12.0, esp-storage 0.11.0 and esp-bootloader-esp-idf 0.7.0 (task 1.9 of
-`m1-firmware-integration`), which declare `rust-version = 1.100`: hence the 1.100.0.0 toolchain
+esp-alloc 0.12.0, esp-storage 0.11.0 and esp-bootloader-esp-idf 0.7.0,
+which declare `rust-version = 1.100`: hence the 1.100.0.0 toolchain
 above. The frozen spikes keep the 1.2.x / 0.4.x / 0.6.x set pinned in `fw-nostd/Cargo.toml`;
-`fw-nostd` still builds with 1.100.0.0 (checked at task 1.9), `fw-std` was not rebuilt then (the
+`fw-nostd` still builds with 1.100.0.0. The same check did not cover `fw-std` (the
 manual `l2.yml` dispatch re-runs both).
 `firmware/esp32/build.sh` passes the unstable compiler option `-Zlocation-detail=none` for esp32: on a toolchain
 upgrade, check that it still exists and that the image size has not jumped.

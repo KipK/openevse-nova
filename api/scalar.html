@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OpenEVSE Nova · HTTP and WebSocket API</title>
+  </head>
+  <body>
+    <p id="loading">
+      Loading the OpenEVSE Nova API reference…
+      <a href="https://github.com/KipK/openevse-nova/blob/main/api/openapi.yaml">View OpenAPI on GitHub</a>
+    </p>
+    <div id="app"></div>
+    <script type="module">
+      import { createApiReference } from 'https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.89.0/esm.js'
+
+      document.getElementById('loading').remove()
+      // Browsers cannot fetch a sibling YAML file when opening downloaded HTML.
+      createApiReference('#app', {
+        url: location.protocol === 'file:'
+          ? 'https://raw.githubusercontent.com/KipK/openevse-nova/main/api/openapi.yaml'
+          : './openapi.yaml',
+        hideTestRequestButton: true,
+        hideClientButton: true,
+        hideOpenInAiLinks: true,
+        telemetry: false,
+      })
+    </script>
+  </body>
+</html>

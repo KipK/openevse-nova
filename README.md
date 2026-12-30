@@ -2,12 +2,14 @@
 
 **User documentation: [English](docs/en/README.md) | [Français](docs/fr/README.md)**
 
+**[HTTP and WebSocket API](api/README.md)** · [Browse in Redoc](https://redocly.github.io/redoc/?nocors&url=https://raw.githubusercontent.com/KipK/openevse-nova/main/api/openapi.yaml) · [MQTT](api/mqtt.md)
+
 A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 [OpenEVSE](https://www.openevse.com/) EV chargers: **`no_std`, fully async, built on
 [esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
 ESP-IDF, no FreeRTOS and no Arduino layer underneath, just Rust from the first line of `main`.
 
-> **Status: early development (M0–M2 complete, M3–M5 in progress). Not usable for charging yet: validation with a real vehicle is still to come.**
+> **Status: early development. Not usable for charging yet: validation with a real vehicle is still to come.**
 > Nothing here should be flashed on a charger in daily use.
 >
 > This is an independent community project. It is not affiliated with or endorsed by
@@ -200,7 +202,7 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 | `crates/nvs-map/` | Power-cut-safe record map in the `nvs` partition, shared by the firmware and `tools/nova-nvs` |
 | `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, over-the-air update steps, web UI asset table |
 | `crates/badge-reader/` | `no_std`, allocation-free badge reader interface, PN532 I2C driver and held-badge filter |
-| `api/` | OpenAPI contract of the v1 API (`openapi.yaml`) and its checks |
+| `api/` | [HTTP and WebSocket reference](api/README.md), [OpenAPI contract](api/openapi.yaml), checks and [MQTT topics](api/mqtt.md) |
 | `web-ui/` | The web UI (Svelte 5, French and English), embedded in the firmware. Has its own [README](web-ui/README.md) |
 | `ui/` | Early web UI mockups |
 | `docs/` | User documentation in [English](docs/en/README.md) (`docs/en/`) and [French](docs/fr/README.md) (`docs/fr/`), its pictures (`docs/images/`), and `docs/help/`, the short texts behind the "?" of the web UI |
@@ -209,7 +211,7 @@ ESP32-S3 builds exist for the emulator used in CI. They are not a hardware targe
 | `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |
 | `tests/golden/` | Reference RAPI frames derived from the controller source (v8.2 and v9.0), replayed by the codec tests |
 | `tests/l2/` | Emulated end-to-end suite: firmware in `esp-emu` ↔ relay ↔ [OpenEVSE_Emulator](https://github.com/jeremypoulter/OpenEVSE_Emulator) |
-| `spikes/` | The M0 runtime spikes (`fw-nostd`: esp-hal + Embassy; `fw-std`: ESP-IDF), frozen for reference, and the Xtensa toolchain pins |
+| `spikes/` | The original runtime prototypes (`fw-nostd`: esp-hal + Embassy; `fw-std`: ESP-IDF), frozen for reference, and the Xtensa toolchain pins |
 | `partitions/` | Upstream partition tables, unchanged |
 | `openspec/` | Specifications and change proposals ([OpenSpec](https://github.com/Fission-AI/OpenSpec)): the source of truth for what is built |
 
@@ -257,27 +259,24 @@ Every behaviour claim in this project states how it was checked:
 
 ## Roadmap to v1
 
-An item is ticked once it is done and verified at least on host tests (L1). Details live in
-`openspec/changes/`.
+A checked item has passed at least the host tests (L1). The notes below identify which
+features have also been checked in the emulator or on hardware.
 
-The next two changes can proceed in parallel. **P1** covers settings backup and restore. **P2** covers the
-security review and long-run tests on the combined firmware.
-
-**M0: foundations**
+**Foundations**
 - [x] RAPI codec, golden frames from the controller source, test relay
 - [x] Emulated chain (firmware in esp-emu ↔ relay ↔ controller simulator) in CI
 - [x] Runtime spikes measured on real boards: size, heap, TLS, OTA and rollback, Wi-Fi loss, RAPI latency
 - [x] Bench controller checks and replay of real RAPI frames
-- [x] Runtime decision written up with the bench figures (no_std esp-hal + Embassy, final)
+- [x] Bench results for the selected runtime (`no_std`, esp-hal and Embassy)
 
-**M1: minimal useful firmware**
+**Core firmware**
 - [x] Domain logic: RAPI link manager, constraint resolver, charger state, Normal/Off modes, user limit
 - [x] Configuration model and HTTP API v1 handlers (host side)
 - [x] Firmware control core on its own CPU core (single-core layout on chips before v3.0)
 - [x] Configuration storage in flash, power-cut safe
 - [x] Network: Wi-Fi with access-point fallback, DHCP, mDNS, time sync
 - [x] HTTP server: API routes, command path, installer authentication and PIN, installer settings
-- [x] WebSocket, factory reset and restart, watchdog, local OTA updates with automatic rollback ([bench results](openspec/changes/archive/2026-12-14-m1-ota/tasks.md))
+- [x] WebSocket, factory reset and restart, watchdog, [local OTA updates](docs/en/installation.md#update-the-firmware) with automatic rollback (rollback checked on a 4 MB bench board)
 - [x] Mobile-first web UI (French and English)
 - [x] Developer console: live RAPI log and bounded controller commands
 - [x] First-run setup: captive portal, Wi-Fi join without a restart, redirect to the new address
@@ -286,7 +285,7 @@ security review and long-run tests on the combined firmware.
 - [x] A restart of Nova while the controller is still booting no longer ends in a false "unsupported controller", which blocked the charge; checked by host tests
 - [x] A stop made on the charger while its link to Nova comes back after a cut is kept; checked by host tests
 
-**M2: energy management**
+**Energy management**
 - [x] Single- or three-phase setting; power and energy meter computed by Nova
 - [x] MQTT client: broker connection, raw measurement topics, minimal state publication
 - [x] Meter input over MQTT (power, current per phase, voltage, power limit), with freshness per source
@@ -300,15 +299,15 @@ security review and long-run tests on the combined firmware.
 - [x] Scheduled charging (optional): weekly slots, an energy goal, the sun outside the slots; and Boost, to charge now ([guide](docs/en/scheduled-charging.md)); checked on a dev board with a simulated car, not yet with a real vehicle
 - [x] Random start (optional): each slot starts a few minutes later, so that all chargers do not start together ([guide](docs/en/scheduled-charging.md)); checked on a test charger without a vehicle
 
-**M3: Home Assistant and MQTT**
+**Home Assistant and MQTT**
 - [x] MQTT topics and device discovery (optional): Nova appears in Home Assistant by itself, and can be controlled from it ([guide](docs/en/home-assistant.md)); checked with a real Home Assistant, on a charger without a vehicle
 - [x] Settings stored field by field in flash, so that a new optional setting needs no conversion; checked on a dev board and on a test charger
 - [x] Vehicle data over MQTT (battery level, range, time left, the car's own limit), with a charge limit in state of charge or in range, km or miles ([guide](docs/en/vehicle.md)); checked with values sent by hand on a charger without a vehicle, not yet with a real vehicle
 - [x] Vehicles that fall asleep while they wait (optional): Nova briefly switches the signal to the car off when a charge does not start, and can charge for 30 s at plug-in; both off by default ([guide](docs/en/vehicle.md#charging-does-not-resume)); the short charge checked with a real vehicle on a test charger, the wake only with a simulated car
-- [ ] Meter and vehicle inputs over the HTTP API (`m3-http-inputs`)
+- [ ] Meter and vehicle inputs over the HTTP API
 - [ ] "Nova HA" integration (HACS): later, if MQTT discovery leaves a need for it
 
-**M4: hardware UX and access**
+**Hardware, interface and access**
 - [x] Nova icon (the "N") in the browser tab, on the phone's home screen and while the page loads
 - [x] Installable as a phone app from its own page when opened over https, through your own reverse proxy (checked on Android; iPhone not yet)
 - [x] Status light: the colour LEDs of the Wi-Fi board show the state, dimmed after a while without a change ([guide](docs/en/user-guide.md)); seen on a test charger without a vehicle
@@ -328,7 +327,7 @@ security review and long-run tests on the combined firmware.
 - [x] Settings of the controller for the installer: maximum current, safety checks, calibration of the current sensor, restart of the controller ([guide](docs/en/charger-settings.md)); checked on a test charger without a vehicle
 - [x] History of the last 50 charges: date, energy and charging time, kept over restarts, updates and power cuts ([guide](docs/en/user-guide.md#history)); checked on a dev board with a simulated car, not yet with a real vehicle
 
-**M5: hardening**
+**Reliability and security**
 - [x] Smaller firmware image: log records and crash locations that nobody could see are left out (38 KB); checked by host tests and in the emulator
 - [x] Smaller mDNS responder of our own (34 KB less), which also recovers when a device asks for the name then leaves the network
 - [x] One shared JSON reader and writer for every page and command (51 KB less); checked on a test charger
@@ -343,11 +342,11 @@ security review and long-run tests on the combined firmware.
 - [x] Every library brought up to date, except those that would make the firmware larger or are not ready yet; checked by the whole emulator suite and on a test charger
 - [x] Nova alone decides when the charger pauses: it releases the controller's start lock during every pause, without starting a charge, and a controller found asleep for no known reason stays paused until someone asks for the charge; checked in the emulator, and on a test charger without a vehicle
 - [x] A pause asked by the user no longer ends when the controller wakes by itself, or restarts unseen while the link comes back; checked by host tests
-- [ ] Installer backup and restore of portable settings in JSON, excluding secrets (`m5-config-backup-restore`)
-- [ ] Security review of the integrated firmware and its interfaces (`m5-security-review`)
-- [ ] Long-run tests of charge control, reconnection, memory and flash wear (`m5-long-run-stability`)
+- [ ] Installer backup and restore of portable settings in JSON, excluding secrets
+- [ ] Security review of the integrated firmware and its interfaces
+- [ ] Long-run tests of charge control, reconnection, memory and flash wear
 - [ ] User and installer documentation, migration guide from upstream
-- [ ] Validation with a real vehicle on the owner's chargers (`v1-real-charger-validation`; comms-loss checks first)
+- [ ] Validation with a real vehicle after testing loss of communication
 
 Nova v1 checks the uploaded image and can roll back a failed update. It does not verify a publisher
 signature. Only install files from a trusted source. See the [update guide](docs/en/installation.md#update-the-firmware).

@@ -2,7 +2,6 @@
 
 Svelte 5 (runes), Vite and TypeScript. The build writes exactly six files, `index.html`, `app.js`, and from `public/` `success.html` (Apple's captive success page), `apple-touch-icon.png` (iPhone home screen), `manifest.webmanifest` and `icon-512.png` (installation as an app, over https only), into
 `../firmware/esp32/ui/`; they are committed, and CI checks that a clean build reproduces them byte for byte.
-Design: `openspec/changes/m1-web-ui/design.md` (D1 build, D11 i18n, D12 tokens).
 
 ## Commands
 
@@ -16,11 +15,11 @@ Node >= 22.18. Run from `web-ui/`.
 | Unit and component tests | `npm test` |
 | Build into `firmware/esp32/ui/` and print the zlib-9 size line | `npm run build` |
 | Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
-| Browser checks in Chromium, Firefox and WebKit against the built files with A9 CSP. Covers the loading screen, the icons, two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. CI and `tools/check.sh` run Chromium only; run all three before a release | `npm run build && npm run test:e2e` |
+| Browser checks in Chromium, Firefox and WebKit against the built files with the firmware’s Content Security Policy. Covers the loading screen, the icons, two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. CI and `tools/check.sh` run Chromium only; run all three before a release | `npm run build && npm run test:e2e` |
 
 Install browsers with `npx playwright install chromium firefox webkit`. Playwright artifacts go in `test-results/playwright/`.
 
-The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor (D13).
+The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor.
 
 After building, run `tools/ui-size.sh HEAD` from the repository root to compare the working tree with the last
 commit, or pass another revision such as `origin/main`. The host job publishes the same gzip comparison in the
@@ -64,11 +63,11 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 
 - `src/tokens.css`: design tokens, a light set and a dark set. It loads before component styles. For production,
   `scripts/scopes.mjs` numbers sorted component paths under `src/`. Vite minifies all styles together, then
-  `packStyles` in `vite.config.ts` embeds the stylesheet once in `app.js` and removes the CSS link and file (D1).
+  `packStyles` in `vite.config.ts` embeds the stylesheet once in `app.js` and removes the CSS link and file.
   Keep scratch components outside `src/` to reproduce the same scope numbers.
 - `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
   The build ships the keys once: `packFrench` in `vite.config.ts` bundles the French texts in the order of the English keys.
-- `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help (change `m2-online-help`). A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
+- `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help. A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists
   and `**bold**` only, and last one link `[text](../../<guide>.md#<section>)`. `node scripts/help.mjs` checks them.
@@ -77,5 +76,5 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
 - `scripts/lint.mjs`: no literal text in templates, no `{@html}`, storage only through `prefs.ts`. Fixtures that break each lint are in `test/lint-fixtures/`.
 - `scripts/fixtures-lib.mjs`: the OpenAPI examples and the variants derived from them (link down, stalled, every `paused_by`, every warning, ...).
 - `test/fake/`: the fake API for tests, `installFakeApi()`. Scriptable `fetch` (silence, 503, 504, network error, delay) that fails a test on
-  two requests in flight (I13), and a `WebSocket` that sends state, info and console messages and records the client's frames. A refused
-  upgrade is an `error` event then `close` 1006 with no status, as a browser shows it (F37).
+  two requests in flight, and a `WebSocket` that sends state, info and console messages and records the client's frames. A refused
+  upgrade is an `error` event then `close` 1006 with no status, as a browser shows it.

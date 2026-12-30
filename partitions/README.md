@@ -1,8 +1,7 @@
 # Partition tables
 
 Copied unchanged from upstream `openevse_esp32_firmware` (`min_spiffs.csv` for 4 MB boards,
-`openevse_16mb.csv` for 16 MB boards) so users can OTA-switch between upstream and Nova
-(spec §21.7, design D8 of change `m0-foundations`).
+`openevse_16mb.csv` for 16 MB boards) so users can OTA-switch between upstream and Nova.
 
 Kept only while they cost Nova nothing. Nova owns the `nvs` and `spiffs` (FS) partitions'
 contents; upstream data is not preserved.

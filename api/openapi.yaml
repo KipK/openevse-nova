@@ -6,10 +6,11 @@ info:
     name: GPL-3.0-only
     identifier: GPL-3.0-only
   description: |
-    Local HTTP and WebSocket API of OpenEVSE Nova (OpenSpec change `m1-api-v1`, design D3–D12).
-    It is not compatible with the legacy OpenEVSE WiFi API, by design.
+    Use the local HTTP API to read the charger state, control charging and configure
+    OpenEVSE Nova. Subscribe to `/api/v1/events` over WebSocket for live updates.
+    Nova uses a different API from the legacy OpenEVSE WiFi firmware.
 
-    ## Conventions (D5)
+    ## Conventions
     - Names are snake_case. Numbers are integers in base units, with the unit as a name suffix:
       `_ma` (milliampere), `_mv` (millivolt), `_w` (watt), `_wh` (watt-hour), `_s` (second),
       `_ms` (millisecond), `_ddegc` (tenth of a degree Celsius). There are no floats. Only an input
@@ -30,11 +31,10 @@ info:
       equal to the major.minor of this document's `info.version`.
     - Within v1, responses only grow: new optional fields, new endpoints, new enum values.
       A breaking change uses `/api/v2`.
-    - Response schemas here set `additionalProperties: false` so that contract tests catch drift
-      in this exact version. Clients must still ignore unknown fields and treat an unknown enum
-      value as "unknown".
+    - Response schemas describe this version exactly. For compatibility with later versions,
+      clients must ignore unknown fields and treat unknown enum values as "unknown".
 
-    ## Errors (D4)
+    ## Errors
     Every error body is `{"error": {"code": "<snake_case>", ...params}}` (schema `Error`). There
     is no human-readable message: clients localise from `code`. Each operation lists the codes it
     can return. On any path:
@@ -51,21 +51,16 @@ info:
       its bound), then 429 `locked_out` (lockout, a verification running, or a PIN write
       pending), and only then 400/422. A request without a valid session therefore never
       learns whether its body was well-formed. An input report has its own order, on its route;
-    - any input, however malformed, gets a status and, for an error, a body matching `Error`
-      (scenario "Arbitrary request").
-
-    Scenario "Response matches the contract": the host test suite writes every body it produces
-    to `target/api-samples/<Schema>__<case>.json`, and `api/check.sh` validates each against
-    `#/components/schemas/<Schema>`.
+    - malformed requests also return a body matching the `Error` schema.
 
     **After a 504, re-read `GET /api/v1/state` before retrying; never retry automatically.**
     A 504 means the outcome is unknown, and retries are not neutral: a retried resume may hit
     `too_soon`, a retried pause may undo a resume made meanwhile from elsewhere, and a retried
     temporary limit restarts its duration.
 
-    ## Cross-origin protection (D9)
-    The API is plain HTTP on the LAN (HTTPS is post-v1). Header rules, checked on every request
-    including the WebSocket upgrade:
+    ## Cross-origin protection
+    Nova serves HTTP on the local network. The following header rules apply to every
+    request, including the WebSocket upgrade.
     - `Host`, compared case-insensitively without its port, must be an allowed host name. A
       trailing dot or any other value: 403. The allowed names are exactly:
       - a current IPv4 address of the device;
@@ -84,7 +79,7 @@ info:
       in the `sessionStorage` of the tab that logged in, never in `localStorage`, IndexedDB or a
       cookie. A page under an unsafe name stays at user level only while it never receives the PIN
       and never opens in a tab with a live session: a poisoned UI can capture a PIN typed into it
-      or the token of its tab (design D9 residual; HTTPS is post-v1).
+      or the token of its tab.
     - UI responses (not API responses) carry `Content-Security-Policy: frame-ancestors 'none'`.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
@@ -93,7 +88,7 @@ info:
       those of an open page ignore the Authorization header. An input report shows the input token the
       same way.
 
-    ## Limits (D8)
+    ## Limits
     - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Origin` ≤ 128. `Host`: the raw
       header ≤ 70 bytes and the name without its port ≤ 64 bytes. A header over its bound
       answers 403.
@@ -105,7 +100,7 @@ info:
     - Relay cycling is bounded by the charger itself, not by an API rate limit: no resume within
       30000 ms of a pause, whatever the path (`too_soon`).
 
-    ## Access levels (D10–D12)
+    ## Access levels
     - User level (state, info, events, the ten commands, and reading the schedule) is open on the
       LAN.
     - The input reports need the input token (`POST /api/v1/installer/input-token`), and nothing else
@@ -180,54 +175,54 @@ paths:
               examples:
                 charging_user_limit:
                   $ref: "#/components/examples/StateCharging"
-                  summary: "Scenario: Requested, effective and measured current"
+                  summary: "Requested, effective and measured current"
                   description: User limit 16000 mA, cable cap 20000 mA, controller reports 15800 mA.
                 cable_below_user_limit:
                   $ref: "#/components/examples/StateCableLimited"
-                  summary: "Scenarios: Cable below the user limit; Shedding disabled"
+                  summary: "Cable limits the current below the user setting"
                   description: Cable rating 13000 mA, user limit 16000 mA, installer maximum 32000 mA, shedding disabled; `permitted_ma` is 13000.
                 vehicle_values:
                   $ref: "#/components/examples/StateVehicle"
-                  summary: "Scenario: State of charge (a vehicle limit in force, with the values of the car)"
+                  summary: "Vehicle state of charge with an active session limit"
                 never_observed_measurement:
                   $ref: "#/components/examples/StateFresh"
-                  summary: "Scenario: Nominal voltage (fresh unit, no voltage reading yet) and never-observed measurement"
+                  summary: "Nominal voltage before the first measurement"
                 mode_off:
                   $ref: "#/components/examples/StateModeOff"
-                  summary: "Scenario: Mode Off, after the controller confirmed"
+                  summary: "Controller confirms Off mode"
                 claimed:
                   $ref: "#/components/examples/StateClaimed"
-                  summary: "Scenario: Claim a fresh unit (state after the first PIN)"
+                  summary: "New charger after the first PIN is set"
                 unsaved_decrease:
                   $ref: "#/components/examples/StateUnsavedDecrease"
-                  summary: "Scenario: Storage failure on a decrease (warning shown)"
+                  summary: "Lower limit applied with a storage warning"
                 shedding_active:
                   $ref: "#/components/examples/StateSheddingActive"
-                  summary: "Scenario: Active with a live meter"
+                  summary: "Load shedding with fresh meter readings"
                 shedding_binding:
                   $ref: "#/components/examples/StateSheddingBinding"
-                  summary: "Scenario: Load shedding binds"
+                  summary: "Load shedding limits the charging current"
                 shedding_fallback:
                   $ref: "#/components/examples/StateSheddingFallback"
-                  summary: "Scenarios: Fallback after the feed stopped; Contract carries the new names"
+                  summary: "Load shedding fallback after meter readings stop"
                 limits_stored:
                   $ref: "#/components/examples/StateLimitsStored"
-                  summary: "Scenario: Limits stored by another client"
+                  summary: "Limits stored by another client"
                 shedding_stored:
                   $ref: "#/components/examples/StateSheddingStored"
-                  summary: "Scenario: Shedding stored by another client"
+                  summary: "Load shedding settings saved by another client"
                 solar_holding:
                   $ref: "#/components/examples/StateSolarHolding"
-                  summary: "Scenario: Holding"
+                  summary: "Solar charging during the hold period"
                 solar_no_data:
                   $ref: "#/components/examples/StateSolarNoData"
-                  summary: "Scenario: Meter lost during a charge"
+                  summary: "Meter lost during a charge"
                 solar_waiting:
                   $ref: "#/components/examples/StateSolarWaiting"
-                  summary: "Scenario: Waiting for sun"
+                  summary: "Waiting for sun"
                 waiting_for_slot:
                   $ref: "#/components/examples/StateScheduleWaiting"
-                  summary: "Scenarios: Waiting for the night; Plugged in the evening; Waiting for a slot"
+                  summary: "Waiting for the next scheduled slot"
                 slot_starting:
                   $ref: "#/components/examples/StateScheduleSlotStarting"
                   summary: "The slot just started, the resume dwell runs"
@@ -236,40 +231,40 @@ paths:
                   summary: "Charging in a slot"
                 waiting_next_week:
                   $ref: "#/components/examples/StateScheduleNextWeek"
-                  summary: "Scenario: Tomorrow or later (a slot in a later week)"
+                  summary: "Next scheduled slot in a later week"
                 goal_reached:
                   $ref: "#/components/examples/StateScheduleGoalReached"
-                  summary: "Scenario: Goal reached"
+                  summary: "Goal reached"
                 goal_reached_sun:
                   $ref: "#/components/examples/StateScheduleGoalReachedSun"
-                  summary: "Scenarios: Goal reached in a slot with sun; Sun in a slot with the goal reached"
+                  summary: "Goal reached with solar power available during a slot"
                 goal_reached_waiting_for_sun:
                   $ref: "#/components/examples/StateScheduleGoalReachedNoSun"
-                  summary: "Scenario: Goal reached and the sun decides (waiting)"
+                  summary: "Goal reached and waiting for solar power"
                 time_unknown:
                   $ref: "#/components/examples/StateScheduleTimeUnknown"
-                  summary: "Scenario: Time unknown"
+                  summary: "Time unknown"
                 schedule_off_in_mode_scheduled:
                   $ref: "#/components/examples/StateScheduleOffInModeScheduled"
-                  summary: "Scenarios: Both accepted at once; Schedule off in mode Scheduled"
+                  summary: "Scheduled mode with the schedule disabled"
                 sun_outside_slots:
                   $ref: "#/components/examples/StateScheduleSunOutside"
-                  summary: "Scenario: Sun by day, slot by night"
+                  summary: "Solar charging outside a scheduled slot"
                 sun_outside_slots_waiting:
                   $ref: "#/components/examples/StateScheduleSunOutsideWaiting"
-                  summary: "Scenarios: Sun outside the slots; Outside the slots"
+                  summary: "Waiting outside a scheduled slot"
                 boost_timed:
                   $ref: "#/components/examples/StateBoostTimed"
-                  summary: "Scenarios: Boost at night in mode Solar; Running"
+                  summary: "Timed Boost at night in Solar mode"
                 boost_until_unplug:
                   $ref: "#/components/examples/StateBoostUntilUnplug"
-                  summary: "Scenario: Until unplug"
+                  summary: "Boost until unplugged"
                 boost_in_minimum_off_time:
                   $ref: "#/components/examples/StateBoostStarting"
-                  summary: "Scenario: Just after the end of a slot"
+                  summary: "Boost waiting to start after a slot ends"
                 boost_session_limit_reached:
                   $ref: "#/components/examples/StateBoostLimitReached"
-                  summary: "Scenarios: Session limit during a Boost; Session limit reached during a Boost"
+                  summary: "Session limit reached during Boost"
         "403":
           $ref: "#/components/responses/OriginRejected"
   /api/v1/info:
@@ -287,7 +282,7 @@ paths:
                 $ref: "#/components/schemas/Info"
               examples:
                 version_reported:
-                  summary: "Scenario: Version reported"
+                  summary: "Version reported"
                   value:
                     api_version: "1.1"
                     firmware_version: 0.1.0
@@ -315,7 +310,7 @@ paths:
                     open_pages: [schedule, solar]
                     phases: 3
                 join_failed:
-                  summary: "Scenario: Outcome of a wrong password"
+                  summary: "Outcome of a wrong password"
                   value:
                     api_version: "1.1"
                     firmware_version: 0.1.0
@@ -340,7 +335,7 @@ paths:
                     open_pages: [schedule]
                     phases: null
                 join_succeeded:
-                  summary: "Scenario: Join succeeded"
+                  summary: "Join succeeded"
                   value:
                     api_version: "1.1"
                     firmware_version: 0.1.0
@@ -388,10 +383,10 @@ paths:
                 $ref: "#/components/schemas/SessionHistory"
               examples:
                 two_sessions:
-                  summary: "Scenario: Two sessions"
+                  summary: "Two sessions"
                   value: {started_at_s: [null, 1798459608], charge_time_s: [75, 7510], energy_wh: [120, 12400]}
                 no_session:
-                  summary: "Scenario: No session"
+                  summary: "No session"
                   value: {started_at_s: [], charge_time_s: [], energy_wh: []}
         "403":
           $ref: "#/components/responses/OriginRejected"
@@ -419,10 +414,10 @@ paths:
               $ref: "#/components/schemas/ModeCommand"
             examples:
               mode_off:
-                summary: "Scenarios: Mode Off; User command without a token; Non-browser client"
+                summary: "Select Off mode"
                 description: |
-                  "Non-browser client" sends it with `Host: NOVA-A1B2C3.local` and no Origin;
-                  "CSRF from another site" sends it with `Origin: http://evil.example`.
+                  A command-line client can send `Host: NOVA-A1B2C3.local` without an
+                  `Origin` header. Nova rejects a request with `Origin: http://evil.example`.
                 value:
                   mode: "off"
               invalid_mode:
@@ -430,11 +425,11 @@ paths:
                 value:
                   mode: eco
               mode_solar:
-                summary: "Scenarios: Choose Solar; Mode Solar with the option off"
+                summary: "Select Solar mode"
                 value:
                   mode: solar
               mode_scheduled:
-                summary: "Scenarios: Mode Scheduled with the schedule off; Schedule off"
+                summary: "Select Scheduled mode"
                 value:
                   mode: scheduled
       responses:
@@ -454,12 +449,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorScheduleOff"
               examples:
                 schedule_off:
-                  summary: "Scenarios: Schedule off; Mode Scheduled with the schedule off"
+                  summary: "Scheduled mode requested while the schedule is disabled"
                   value:
                     error:
                       code: schedule_off
                 solar_off:
-                  summary: "Scenario: Mode Solar with the option off"
+                  summary: "Mode Solar with the option off"
                   value:
                     error:
                       code: solar_off
@@ -489,15 +484,15 @@ paths:
               $ref: "#/components/schemas/PermanentLimitCommand"
             examples:
               lower_limit:
-                summary: "Scenario: User lowers the limit during a charge"
+                summary: "User lowers the limit during a charge"
                 value:
                   limit_ma: 10000
               above_installer_max:
-                summary: "Scenario: Limit above the installer maximum (422)"
+                summary: "Limit above the installer maximum (422)"
                 value:
                   limit_ma: 40000
               invalid_misspelled_field:
-                summary: "Scenario: Misspelled field (400)"
+                summary: "Misspelled field (400)"
                 value:
                   limit_a: 10
       responses:
@@ -519,7 +514,7 @@ paths:
                 $ref: "#/components/schemas/ErrorLimitOutOfRange"
               examples:
                 above_installer_max:
-                  summary: "Scenario: Limit above the installer maximum"
+                  summary: "Limit above the installer maximum"
                   value:
                     error:
                       code: limit_out_of_range
@@ -548,7 +543,7 @@ paths:
               $ref: "#/components/schemas/TemporaryLimitCommand"
             examples:
               one_hour:
-                summary: "Scenario: Temporary limit without a clock (409 when the clock is unset)"
+                summary: "Temporary limit without a clock (409 when the clock is unset)"
                 value:
                   limit_ma: 10000
                   duration_s: 3600
@@ -567,7 +562,7 @@ paths:
                 $ref: "#/components/schemas/ErrorClockNotSet"
               examples:
                 clock_not_set:
-                  summary: "Scenario: Temporary limit without a clock"
+                  summary: "Temporary limit without a clock"
                   value:
                     error:
                       code: clock_not_set
@@ -654,7 +649,7 @@ paths:
               $ref: "#/components/schemas/SessionLimitCommand"
             examples:
               ten_kilowatt_hours:
-                summary: "Scenario: Ten kilowatt-hours"
+                summary: "Ten kilowatt-hours"
                 value:
                   energy_wh: 10000
               two_hours:
@@ -662,19 +657,19 @@ paths:
                 value:
                   duration_s: 7200
               too_much_energy:
-                summary: "Scenario: Too much energy (422)"
+                summary: "Too much energy (422)"
                 value:
                   energy_wh: 250000
               invalid_both:
-                summary: "Scenario: Both or neither (400)"
+                summary: "Both a time limit and an energy limit (400)"
                 value:
                   duration_s: 7200
                   energy_wh: 10000
               invalid_neither:
-                summary: "Scenario: Both or neither (400)"
+                summary: "No session limit specified (400)"
                 value: {}
               eighty_percent:
-                summary: "Scenario: Eighty percent"
+                summary: "Eighty percent"
                 value:
                   soc_pct: 80
               two_hundred_km:
@@ -686,7 +681,7 @@ paths:
                 value:
                   range_mi: 200
               invalid_two_ranges:
-                summary: "Scenario: Both or neither (400)"
+                summary: "Range specified in both kilometres and miles (400)"
                 value:
                   range_km: 200
                   range_mi: 200
@@ -705,7 +700,7 @@ paths:
                 $ref: "#/components/schemas/ErrorVehicleValueUnavailable"
               examples:
                 vehicle_value_unavailable:
-                  summary: "Scenario: Value not available"
+                  summary: "Value not available"
                   value:
                     error:
                       code: vehicle_value_unavailable
@@ -725,7 +720,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorRangeOutOfRange"
               examples:
                 energy_out_of_range:
-                  summary: "Scenario: Too much energy"
+                  summary: "Too much energy"
                   value:
                     error:
                       code: energy_out_of_range
@@ -853,13 +848,13 @@ paths:
                   - $ref: "#/components/schemas/ErrorTooSoon"
               examples:
                 gate_closed:
-                  summary: "Scenario: Resume with a closed gate"
+                  summary: "Resume with a closed gate"
                   value:
                     error:
                       code: gate_closed
                       gates: [heartbeat_unavailable]
                 too_soon:
-                  summary: "Scenario: Resume too soon after a pause (pause, then resume 10 s later)"
+                  summary: "Resume too soon after a pause (pause, then resume 10 s later)"
                   value:
                     error:
                       code: too_soon
@@ -905,15 +900,15 @@ paths:
               $ref: "#/components/schemas/BoostCommand"
             examples:
               two_hours:
-                summary: "Scenario: Two hours"
+                summary: "Two hours"
                 value:
                   duration_s: 7200
               until_unplug:
-                summary: "Scenario: Until unplug"
+                summary: "Boost until unplugged"
                 value:
                   duration_s: null
               too_short:
-                summary: "Scenario: Duration out of range (422)"
+                summary: "Duration out of range (422)"
                 value:
                   duration_s: 300
               invalid_missing:
@@ -938,7 +933,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorBoostNotNeeded"
               examples:
                 boost_not_needed:
-                  summary: "Scenario: Mode Normal"
+                  summary: "Mode Normal"
                   value:
                     error:
                       code: boost_not_needed
@@ -948,13 +943,13 @@ paths:
                     error:
                       code: mode_off
                 gate_closed:
-                  summary: "Scenario: Heartbeat unavailable"
+                  summary: "Heartbeat unavailable"
                   value:
                     error:
                       code: gate_closed
                       gates: [heartbeat_unavailable]
                 behind_load_shedding:
-                  summary: "Scenario: Sent again behind load shedding"
+                  summary: "Boost requested again while load shedding is active"
                   value:
                     error:
                       code: gate_closed
@@ -976,7 +971,7 @@ paths:
                 $ref: "#/components/schemas/ErrorDurationOutOfRange"
               examples:
                 duration_out_of_range:
-                  summary: "Scenario: Duration out of range"
+                  summary: "Duration out of range"
                   value:
                     error:
                       code: duration_out_of_range
@@ -1033,7 +1028,7 @@ paths:
                   summary: "Never set, or cleared"
                   value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null}
                 two_slots:
-                  summary: "Scenario: Two slots"
+                  summary: "Two slots"
                   value:
                     enabled: true
                     slots:
@@ -1072,7 +1067,7 @@ paths:
         stored. It is written to flash within 30 s, so a restart or a power cut in between loses
         it; a failed write raises `settings_not_saved`. While `enabled` is true it needs at least one slot and a time zone. Refused with 409
         `schedule_mode_active` when it turns the schedule off while the mode is Scheduled. It needs
-        an installer session only while the page `schedule` is not open. "Clear the schedule" is this request with every field at its default.
+        an installer session only while the page `schedule` is not open. To clear the schedule, set every field to its default value.
       security:
         - {}
         - bearerAuth: []
@@ -1084,7 +1079,7 @@ paths:
               $ref: "#/components/schemas/ScheduleUpdate"
             examples:
               two_slots:
-                summary: "Scenario: Two slots"
+                summary: "Two slots"
                 value:
                   enabled: true
                   slots:
@@ -1101,10 +1096,10 @@ paths:
                       start: {month: 3, week: 5, weekday: 7, minute: 120}
                       end: {month: 10, week: 5, weekday: 7, minute: 180}
               cleared:
-                summary: "Scenario: Cleared"
+                summary: "Cleared"
                 value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null}
               on_without_time_zone:
-                summary: "Scenario: On without a time zone (422)"
+                summary: "On without a time zone (422)"
                 value:
                   enabled: true
                   slots:
@@ -1114,7 +1109,7 @@ paths:
                   random_start_min: 0
                   time_zone: null
               seventh_slot:
-                summary: "Scenario: Seventh slot (422)"
+                summary: "Seventh slot (422)"
                 value:
                   enabled: false
                   slots:
@@ -1141,7 +1136,7 @@ paths:
                 $ref: "#/components/schemas/Schedule"
               examples:
                 cleared:
-                  summary: "Scenario: Cleared"
+                  summary: "Cleared"
                   value: {enabled: false, slots: [], sun_outside: false, goal_wh: null, random_start_min: 0, time_zone: null}
         "400":
           $ref: "#/components/responses/InvalidBody"
@@ -1161,12 +1156,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorRecoveryRequired"
               examples:
                 schedule_mode_active:
-                  summary: "Scenario: Turned off in mode Scheduled"
+                  summary: "Turned off in mode Scheduled"
                   value:
                     error:
                       code: schedule_mode_active
                 lost_credentials:
-                  summary: "Scenario: Lost credentials"
+                  summary: "Lost credentials"
                   value:
                     error:
                       code: recovery_required
@@ -1187,7 +1182,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 seventh_slot:
-                  summary: "Scenario: Seventh slot"
+                  summary: "Seventh slot"
                   value:
                     error:
                       code: invalid_field
@@ -1195,7 +1190,7 @@ paths:
                       min: 0
                       max: 6
                 on_without_time_zone:
-                  summary: "Scenario: On without a time zone"
+                  summary: "On without a time zone"
                   value:
                     error:
                       code: invalid_field
@@ -1209,7 +1204,7 @@ paths:
                       min: 1000
                       max: 200000
                 random_start_too_long:
-                  summary: "Scenario: Random start too long"
+                  summary: "Random start too long"
                   value:
                     error:
                       code: invalid_field
@@ -1290,7 +1285,7 @@ paths:
                 $ref: "#/components/schemas/ErrorTooManyClients"
               examples:
                 fifth_client:
-                  summary: "Scenario: Fifth client"
+                  summary: "Fifth client"
                   value:
                     error:
                       code: too_many_clients
@@ -1319,7 +1314,7 @@ paths:
               $ref: "#/components/schemas/LoginRequest"
             examples:
               login:
-                summary: "Scenarios: Third login; Fifth wrong PIN (with a wrong PIN)"
+                summary: "Sign in with the installer PIN"
                 value:
                   pin: "482916"
       responses:
@@ -1331,7 +1326,7 @@ paths:
                 $ref: "#/components/schemas/LoginResult"
               examples:
                 third_login:
-                  summary: "Scenario: Third login (the oldest session is revoked)"
+                  summary: "Third login (the oldest session is revoked)"
                   value:
                     token: 3f9c2a7be41d08c56a1e9b7f20d4c831
                     idle_timeout_s: 600
@@ -1371,14 +1366,14 @@ paths:
         $ref: "#/components/requestBodies/Empty"
       responses:
         "200":
-          description: "Scenario: Logout. The token gets 401 afterwards."
+          description: The session has ended. Further requests that require this token return 401.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Empty"
               examples:
                 logout:
-                  summary: "Scenario: Logout"
+                  summary: "Logout"
                   value: {}
         "400":
           $ref: "#/components/responses/InvalidBody"
@@ -1418,16 +1413,16 @@ paths:
               $ref: "#/components/schemas/PinRequest"
             examples:
               claim:
-                summary: "Scenarios: Claim a fresh unit; Concurrent claims; Claim attempt on a claimed unit; Claim on a unit with lost credentials"
+                summary: "Set the first installer PIN"
                 value:
                   new_pin: "482916"
               change:
-                summary: "Scenario: Change with a stolen token (wrong current_pin)"
+                summary: "Incorrect current PIN"
                 value:
                   new_pin: "739105"
                   current_pin: "000000"
               too_short:
-                summary: "Scenario: PIN too short (422)"
+                summary: "PIN too short (422)"
                 value:
                   new_pin: "4829"
       responses:
@@ -1439,7 +1434,7 @@ paths:
                 $ref: "#/components/schemas/Empty"
               examples:
                 claimed:
-                  summary: "Scenario: Claim a fresh unit"
+                  summary: "Claim a fresh unit"
                   value: {}
         "400":
           $ref: "#/components/responses/InvalidBody"
@@ -1456,12 +1451,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorWrongPin"
               examples:
                 claimed_no_session:
-                  summary: "Scenario: Claim attempt on a claimed unit"
+                  summary: "Claim attempt on a claimed unit"
                   value:
                     error:
                       code: unauthorized
                 stolen_token:
-                  summary: "Scenario: Change with a stolen token"
+                  summary: "Incorrect current PIN"
                   value:
                     error:
                       code: wrong_pin
@@ -1477,12 +1472,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorRecoveryRequired"
               examples:
                 concurrent_claims:
-                  summary: "Scenario: Concurrent claims (the second request)"
+                  summary: "Concurrent claims (the second request)"
                   value:
                     error:
                       code: pin_already_set
                 lost_credentials:
-                  summary: "Scenario: Claim on a unit with lost credentials"
+                  summary: "Claim on a unit with lost credentials"
                   value:
                     error:
                       code: recovery_required
@@ -1498,7 +1493,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 too_short:
-                  summary: "Scenario: PIN too short"
+                  summary: "PIN too short"
                   value:
                     error:
                       code: invalid_field
@@ -1549,17 +1544,17 @@ paths:
               $ref: "#/components/schemas/InstallerAccessUpdate"
             examples:
               two_pages:
-                summary: "Scenario: Two pages opened"
+                summary: "Two pages opened"
                 value:
                   open_pages: [schedule, solar]
                   current_pin: "482916"
               stolen_token:
-                summary: "Scenario: Stolen token (401 wrong_pin)"
+                summary: "Incorrect PIN (401 wrong_pin)"
                 value:
                   open_pages: [schedule, firmware]
                   current_pin: "000000"
               never_open:
-                summary: "Scenario: Page that cannot be opened (422)"
+                summary: "Page that cannot be opened (422)"
                 value:
                   open_pages: [electrical]
                   current_pin: "482916"
@@ -1572,7 +1567,7 @@ paths:
                 $ref: "#/components/schemas/Empty"
               examples:
                 stored:
-                  summary: "Scenario: Two pages opened"
+                  summary: "Two pages opened"
                   value: {}
         "400":
           $ref: "#/components/responses/InvalidBody"
@@ -1589,7 +1584,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorWrongPin"
               examples:
                 stolen_token:
-                  summary: "Scenario: Stolen token"
+                  summary: "Incorrect PIN"
                   value:
                     error:
                       code: wrong_pin
@@ -1609,7 +1604,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 never_open:
-                  summary: "Scenario: Page that cannot be opened"
+                  summary: "Page that cannot be opened"
                   value:
                     error:
                       code: invalid_field
@@ -1657,7 +1652,7 @@ paths:
                 $ref: "#/components/schemas/InputTokenStatus"
               examples:
                 configured:
-                  summary: "Scenario: Lost issue response (a token is stored, replace it)"
+                  summary: "Lost issue response (a token is stored, replace it)"
                   value:
                     configured: true
                 none:
@@ -1697,12 +1692,12 @@ paths:
                   action: issue
                   current_pin: "482916"
               revoke:
-                summary: "Scenario: Revocation during charging"
+                summary: "Revocation during charging"
                 value:
                   action: revoke
                   current_pin: "482916"
               stolen_session:
-                summary: "Scenario: Stolen session (401 wrong_pin)"
+                summary: "Incorrect PIN (401 wrong_pin)"
                 value:
                   action: issue
                   current_pin: "000000"
@@ -1739,7 +1734,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorWrongPin"
               examples:
                 stolen_session:
-                  summary: "Scenario: Stolen session"
+                  summary: "Incorrect PIN"
                   value:
                     error:
                       code: wrong_pin
@@ -1780,12 +1775,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
-                  summary: "Scenario: Busy or failed write"
+                  summary: "Token change could not be saved"
                   value:
                     error:
                       code: storage_error
                 busy:
-                  summary: "Scenario: Busy or failed write"
+                  summary: "Charger busy"
                   value:
                     error:
                       code: busy
@@ -1817,17 +1812,17 @@ paths:
               $ref: "#/components/schemas/InputMeasurements"
             examples:
               export:
-                summary: "Scenario: An independent feed"
+                summary: "An independent feed"
                 value:
                   grid_power_w: -2300
               decimals:
-                summary: "Scenario: Units in diagnostics"
+                summary: "Units in diagnostics"
                 value:
                   grid_current_l2_a: -12.5
                   grid_voltage_v: 231.4
                   battery_power_w: -800
               lost:
-                summary: "Scenario: Lost grid feed"
+                summary: "Lost grid feed"
                 value:
                   grid_power_w: null
       responses:
@@ -1868,17 +1863,17 @@ paths:
               $ref: "#/components/schemas/InputVehicle"
             examples:
               two_values:
-                summary: "Scenario: Two values in one report"
+                summary: "Two values in one report"
                 value:
                   soc_pct: 62
                   range_km: 285
               display:
-                summary: "Scenario: Display limit"
+                summary: "Display limit"
                 value:
                   charge_limit_pct: 85
                   charge_time_left_s: 3600
               lost:
-                summary: "Scenario: An HTTP sender loses SOC"
+                summary: "An HTTP sender loses SOC"
                 value:
                   soc_pct: null
       responses:
@@ -1916,7 +1911,7 @@ paths:
                 $ref: "#/components/schemas/InstallerLimits"
               examples:
                 commissioned:
-                  summary: "Scenario: Read the limits (three-phase unit)"
+                  summary: "Read the limits (three-phase unit)"
                   value:
                     max_current_ma: 32000
                     phases: 3
@@ -1924,7 +1919,7 @@ paths:
                     saved: true
                     apply_pending: false
                 defaulted_phases:
-                  summary: "Scenario: Defaulted phase count (the installer record is unreadable)"
+                  summary: "Defaulted phase count (the installer record is unreadable)"
                   value:
                     max_current_ma: null
                     phases: 1
@@ -1940,7 +1935,7 @@ paths:
                     saved: true
                     apply_pending: false
         "401":
-          description: "Scenario: Installer resource without a token. Also an expired, revoked or unknown token (Idle expiry, Logout)."
+          description: The installer token is missing, expired, revoked or unknown.
           headers:
             WWW-Authenticate:
               $ref: "#/components/headers/WWW-Authenticate"
@@ -1950,7 +1945,7 @@ paths:
                 $ref: "#/components/schemas/ErrorUnauthorized"
               examples:
                 no_token:
-                  summary: "Scenarios: Installer resource without a token; Idle expiry; Logout"
+                  summary: "Missing or invalid installer token"
                   value:
                     error:
                       code: unauthorized
@@ -1997,32 +1992,32 @@ paths:
               $ref: "#/components/schemas/InstallerLimitsUpdate"
             examples:
               lower:
-                summary: "Scenarios: Installer lowers the maximum through the API; Storage failure on a decrease; Two PUTs with a stalled core (second PUT)"
+                summary: "Reduce the single-phase limit to 16 A"
                 value:
                   max_current_ma: 16000
                   phases: 1
               commission:
-                summary: "Scenarios: Commissioning sets the running limit; Two PUTs with a stalled core (first PUT); Storage failure on an increase"
+                summary: "Set a three-phase limit of 32 A"
                 value:
                   max_current_ma: 32000
                   phases: 3
               above_unsaved_decrease:
-                summary: "Scenario: Failed write above an unsaved decrease"
+                summary: "Failed write above an unsaved decrease"
                 value:
                   max_current_ma: 24000
                   phases: 1
               three_phase_before_the_mark:
-                summary: "Scenario: Three-phase before the image mark (200 on a unit with a readable installer record)"
+                summary: "Three-phase limit with readable settings before firmware confirmation"
                 value:
                   max_current_ma: 16000
                   phases: 3
               out_of_range_too_high:
-                summary: "Scenario: Invalid installer value (422)"
+                summary: "Invalid installer value (422)"
                 value:
                   max_current_ma: 100000
                   phases: 1
               phases_not_1_or_3:
-                summary: "Scenario: Invalid phase count (422)"
+                summary: "Invalid phase count (422)"
                 value:
                   max_current_ma: 32000
                   phases: 2
@@ -2035,7 +2030,7 @@ paths:
                 $ref: "#/components/schemas/InstallerLimits"
               examples:
                 lowered:
-                  summary: "Scenarios: Installer lowers the maximum through the API; Two PUTs with a stalled core (second PUT)"
+                  summary: "Lower installer limit applied"
                   value:
                     max_current_ma: 16000
                     phases: 1
@@ -2043,7 +2038,7 @@ paths:
                     saved: true
                     apply_pending: false
                 commissioned:
-                  summary: "Scenario: Commissioning sets the running limit"
+                  summary: "Commissioning sets the running limit"
                   value:
                     max_current_ma: 32000
                     phases: 3
@@ -2051,7 +2046,7 @@ paths:
                     saved: true
                     apply_pending: false
                 unsaved_decrease:
-                  summary: "Scenarios: Storage failure on a decrease; Unsaved decrease while an older value is in flight"
+                  summary: "Lower limit in effect but not yet saved"
                   value:
                     max_current_ma: 16000
                     phases: 1
@@ -2078,7 +2073,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
               examples:
                 image_not_confirmed:
-                  summary: "Scenario: Unreadable record before the image mark"
+                  summary: "Unreadable settings before firmware confirmation"
                   value:
                     error:
                       code: image_not_confirmed
@@ -2101,7 +2096,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 invalid_value:
-                  summary: "Scenario: Invalid installer value"
+                  summary: "Invalid installer value"
                   value:
                     error:
                       code: invalid_field
@@ -2109,7 +2104,7 @@ paths:
                       min: 6000
                       max: 80000
                 invalid_phases:
-                  summary: "Scenario: Invalid phase count"
+                  summary: "Invalid phase count"
                   value:
                     error:
                       code: invalid_field
@@ -2128,7 +2123,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 increase:
-                  summary: "Scenarios: Storage failure on an increase; Failed write above an unsaved decrease"
+                  summary: "Failed to save a higher limit"
                   value:
                     error:
                       code: storage_error
@@ -2149,7 +2144,7 @@ paths:
                 $ref: "#/components/schemas/ErrorStoredApplyPending"
               examples:
                 stalled_core:
-                  summary: "Scenario: Two PUTs with a stalled core (first PUT)"
+                  summary: "Limit saved but application still pending"
                   value:
                     error:
                       code: stored_apply_pending
@@ -2176,14 +2171,14 @@ paths:
                 $ref: "#/components/schemas/InstallerEnergy"
               examples:
                 read:
-                  summary: "Scenario: Read before an import (three phases, no open session)"
+                  summary: "Read before an import (three phases, no open session)"
                   value:
                     total_wh: 0
                     import_allowed: true
                     controller_total_wh: 400000
                     import_wh: 1200000
                 link_down:
-                  summary: "Scenario: Link down"
+                  summary: "Link down"
                   value:
                     total_wh: 1235000
                     import_allowed: false
@@ -2220,7 +2215,7 @@ paths:
               $ref: "#/components/schemas/EnergyImportRequest"
             examples:
               import:
-                summary: "Scenario: Import"
+                summary: "Import"
                 value:
                   controller_total_wh: 400000
       responses:
@@ -2232,7 +2227,7 @@ paths:
                 $ref: "#/components/schemas/EnergyTotal"
               examples:
                 imported:
-                  summary: "Scenario: Import"
+                  summary: "Import"
                   value:
                     total_wh: 400000
         "400":
@@ -2255,17 +2250,17 @@ paths:
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
               examples:
                 import_not_allowed:
-                  summary: "Scenario: Second import"
+                  summary: "Second import"
                   value:
                     error:
                       code: import_not_allowed
                 session_changing:
-                  summary: "Scenario: Import during an unplug"
+                  summary: "Import during an unplug"
                   value:
                     error:
                       code: session_changing
                 image_not_confirmed:
-                  summary: "Scenario: Import before the image mark"
+                  summary: "Import before firmware confirmation"
                   value:
                     error:
                       code: image_not_confirmed
@@ -2335,7 +2330,7 @@ paths:
               $ref: "#/components/schemas/EnergyResetRequest"
             examples:
               reset:
-                summary: "Scenario: Confirmed reset"
+                summary: "Confirmed reset"
                 value:
                   confirm: energy-reset
       responses:
@@ -2347,7 +2342,7 @@ paths:
                 $ref: "#/components/schemas/EnergyTotal"
               examples:
                 reset:
-                  summary: "Scenario: Confirmed reset"
+                  summary: "Confirmed reset"
                   value:
                     total_wh: 0
         "400":
@@ -2460,25 +2455,25 @@ paths:
               $ref: "#/components/schemas/InstallerSystemUpdate"
             examples:
               network_kept:
-                summary: "Scenario: Wi-Fi network kept (a PUT has no Wi-Fi field)"
+                summary: "Wi-Fi network kept (a PUT has no Wi-Fi field)"
                 value:
                   hostname: nova-garage
                   sntp_server: pool.ntp.org
               invalid_wifi_fields:
-                summary: "Scenario: Wi-Fi fields refused (400, the PUT document has no Wi-Fi field)"
+                summary: "Wi-Fi fields refused (400, the PUT document has no Wi-Fi field)"
                 value:
                   hostname: nova-garage
                   wifi_ssid: home
                   wifi_psk: correct horse
                   sntp_server: pool.ntp.org
               invalid_extra_names:
-                summary: "Scenario: Extra host names stored (400, they have their own resource)"
+                summary: "Extra host names rejected here (400, use PUT /api/v1/installer/host-names)"
                 value:
                   hostname: nova-garage
                   extra_host_names: [nova.lan]
                   sntp_server: pool.ntp.org
               invalid_voltage:
-                summary: "Scenario: Host name and voltage (400)"
+                summary: "Host name and voltage (400)"
                 value:
                   nominal_voltage_mv: 230000
                   hostname: nova-garage
@@ -2497,7 +2492,7 @@ paths:
                 $ref: "#/components/schemas/RestartRequired"
               examples:
                 kept:
-                  summary: "Scenario: Wi-Fi network kept"
+                  summary: "Wi-Fi network kept"
                   value:
                     restart_required: true
         "400":
@@ -2510,7 +2505,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidBody"
               examples:
                 wifi_fields_refused:
-                  summary: "Scenario: Wi-Fi fields refused"
+                  summary: "Wi-Fi fields refused"
                   value:
                     error:
                       code: invalid_body
@@ -2577,7 +2572,7 @@ paths:
                 $ref: "#/components/schemas/InstallerVoltage"
               examples:
                 stored:
-                  summary: "Scenario: Voltage stored (GET after the PUT)"
+                  summary: "Voltage stored (GET after the PUT)"
                   value: {nominal_voltage_mv: 240000}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -2602,10 +2597,10 @@ paths:
               $ref: "#/components/schemas/InstallerVoltageUpdate"
             examples:
               stored:
-                summary: "Scenario: Voltage stored"
+                summary: "Voltage stored"
                 value: {nominal_voltage_mv: 240000}
               out_of_range:
-                summary: "Scenario: Out of range (422)"
+                summary: "Out of range (422)"
                 value: {nominal_voltage_mv: 400000}
       responses:
         "200":
@@ -2616,7 +2611,7 @@ paths:
                 $ref: "#/components/schemas/RestartRequired"
               examples:
                 stored:
-                  summary: "Scenario: Voltage stored"
+                  summary: "Voltage stored"
                   value:
                     restart_required: true
         "400":
@@ -2639,7 +2634,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 out_of_range:
-                  summary: "Scenario: Out of range"
+                  summary: "Out of range"
                   value:
                     error:
                       code: invalid_field
@@ -2685,7 +2680,7 @@ paths:
                 $ref: "#/components/schemas/InstallerHostNames"
               examples:
                 stored:
-                  summary: "Scenario: Names stored (GET after the PUT)"
+                  summary: "Names stored (GET after the PUT)"
                   value: {extra_host_names: [nova.lan, evse.example.org]}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -2711,13 +2706,13 @@ paths:
               $ref: "#/components/schemas/InstallerHostNamesUpdate"
             examples:
               stored:
-                summary: "Scenario: Names stored"
+                summary: "Names stored"
                 value: {extra_host_names: [nova.lan, evse.example.org]}
               loopback:
-                summary: "Scenario: Loopback extra host name (422)"
+                summary: "Loopback extra host name (422)"
                 value: {extra_host_names: [localhost]}
               invalid_too_many:
-                summary: "Scenario: Too many extra host names (400, schema-level)"
+                summary: "Too many extra host names (400, schema-level)"
                 value: {extra_host_names: [a.lan, b.lan, c.lan, d.lan, e.lan]}
       responses:
         "200":
@@ -2728,7 +2723,7 @@ paths:
                 $ref: "#/components/schemas/RestartRequired"
               examples:
                 stored:
-                  summary: "Scenario: Names stored"
+                  summary: "Names stored"
                   value:
                     restart_required: true
         "400":
@@ -2751,7 +2746,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 loopback:
-                  summary: "Scenario: Loopback extra host name"
+                  summary: "Loopback extra host name"
                   value:
                     error:
                       code: invalid_field
@@ -2800,7 +2795,7 @@ paths:
                 $ref: "#/components/schemas/InstallerLed"
               examples:
                 stored:
-                  summary: "Scenario: Stored and applied (GET after the PUT)"
+                  summary: "Stored and applied (GET after the PUT)"
                   value: {brightness_pct: 20, rest_brightness_pct: 5, rest_delay_s: 120}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -2827,10 +2822,10 @@ paths:
               $ref: "#/components/schemas/InstallerLedUpdate"
             examples:
               stored:
-                summary: "Scenario: Stored and applied"
+                summary: "Stored and applied"
                 value: {brightness_pct: 20, rest_brightness_pct: 5, rest_delay_s: 120}
               out_of_range:
-                summary: "Scenario: Out of range (422)"
+                summary: "Out of range (422)"
                 value: {brightness_pct: 101, rest_brightness_pct: 0, rest_delay_s: 60}
       responses:
         "200":
@@ -2841,7 +2836,7 @@ paths:
                 $ref: "#/components/schemas/InstallerLed"
               examples:
                 stored:
-                  summary: "Scenario: Stored and applied"
+                  summary: "Stored and applied"
                   value: {brightness_pct: 20, rest_brightness_pct: 5, rest_delay_s: 120}
         "400":
           $ref: "#/components/responses/InvalidBody"
@@ -2863,7 +2858,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 brightness:
-                  summary: "Scenario: Out of range"
+                  summary: "Out of range"
                   value:
                     error:
                       code: invalid_field
@@ -2883,7 +2878,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
-                  summary: "Scenario: Storage failure"
+                  summary: "Storage failure"
                   value:
                     error:
                       code: storage_error
@@ -2916,7 +2911,7 @@ paths:
                 $ref: "#/components/schemas/InstallerDisplayText"
               examples:
                 stored:
-                  summary: "Scenario: Stored and applied (GET after the PUT)"
+                  summary: "Stored and applied (GET after the PUT)"
                   value: {display_text: fr, off_at_rest: true}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -2942,10 +2937,10 @@ paths:
               $ref: "#/components/schemas/InstallerDisplayTextUpdate"
             examples:
               stored:
-                summary: "Scenario: Stored and applied"
+                summary: "Stored and applied"
                 value: {display_text: fr, off_at_rest: true}
               unknown:
-                summary: "Scenario: Unknown language (422)"
+                summary: "Unknown language (422)"
                 value: {display_text: de, off_at_rest: true}
       responses:
         "200":
@@ -2956,7 +2951,7 @@ paths:
                 $ref: "#/components/schemas/InstallerDisplayText"
               examples:
                 stored:
-                  summary: "Scenario: Stored and applied"
+                  summary: "Stored and applied"
                   value: {display_text: fr, off_at_rest: true}
         "400":
           $ref: "#/components/responses/InvalidBody"
@@ -2978,7 +2973,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 unknown:
-                  summary: "Scenario: Unknown language"
+                  summary: "Unknown language"
                   value:
                     error:
                       code: invalid_field
@@ -2996,7 +2991,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
-                  summary: "Scenario: Storage failure"
+                  summary: "Storage failure"
                   value:
                     error:
                       code: storage_error
@@ -3026,7 +3021,7 @@ paths:
                 $ref: "#/components/schemas/InstallerMqtt"
               examples:
                 commands_refused:
-                  summary: "Scenario: Access rules of the broker"
+                  summary: "Access rules of the broker"
                   value:
                     enabled: true
                     host: broker.lan
@@ -3049,7 +3044,7 @@ paths:
                         unknown_topic: 0
                         oversized: 0
                 rules_corrected:
-                  summary: "Scenario: Rules corrected"
+                  summary: "Rules corrected"
                   value:
                     enabled: true
                     host: broker.lan
@@ -3072,7 +3067,7 @@ paths:
                         unknown_topic: 0
                         oversized: 0
                 password_stored:
-                  summary: "Scenario: Read with a password stored"
+                  summary: "Read with a password stored"
                   value:
                     enabled: true
                     host: broker.lan
@@ -3095,7 +3090,7 @@ paths:
                         unknown_topic: 0
                         oversized: 0
                 yielded:
-                  summary: "Scenario: Status during an upload"
+                  summary: "Status during an upload"
                   value:
                     enabled: true
                     host: broker.lan
@@ -3198,7 +3193,7 @@ paths:
               $ref: "#/components/schemas/InstallerMqttUpdate"
             examples:
               password_kept:
-                summary: "Scenario: Password kept, Options omitted"
+                summary: "Password kept, Options omitted"
                 value:
                   enabled: true
                   host: broker.lan
@@ -3208,7 +3203,7 @@ paths:
                   user: nova
                   base_topic: nova/garage
               other_broker_without_password:
-                summary: "Scenario: Another broker without the password (422)"
+                summary: "Another broker without the password (422)"
                 value:
                   enabled: true
                   host: other.lan
@@ -3218,7 +3213,7 @@ paths:
                   user: nova
                   base_topic: nova/garage
               options_stored:
-                summary: "Scenario: Options stored"
+                summary: "Options stored"
                 value:
                   enabled: true
                   host: broker.lan
@@ -3230,7 +3225,7 @@ paths:
                   home_assistant: true
                   accept_commands: false
               commands_without_home_assistant:
-                summary: "Scenario: Commands without Home Assistant"
+                summary: "Commands without Home Assistant"
                 value:
                   enabled: true
                   host: broker.lan
@@ -3253,7 +3248,7 @@ paths:
                   password: hunter2-broker
                   base_topic: nova/garage
               kept_password_without_user:
-                summary: "Scenario: Kept password without a user (422)"
+                summary: "Kept password without a user (422)"
                 value:
                   enabled: true
                   host: broker.lan
@@ -3263,7 +3258,7 @@ paths:
                   user: ""
                   base_topic: nova/garage
               base_topic_above_topic:
-                summary: "Scenario: Base topic above a stored topic (422, `home/meter/power` is stored)"
+                summary: "Base topic above a stored topic (422, `home/meter/power` is stored)"
                 value:
                   enabled: true
                   host: broker.lan
@@ -3273,7 +3268,7 @@ paths:
                   user: nova
                   base_topic: home/meter
               invalid_topic_field:
-                summary: "Scenario: Topics sent to the MQTT resource (400)"
+                summary: "Topics sent to the MQTT resource (400)"
                 value:
                   enabled: true
                   host: broker.lan
@@ -3292,7 +3287,7 @@ paths:
                 $ref: "#/components/schemas/InstallerMqtt"
               examples:
                 password_kept:
-                  summary: "Scenario: Password kept"
+                  summary: "Password kept"
                   value:
                     enabled: true
                     host: broker.lan
@@ -3324,7 +3319,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidBody"
               examples:
                 invalid_body:
-                  summary: "Scenario: Topics sent to the MQTT resource"
+                  summary: "Topics sent to the MQTT resource"
                   value:
                     error:
                       code: invalid_body
@@ -3343,7 +3338,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
               examples:
                 image_not_confirmed:
-                  summary: "Scenario: Before the image mark"
+                  summary: "Firmware not yet confirmed"
                   value:
                     error:
                       code: image_not_confirmed
@@ -3364,19 +3359,19 @@ paths:
                   - $ref: "#/components/schemas/ErrorTextsTooLong"
               examples:
                 texts_too_long:
-                  summary: "Scenario: Connection texts too long for the stored topics"
+                  summary: "Connection texts too long for the stored topics"
                   value:
                     error:
                       code: texts_too_long
                       over_bytes: 98
                 kept_password_without_user:
-                  summary: "Scenario: Kept password without a user"
+                  summary: "Kept password without a user"
                   value:
                     error:
                       code: invalid_field
                       field: password
                 base_topic_above_topic:
-                  summary: "Scenario: Base topic above a stored topic"
+                  summary: "Base topic above a stored topic"
                   value:
                     error:
                       code: invalid_field
@@ -3428,7 +3423,7 @@ paths:
                 $ref: "#/components/schemas/InstallerMeasurements"
               examples:
                 reading_with_age:
-                  summary: "Scenario: Reading shown with its age"
+                  summary: "Reading shown with its age"
                   value:
                     grid_power_topic: meter/power
                     grid_current_l1_topic: meter/l1
@@ -3451,7 +3446,7 @@ paths:
                       battery_power: null
                       solar_power: null
                 retained_reading:
-                  summary: "Scenario: Retained reading marked"
+                  summary: "Retained reading marked"
                   value:
                     grid_power_topic: meter/power
                     grid_current_l1_topic: meter/l1
@@ -3474,7 +3469,7 @@ paths:
                       battery_power: null
                       solar_power: null
                 http_inputs:
-                  summary: "Scenario: Different sources"
+                  summary: "Different sources"
                   value:
                     grid_power_topic: ""
                     grid_current_l1_topic: ""
@@ -3497,7 +3492,7 @@ paths:
                       battery_power: null
                       solar_power: null
                 dynamic_power_limit:
-                  summary: "Scenario: Dynamic power limit reading"
+                  summary: "Dynamic power limit reading"
                   value:
                     grid_power_topic: meter/power
                     grid_current_l1_topic: meter/l1
@@ -3520,7 +3515,7 @@ paths:
                       battery_power: null
                       solar_power: null
                 yielded:
-                  summary: "Scenario: Measurements during an upload"
+                  summary: "Measurements during an upload"
                   value:
                     grid_power_topic: meter/power
                     grid_current_l1_topic: meter/l1
@@ -3599,7 +3594,7 @@ paths:
               $ref: "#/components/schemas/InstallerMeasurementsUpdate"
             examples:
               topic_stored:
-                summary: "Scenario: Topic stored"
+                summary: "Topic stored"
                 value:
                   grid_power_topic: home/meter/power
                   grid_current_l1_topic: meter/l1
@@ -3608,7 +3603,7 @@ paths:
                   grid_voltage_topic: meter/volts
                   use_retained: false
               power_limit_topic_omitted:
-                summary: "Scenario: Topic omitted in a PUT (no `grid_power_limit_topic` field, the stored one is kept)"
+                summary: "Topic omitted in a PUT (no `grid_power_limit_topic` field, the stored one is kept)"
                 value:
                   grid_power_topic: meter/power
                   grid_current_l1_topic: meter/l1
@@ -3617,7 +3612,7 @@ paths:
                   grid_voltage_topic: meter/volts
                   use_retained: false
               retained_option_omitted:
-                summary: "Scenario: Retained option omitted (no `use_retained` field, stored `false`)"
+                summary: "Retained option omitted (no `use_retained` field, stored `false`)"
                 value:
                   grid_power_topic: meter/power
                   grid_current_l1_topic: meter/l1
@@ -3626,7 +3621,7 @@ paths:
                   grid_voltage_topic: meter/volts
                   grid_power_limit_topic: ""
               http_inputs:
-                summary: "Scenario: Different sources"
+                summary: "Different sources"
                 value:
                   grid_power_topic: ""
                   grid_current_l1_topic: ""
@@ -3635,7 +3630,7 @@ paths:
                   grid_voltage_topic: meter/v
                   http_inputs: [grid_power, grid_current_l1]
               topic_with_wildcard:
-                summary: "Scenario: Invalid topic (422, a `#` in a topic)"
+                summary: "Invalid topic (422, a `#` in a topic)"
                 value:
                   grid_power_topic: meter/power
                   grid_current_l1_topic: meter/#
@@ -3651,7 +3646,7 @@ paths:
                 $ref: "#/components/schemas/InstallerMeasurements"
               examples:
                 topic_stored:
-                  summary: "Scenario: Topic stored"
+                  summary: "Topic stored"
                   value:
                     grid_power_topic: home/meter/power
                     grid_current_l1_topic: meter/l1
@@ -3674,7 +3669,7 @@ paths:
                       battery_power: null
                       solar_power: null
                 power_limit_topic_omitted:
-                  summary: "Scenario: Topic omitted in a PUT"
+                  summary: "Topic omitted in a PUT"
                   value:
                     grid_power_topic: meter/power
                     grid_current_l1_topic: meter/l1
@@ -3697,7 +3692,7 @@ paths:
                       battery_power: null
                       solar_power: null
                 retained_option_omitted:
-                  summary: "Scenario: Retained option omitted"
+                  summary: "Retained option omitted"
                   value:
                     grid_power_topic: meter/power
                     grid_current_l1_topic: meter/l1
@@ -3748,7 +3743,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
               examples:
                 image_not_confirmed:
-                  summary: "Scenario: Measurements before the image mark"
+                  summary: "Measurement settings rejected before firmware confirmation"
                   value:
                     error:
                       code: image_not_confirmed
@@ -3769,19 +3764,19 @@ paths:
                   - $ref: "#/components/schemas/ErrorTextsTooLong"
               examples:
                 texts_too_long:
-                  summary: "Scenario: Topics too long together"
+                  summary: "Topics too long together"
                   value:
                     error:
                       code: texts_too_long
                       over_bytes: 98
                 invalid_topic:
-                  summary: "Scenario: Invalid topic"
+                  summary: "Invalid topic"
                   value:
                     error:
                       code: invalid_field
                       field: grid_current_l1_topic
                 invalid_http_input:
-                  summary: "Scenario: Invalid list"
+                  summary: "Invalid list"
                   value:
                     error:
                       code: invalid_field
@@ -3807,7 +3802,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
-                  summary: "Scenario: Write failed"
+                  summary: "Write failed"
                   value:
                     error:
                       code: storage_error
@@ -3855,7 +3850,7 @@ paths:
                     readings: {soc: null, range: null, charge_time_left: null, charge_limit: null}
                     refused: []
                 unreadable_value:
-                  summary: "Scenario: Unreadable value"
+                  summary: "Unreadable value"
                   value:
                     soc_topic: car/soc
                     range_topic: car/range
@@ -3871,7 +3866,7 @@ paths:
                       charge_limit: null
                     refused: []
                 refused_by_the_broker:
-                  summary: "Scenario: Refused by the broker"
+                  summary: "Refused by the broker"
                   value:
                     soc_topic: car/soc
                     range_topic: car/range
@@ -3916,7 +3911,7 @@ paths:
               $ref: "#/components/schemas/InstallerVehicleUpdate"
             examples:
               topics_stored:
-                summary: "Scenario: Topics stored"
+                summary: "Topics stored"
                 value:
                   soc_topic: car/soc
                   range_topic: car/range
@@ -3924,7 +3919,7 @@ paths:
                   charge_time_left_topic: ""
                   charge_limit_topic: ""
               wildcard:
-                summary: "Scenario: Topic not valid (422)"
+                summary: "Topic not valid (422)"
                 value:
                   soc_topic: car/soc
                   range_topic: car/#
@@ -3947,7 +3942,7 @@ paths:
                 $ref: "#/components/schemas/InstallerVehicle"
               examples:
                 topics_stored:
-                  summary: "Scenario: Topics stored"
+                  summary: "Topics stored"
                   value:
                     soc_topic: car/soc
                     range_topic: car/range
@@ -3985,7 +3980,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorImageNotConfirmed"
               examples:
                 image_not_confirmed:
-                  summary: "Scenario: Too early or busy"
+                  summary: "Too early or busy"
                   value:
                     error:
                       code: image_not_confirmed
@@ -4001,13 +3996,13 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 invalid_topic:
-                  summary: "Scenario: Topic not valid"
+                  summary: "Topic not valid"
                   value:
                     error:
                       code: invalid_field
                       field: range_topic
                 invalid_http_input:
-                  summary: "Scenario: Invalid list"
+                  summary: "Invalid list"
                   value:
                     error:
                       code: invalid_field
@@ -4033,12 +4028,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 storage_error:
-                  summary: "Scenario: Write failed"
+                  summary: "Write failed"
                   value:
                     error:
                       code: storage_error
                 busy:
-                  summary: "Scenario: Too early or busy"
+                  summary: "Too early or busy"
                   value:
                     error:
                       code: busy
@@ -4387,7 +4382,7 @@ paths:
                 $ref: "#/components/schemas/InstallerShedding"
               examples:
                 stored:
-                  summary: "Scenario: Store and read back"
+                  summary: "Store and read back"
                   value:
                     enabled: true
                     power_limit_w: 9000
@@ -4442,7 +4437,7 @@ paths:
               $ref: "#/components/schemas/InstallerSheddingUpdate"
             examples:
               power_limit:
-                summary: "Scenarios: Store and read back; Before the image mark; No installer limits yet"
+                summary: "Enable load shedding with a 9 kW limit"
                 value:
                   enabled: true
                   power_limit_w: 9000
@@ -4451,7 +4446,7 @@ paths:
                   fallback: stop
                   rise_filter_s: 60
               invalid_missing_fallback:
-                summary: "Scenario: Missing field (400)"
+                summary: "Missing field (400)"
                 value:
                   enabled: true
                   power_limit_w: 9000
@@ -4459,7 +4454,7 @@ paths:
                   refresh_delay_s: 60
                   rise_filter_s: 60
               refresh_delay_too_short:
-                summary: "Scenario: Invalid value (422)"
+                summary: "Invalid value (422)"
                 value:
                   enabled: true
                   power_limit_w: 9000
@@ -4476,7 +4471,7 @@ paths:
                 $ref: "#/components/schemas/InstallerShedding"
               examples:
                 stored:
-                  summary: "Scenario: Store and read back"
+                  summary: "Store and read back"
                   value:
                     enabled: true
                     power_limit_w: 9000
@@ -4492,12 +4487,12 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidBody"
               examples:
                 missing_field:
-                  summary: "Scenario: Missing field"
+                  summary: "Missing field"
                   value:
                     error:
                       code: invalid_body
         "401":
-          description: "Scenario: No installer session. Also an expired, revoked or unknown token."
+          description: The installer token is missing, expired, revoked or unknown.
           headers:
             WWW-Authenticate:
               $ref: "#/components/headers/WWW-Authenticate"
@@ -4507,7 +4502,7 @@ paths:
                 $ref: "#/components/schemas/ErrorUnauthorized"
               examples:
                 no_session:
-                  summary: "Scenario: No installer session"
+                  summary: "No installer session"
                   value:
                     error:
                       code: unauthorized
@@ -4525,12 +4520,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorLimitsNotSet"
               examples:
                 image_not_confirmed:
-                  summary: "Scenario: Before the image mark"
+                  summary: "Firmware not yet confirmed"
                   value:
                     error:
                       code: image_not_confirmed
                 limits_not_set:
-                  summary: "Scenario: No installer limits yet"
+                  summary: "No installer limits yet"
                   value:
                     error:
                       code: limits_not_set
@@ -4548,7 +4543,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 refresh_delay_too_short:
-                  summary: "Scenario: Invalid value"
+                  summary: "Invalid value"
                   value:
                     error:
                       code: invalid_field
@@ -4637,13 +4632,13 @@ paths:
               $ref: "#/components/schemas/InstallerSolarUpdate"
             examples:
               stored:
-                summary: "Scenarios: Store and read back; Before the image mark"
+                summary: "Enable solar charging with a five-minute hold"
                 value: {enabled: true, reference: grid, accepted_grid_power_w: 0, hold_s: 300, battery: none, refresh_delay_s: 90}
               invalid_missing_battery:
                 summary: Missing field (400)
                 value: {enabled: true, reference: grid, accepted_grid_power_w: 0, hold_s: 300, refresh_delay_s: 90}
               accepted_power_too_high:
-                summary: "Scenario: Invalid value (422)"
+                summary: "Invalid value (422)"
                 value: {enabled: true, reference: grid, accepted_grid_power_w: 6000, hold_s: 300, battery: none, refresh_delay_s: 90}
       responses:
         "200":
@@ -4654,7 +4649,7 @@ paths:
                 $ref: "#/components/schemas/InstallerSolar"
               examples:
                 stored:
-                  summary: "Scenario: Store and read back"
+                  summary: "Store and read back"
                   value: {enabled: true, reference: grid, accepted_grid_power_w: 0, hold_s: 300, battery: none, refresh_delay_s: 90}
         "400":
           description: Not JSON, an unknown or missing field, or a wrong type. Nothing stored.
@@ -4668,7 +4663,7 @@ paths:
                     error:
                       code: invalid_body
         "401":
-          description: "No installer session. Also an expired, revoked or unknown token."
+          description: The installer token is missing, expired, revoked or unknown.
           headers:
             WWW-Authenticate:
               $ref: "#/components/headers/WWW-Authenticate"
@@ -4696,12 +4691,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorSolarModeActive"
               examples:
                 solar_mode_active:
-                  summary: "Scenario: Turned off in mode Solar"
+                  summary: "Turned off in mode Solar"
                   value:
                     error:
                       code: solar_mode_active
                 image_not_confirmed:
-                  summary: "Scenario: Before the image mark"
+                  summary: "Firmware not yet confirmed"
                   value:
                     error:
                       code: image_not_confirmed
@@ -4717,7 +4712,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 accepted_power_too_high:
-                  summary: "Scenario: Invalid value"
+                  summary: "Invalid value"
                   value:
                     error:
                       code: invalid_field
@@ -4765,7 +4760,7 @@ paths:
               $ref: "#/components/schemas/InstallerApPasswordUpdate"
             examples:
               custom:
-                summary: "Scenario: Custom AP password"
+                summary: "Custom AP password"
                 value:
                   ap_psk: garage-door-42
               too_short:
@@ -4781,7 +4776,7 @@ paths:
                 $ref: "#/components/schemas/RestartRequired"
               examples:
                 stored:
-                  summary: "Scenario: Custom AP password"
+                  summary: "Custom AP password"
                   value:
                     restart_required: true
         "400":
@@ -4871,7 +4866,7 @@ paths:
                 $ref: "#/components/schemas/WifiScanReply"
               examples:
                 fresh_unit:
-                  summary: "Scenario: Scan on a fresh unit"
+                  summary: "Scan on a fresh unit"
                   value:
                     networks:
                       - ssid: home
@@ -4884,7 +4879,7 @@ paths:
                         rssi_dbm: -83
                         open: true
                 hostile_ssid_filtered:
-                  summary: "Scenario: Hostile SSID (one with a control character was omitted)"
+                  summary: "Hostile SSID (one with a control character was omitted)"
                   value:
                     networks:
                       - ssid: home
@@ -4916,12 +4911,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorScanFailed"
               examples:
                 busy:
-                  summary: "Scenario: Scan during a connection attempt"
+                  summary: "Scan during a connection attempt"
                   value:
                     error:
                       code: busy
                 scan_failed:
-                  summary: "Scenario: Instant empty result"
+                  summary: "Instant empty result"
                   value:
                     error:
                       code: scan_failed
@@ -4939,8 +4934,8 @@ paths:
         are those of the stored settings: `wifi_ssid` 1 to 32 bytes with no control character,
         `wifi_psk` empty or 8 to 63 printable ASCII.
 
-        The 202 comes once the radio owner has taken the request; it does not wait for the outcome,
-        which `GET /api/v1/info` reports in `network.join` under the returned number. Through the
+        Nova returns 202 as soon as it accepts the request. To check the outcome, look up the
+        returned number in `network.join` from `GET /api/v1/info`. Through the
         station the join waits 1 s before it leaves the current network, so the 202 gets out. A
         failed join stores nothing and the station goes back to its stored network. The answer
         never contains a password.
@@ -4959,7 +4954,7 @@ paths:
               $ref: "#/components/schemas/WifiJoinRequest"
             examples:
               join:
-                summary: "Scenario: Join accepted"
+                summary: "Join accepted"
                 value:
                   wifi_ssid: home
                   wifi_psk: correct horse
@@ -4973,7 +4968,7 @@ paths:
                   wifi_ssid: cafe-guest
                   wifi_psk: ""
               empty_ssid:
-                summary: "Scenario: Invalid SSID (422: an empty SSID breaks a value rule, not the schema)"
+                summary: "Invalid SSID (422: an empty SSID breaks a value rule, not the schema)"
                 value:
                   wifi_ssid: ""
                   wifi_psk: correct horse
@@ -4991,7 +4986,7 @@ paths:
                 $ref: "#/components/schemas/WifiJoinAccepted"
               examples:
                 accepted:
-                  summary: "Scenario: Join accepted"
+                  summary: "Join accepted"
                   value:
                     join: 1
         "400":
@@ -5014,7 +5009,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidField"
               examples:
                 invalid_ssid:
-                  summary: "Scenario: Invalid SSID"
+                  summary: "Invalid SSID"
                   value:
                     error:
                       code: invalid_field
@@ -5022,7 +5017,7 @@ paths:
                       min: 1
                       max: 32
                 short_password:
-                  summary: "Scenario: Short password"
+                  summary: "Short password"
                   value:
                     error:
                       code: invalid_field
@@ -5030,7 +5025,7 @@ paths:
                       min: 8
                       max: 63
                 stored_password_for_another_network:
-                  summary: "Scenario: Stored password kept only for the stored network"
+                  summary: "Stored password kept only for the stored network"
                   value:
                     error:
                       code: invalid_field
@@ -5040,15 +5035,15 @@ paths:
         "503":
           description: |
             `busy`: a scan, a join, a station connection attempt, the wait after a refused radio
-            configuration or the cool-down after a failed scan is running, or the radio owner did
-            not take the request within 2 s. No join started and the radio was not touched.
+            configuration or the cool-down after a failed scan is running, or Nova could not
+            accept the request within 2 s. No join started and the radio was not touched.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorBusy"
               examples:
                 busy:
-                  summary: "Scenario: Join while a scan runs"
+                  summary: "Join while a scan runs"
                   value:
                     error:
                       code: busy
@@ -5123,7 +5118,7 @@ paths:
         `retry_after_s`, `firmware_update` for `$FE`, `$FD` and `$FR` while a firmware update
         holds the charger, `rfid` for `$FE` while the `rfid` gate is closed), 409
         `link_not_ready`, 503 `busy`, 504 `outcome_unknown` (queued, no outcome within the
-        bound: the command is never sent after this answer). Order of checks: guard, session, body, option, command text, then the control task.
+        bound: the command is never sent after this answer). Order of checks: guard, session, body, option, command text, then the charger state.
       security:
         - bearerAuth: []
       requestBody:
@@ -5185,7 +5180,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorCommandRefused"
               examples:
                 console_disabled:
-                  summary: "Scenario: Command refused when the option is off"
+                  summary: "Command refused when the option is off"
                   value:
                     error:
                       code: console_disabled
@@ -5202,7 +5197,7 @@ paths:
                       reason: too_soon
                       retry_after_s: 50
                 charging:
-                  summary: "Scenario: Restart refused while charging"
+                  summary: "Restart refused while charging"
                   value:
                     error:
                       code: command_refused
@@ -5222,7 +5217,7 @@ paths:
                 $ref: "#/components/schemas/ErrorCommandRefused"
               examples:
                 forbidden:
-                  summary: "Scenario: Forbidden command refused even when enabled"
+                  summary: "Forbidden command refused even when enabled"
                   value:
                     error:
                       code: command_refused
@@ -5235,7 +5230,7 @@ paths:
                       reason: forbidden
                       hint: "volatile only: `$SC 16 V`"
                 above_installer_max:
-                  summary: "Scenario: Current above the installer maximum"
+                  summary: "Current above the installer maximum"
                   value:
                     error:
                       code: command_refused
@@ -5279,7 +5274,7 @@ paths:
                   summary: "Version 9 controller"
                   value: {cable_detection: {value: false, changeable: true}, max_current_ma: {value: 32000, changeable: true}, hardware_max_current_ma: {value: 80000, changeable: true}, service_level: {value: 2, detected: false, changeable: true}, diode: {value: true, changeable: true}, vent: {value: true, changeable: true}, ground: {value: true, changeable: true}, stuck_relay: {value: true, changeable: true}, gfi_self_test: {value: true, changeable: true}, temperature: {value: true, changeable: true}, over_current: {value: true, changeable: true}, boot_lock: {value: true, changeable: true}, fault_counters: {value: {gfci: 0, ground: 14, stuck_relay: 0}, changeable: true}}
                 version_8:
-                  summary: "Scenario: Version 8 controller that reads the cable"
+                  summary: "Version 8 controller that reads the cable"
                   value: {cable_detection: {value: true, changeable: false}, max_current_ma: {value: 32000, changeable: true}, hardware_max_current_ma: {value: 80000, changeable: true}, service_level: {value: 2, detected: false, changeable: true}, diode: {value: true, changeable: true}, vent: {value: true, changeable: true}, ground: {value: true, changeable: true}, stuck_relay: {value: true, changeable: true}, gfi_self_test: {value: true, changeable: true}, temperature: {value: true, changeable: true}, over_current: {value: null, changeable: false}, boot_lock: {value: null, changeable: false}, fault_counters: {value: {gfci: 0, ground: 14, stuck_relay: 0}, changeable: false}}
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -5321,7 +5316,7 @@ paths:
                 summary: "Reset the fault counters"
                 value: {fault_counters: 0, confirm: fault_counters}
               two_settings:
-                summary: "Scenario: Two settings at once (422)"
+                summary: "Two settings at once (422)"
                 value: {ground: true, vent: true}
       responses:
         "200":
@@ -5362,7 +5357,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorLimitsNotSet"
               examples:
                 vehicle_connected:
-                  summary: "Scenario: Vehicle connected"
+                  summary: "Vehicle connected"
                   value: {error: {code: vehicle_connected}}
                 controller_state_unknown:
                   summary: "Service level asked in another mode than Off"
@@ -5391,7 +5386,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorConfirmationRequired"
               examples:
                 several_settings:
-                  summary: "Scenario: Two settings at once"
+                  summary: "Two settings at once"
                   value: {error: {code: invalid_field, field: setting}}
                 above_installer_maximum:
                   summary: "Above the installer maximum"
@@ -5631,7 +5626,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorTooSoon"
               examples:
                 charge_in_progress:
-                  summary: "Scenario: Restart during a charge"
+                  summary: "Restart during a charge"
                   value: {error: {code: charge_in_progress}}
                 stuck_relay:
                   summary: "A relay is stuck"
@@ -5723,12 +5718,12 @@ paths:
               $ref: "#/components/schemas/FactoryResetRequest"
             examples:
               confirmed:
-                summary: "Scenarios: Factory reset during a charge; Pause not confirmed"
+                summary: "Confirm a factory reset"
                 value:
                   confirm: factory-reset
                   current_pin: "482916"
               invalid_unconfirmed:
-                summary: "Scenario: Unconfirmed factory reset (400)"
+                summary: "Unconfirmed factory reset (400)"
                 value:
                   current_pin: "482916"
       responses:
@@ -5740,7 +5735,7 @@ paths:
                 $ref: "#/components/schemas/Empty"
               examples:
                 during_charge:
-                  summary: "Scenario: Factory reset during a charge"
+                  summary: "Factory reset during a charge"
                   value: {}
         "400":
           description: "Malformed body or missing confirmation. Nothing erased."
@@ -5750,7 +5745,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidBody"
               examples:
                 unconfirmed:
-                  summary: "Scenario: Unconfirmed factory reset"
+                  summary: "Unconfirmed factory reset"
                   value:
                     error:
                       code: invalid_body
@@ -5794,7 +5789,7 @@ paths:
                   - $ref: "#/components/schemas/ErrorBusy"
               examples:
                 not_confirmed:
-                  summary: "Scenario: Pause not confirmed"
+                  summary: "Pause not confirmed"
                   value:
                     error:
                       code: pause_not_confirmed
@@ -5912,7 +5907,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidBody"
               examples:
                 chunked:
-                  summary: "Scenario: Chunked upload"
+                  summary: "Chunked upload"
                   value:
                     error:
                       code: invalid_body
@@ -5932,12 +5927,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorWrongPin"
               examples:
                 pin_required:
-                  summary: "Scenario: Valid session without the PIN"
+                  summary: "Valid session without the PIN"
                   value:
                     error:
                       code: pin_required
                 wrong_pin:
-                  summary: "Scenario: Wrong PIN"
+                  summary: "Wrong PIN"
                   value:
                     error:
                       code: wrong_pin
@@ -5970,22 +5965,22 @@ paths:
                   - $ref: "#/components/schemas/ErrorControllerStateUnknown"
               examples:
                 charge_in_progress:
-                  summary: "Scenario: Upload during a charge"
+                  summary: "Upload during a charge"
                   value:
                     error:
                       code: charge_in_progress
                 not_confirmed:
-                  summary: "Scenario: Upload right after an OTA boot"
+                  summary: "Upload right after an OTA boot"
                   value:
                     error:
                       code: image_not_confirmed
                 unavailable:
-                  summary: "Scenario: Read-only storage"
+                  summary: "Read-only storage"
                   value:
                     error:
                       code: ota_unavailable
                 vehicle:
-                  summary: "Scenario: Foreign image during a charge"
+                  summary: "Foreign image during a charge"
                   value:
                     error:
                       code: vehicle_connected
@@ -6009,7 +6004,7 @@ paths:
                 $ref: "#/components/schemas/ErrorImageTooLarge"
               examples:
                 too_large:
-                  summary: "Scenario: Upstream 16 MB build on a 4 MB layout"
+                  summary: "Upstream 16 MB build on a 4 MB layout"
                   value:
                     error:
                       code: image_too_large
@@ -6022,7 +6017,7 @@ paths:
                 $ref: "#/components/schemas/ErrorUnsupportedMediaType"
               examples:
                 multipart:
-                  summary: "Scenario: Multipart upload"
+                  summary: "Multipart upload"
                   value:
                     error:
                       code: unsupported_media_type
@@ -6034,7 +6029,7 @@ paths:
                 $ref: "#/components/schemas/ErrorInvalidImage"
               examples:
                 chip:
-                  summary: "Scenario: Image for another chip"
+                  summary: "Image for another chip"
                   value:
                     error:
                       code: invalid_image
@@ -6057,12 +6052,12 @@ paths:
                   - $ref: "#/components/schemas/ErrorStorageError"
               examples:
                 busy:
-                  summary: "Scenario: Heap too low for an update"
+                  summary: "Heap too low for an update"
                   value:
                     error:
                       code: busy
                 too_many_clients:
-                  summary: "Scenario: Upload with the long-lived slots full"
+                  summary: "Upload with the long-lived slots full"
                   value:
                     error:
                       code: too_many_clients
@@ -6118,7 +6113,7 @@ components:
             $ref: "#/components/schemas/InputAccepted"
           examples:
             accepted:
-              summary: "Scenarios: An independent feed; Two values in one report"
+              summary: "All readings accepted"
               value:
                 accepted: true
     InputMalformed:
@@ -6133,7 +6128,7 @@ components:
             $ref: "#/components/schemas/ErrorInvalidBody"
           examples:
             timestamp:
-              summary: "Scenario: No freshness extension"
+              summary: "No freshness extension"
               value:
                 error:
                   code: invalid_body
@@ -6147,7 +6142,7 @@ components:
             $ref: "#/components/schemas/ErrorUnauthorized"
           examples:
             replaced:
-              summary: "Scenario: No stale authorization"
+              summary: "No stale authorization"
               value:
                 error:
                   code: unauthorized
@@ -6162,7 +6157,7 @@ components:
             $ref: "#/components/schemas/ErrorInputsChanged"
           examples:
             source_switch:
-              summary: "Scenario: Source switch"
+              summary: "Source switch"
               value:
                 error:
                   code: inputs_changed
@@ -6177,13 +6172,13 @@ components:
             $ref: "#/components/schemas/ErrorInvalidField"
           examples:
             milliamperes:
-              summary: "Scenario: Milliamperes by mistake"
+              summary: "Milliamperes by mistake"
               value:
                 error:
                   code: invalid_field
                   field: grid_current_l1_a
             wrong_unit:
-              summary: "Scenario: Wrong unit"
+              summary: "Wrong unit"
               value:
                 error:
                   code: invalid_field
@@ -6210,7 +6205,7 @@ components:
             $ref: "#/components/schemas/CommandAccepted"
           examples:
             accepted:
-              summary: "Scenarios: User lowers the limit during a charge; Mode Off; User command without a token; Non-browser client"
+              summary: "Command accepted with the updated settings revision"
               value:
                 settings_rev: 8
     InvalidBody:
@@ -6221,7 +6216,7 @@ components:
             $ref: "#/components/schemas/ErrorInvalidBody"
           examples:
             misspelled_field:
-              summary: "Scenario: Misspelled field"
+              summary: "Misspelled field"
               value:
                 error:
                   code: invalid_body
@@ -6236,7 +6231,7 @@ components:
             $ref: "#/components/schemas/ErrorOriginRejected"
           examples:
             rejected:
-              summary: "Scenarios: CSRF from another site; DNS rebinding; Host with a trailing dot"
+              summary: "Host or Origin rejected"
               value:
                 error:
                   code: origin_rejected
@@ -6248,7 +6243,7 @@ components:
             $ref: "#/components/schemas/ErrorBodyTooLarge"
           examples:
             oversized:
-              summary: "Scenario: Oversized body (2000 bytes)"
+              summary: "Oversized body (2000 bytes)"
               value:
                 error:
                   code: body_too_large
@@ -6260,7 +6255,7 @@ components:
             $ref: "#/components/schemas/ErrorUnsupportedMediaType"
           examples:
             look_alike:
-              summary: "Scenario: Look-alike media type (`text/plain; application/json`)"
+              summary: "Look-alike media type (`text/plain; application/json`)"
               value:
                 error:
                   code: unsupported_media_type
@@ -6275,7 +6270,7 @@ components:
             $ref: "#/components/schemas/ErrorUnauthorized"
           examples:
             expired:
-              summary: "Scenarios: Idle expiry; Logout (token used afterwards)"
+              summary: "Expired or revoked session token"
               value:
                 error:
                   code: unauthorized
@@ -6326,18 +6321,18 @@ components:
               - $ref: "#/components/schemas/ErrorSettingsUnreadable"
           examples:
             reader_unavailable:
-              summary: "Scenario: Missing prerequisites (no reader)"
+              summary: "Missing prerequisites (no reader)"
               value: {error: {code: reader_unavailable}}
             badge_required:
-              summary: "Scenario: Missing prerequisites (no badge, or the last one)"
+              summary: "Missing prerequisites (no badge, or the last one)"
               value: {error: {code: badge_required}}
             name_taken:
-              summary: "Scenario: Competing wait (a used name)"
+              summary: "Competing wait (a used name)"
               value: {error: {code: name_taken}}
             list_full:
               value: {error: {code: list_full}}
             scan_running:
-              summary: "Scenario: Competing wait"
+              summary: "Competing wait"
               value: {error: {code: scan_running}}
             settings_unreadable:
               value: {error: {code: settings_unreadable}}
@@ -6355,7 +6350,7 @@ components:
               - $ref: "#/components/schemas/ErrorBusy"
           examples:
             storage_error:
-              summary: "Scenario: Store that fails"
+              summary: "Store that fails"
               value: {error: {code: storage_error}}
             busy:
               value: {error: {code: busy}}
@@ -6370,19 +6365,19 @@ components:
             $ref: "#/components/schemas/ErrorLockedOut"
           examples:
             fifth_wrong_pin:
-              summary: "Scenario: Fifth wrong PIN (next attempt, even with the correct PIN)"
+              summary: "Fifth wrong PIN (next attempt, even with the correct PIN)"
               value:
                 error:
                   code: locked_out
                   retry_after_s: 30
             escalation:
-              summary: "Scenario: Escalation (wrong PIN just after the 30 s lock)"
+              summary: "Escalation (wrong PIN just after the 30 s lock)"
               value:
                 error:
                   code: locked_out
                   retry_after_s: 60
             concurrent:
-              summary: "Scenario: Concurrent attempts (a verification is running)"
+              summary: "Concurrent attempts (a verification is running)"
               value:
                 error:
                   code: locked_out
@@ -6418,7 +6413,7 @@ components:
               - $ref: "#/components/schemas/ErrorSettingRefused"
           examples:
             vehicle_connected:
-              summary: "Scenario: Vehicle connected"
+              summary: "Vehicle connected"
               value: {error: {code: vehicle_connected}}
             controller_state_unknown:
               summary: "Link not synced"
@@ -6466,7 +6461,7 @@ components:
             $ref: "#/components/schemas/ErrorOutcomeUnknown"
           examples:
             stalled:
-              summary: "Scenario: Charger loop stalled"
+              summary: "Charger loop stalled"
               value:
                 error:
                   code: outcome_unknown
@@ -8613,7 +8608,7 @@ components:
           description: Time since the reading was received.
         stale:
           type: boolean
-          description: Older than its maximum age, or read from a snapshot that core 1 stopped refreshing; not used for control.
+          description: True if the reading exceeds its maximum age or the charger state stops updating. Nova ignores stale readings for control.
     Caps:
       type: object
       additionalProperties: false
@@ -8668,9 +8663,10 @@ components:
           enum: [unknown, disconnected, connected, charging, paused, disabled, fault]
           description: |
             `unknown` before the first resync, while the link is down or when the state reading
-            is too old, or when core 1 has not published a snapshot for over 1000 ms (it stalled; every measurement
-            is then `stale: true` too; the other fields, such as `link`, `closed_gates` and `requested`,
-            are as of that last snapshot, and `status: unknown` overrides them: a client must not read `link: up` as live then). `disabled` = controller disabled by someone else.
+            is too old. If Nova has no new snapshot for over 1000 ms, the status also becomes
+            `unknown` and every measurement has `stale: true`. Other fields, including `link`,
+            `closed_gates` and `requested`, retain their last values. In this case `link: up`
+            does not indicate a live connection. `disabled` means someone else disabled the controller.
         paused_by:
           type: [string, "null"]
           enum: [mode_off, user_pause, gate, min_off_time, resuming, null]
@@ -8695,10 +8691,9 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Canonical charger state (design D6). Serialised size ≤ 3408 bytes (`m3-disable-while-paused` adds `vehicle_wake`; `m4-rfid` adds `rfid` and `remote_start`; `m3-controller-health` adds `limits.temperature_ma` and two warnings; `m3-vehicle-data` adds `vehicle` and the vehicle limits; `m2-schedule-boost` adds `boost` and `schedule`; `m2-session-limits` adds `session_limit`; `m2-solar-divert` D11; `m2-load-shedding` D10; `m1-web-ui` D9: 1.1 adds
-        `vehicle_connected`, `limits.caps` and `installer.limits_rev` / `installer.system_rev`;
-        `m2-phases-energy-meter` adds `measurements.power_w` and `energy`, and drops the
-        controller-sourced `charge_time_s`, `session_energy_wh` and `lifetime_energy_wh`).
+        Snapshot of the charger state, up to 3408 bytes when serialised. Compare
+        `requested`, `limits` and `measurements` to see the requested, permitted and
+        measured current. Use `energy` for session duration and energy totals.
       required: [seq, link, status, mode, limits, settings_rev, session_limit, vehicle, boost, schedule, closed_gates, rfid, remote_start, requested, measurements, energy, vehicle_connected, vehicle_wake, resume_in_ms, button_owned, events_dropped, clock, installer, shedding, solar, warnings, firmware_update]
       properties:
         seq:
@@ -8811,7 +8806,8 @@ components:
           type: string
           enum: ["off", waiting, granted, unknown_badge, reader_error, settings_error]
           description: |
-            Access by badge (`m4-rfid`), never who: `off` (free access), `waiting` (a badge is
+            Badge access status. The badge holder's identity is never included.
+            Values are `off` (free access), `waiting` (a badge is
             needed), `granted`, `unknown_badge` (in place of `waiting`, for 5 s after a badge that is
             not in the list), `reader_error` (no permission, and the reader cannot give one),
             `settings_error` (no permission, and the access record cannot be read). On the event
@@ -9037,8 +9033,8 @@ components:
       additionalProperties: false
       required: [session_wh, session_charge_time_s, session_open, total_wh]
       description: |
-        Nova's own energy meter (`m2-phases-energy-meter`), never the controller's `$GU`. Energy is
-        counted from the charging power of every phase of the charger.
+        Nova calculates energy from the charging power across all phases.
+        These totals are independent of the controller's energy counter.
       properties:
         session_wh:
           type: integer
@@ -9240,8 +9236,8 @@ components:
       additionalProperties: false
       required: [station, access_point, join]
       description: |
-        The network as the `wifi` task last published it. Never holds a password. The station RSSI
-        is read every 10 s while connected.
+        Latest network status. Passwords are never included. Nova reads the station signal
+        strength (RSSI) every 10 s while connected.
       properties:
         station:
           description: The station interface while connected, else `null`.
@@ -9719,7 +9715,7 @@ components:
             type: string
             maxLength: 64
           description: |
-            Additional exact host names accepted in Host and Origin (D9), for a router-assigned
+            Additional exact host names accepted in Host and Origin, for a router-assigned
             name or a reverse proxy; `[]` for none. Applies at restart. Each name: lowercase DNS
             labels per RFC 1123 (`[a-z0-9]`, `-` inside, 1 to 63 bytes) joined by single dots, 1 to
             64 bytes in all, last label not all digits (no IP literals), not `localhost` or under
@@ -10854,13 +10850,15 @@ components:
     # ---------- WebSocket messages ----------
     WsMessage:
       description: |
-        A server-to-client WebSocket text frame on `/api/v1/events`. Examples, in order:
-        1. Scenarios "Client connects" and "Reconnect" (after a Nova restart): the first message
-           is a complete state, `resync: false`, whose `seq` is the last event sequence number.
-        2. Scenario "Slow client": after its queue overflowed, the client's next message is a
-           state with `resync: true`.
-        3–5. Scenario "Charger queue overflow": event 43, then event 46 (a gap: 44 and 45 were
-           dropped by the charger), then a state with `seq` 46 within 1000 ms.
+        A WebSocket text frame sent by Nova on `/api/v1/events`. The examples show
+        how to interpret the sequence numbers and the `resync` flag.
+
+        - On connection or reconnection, the first message contains the full state
+          with `resync: false`. Its `seq` is the last event sequence number.
+        - If the client's queue overflows, the next message contains the full state
+          with `resync: true`.
+        - If the charger drops events 44 and 45, the client receives event 43, then
+          event 46, then a state with `seq` 46 within 1000 ms.
       oneOf:
         - $ref: "#/components/schemas/WsState"
         - $ref: "#/components/schemas/WsEvent"
@@ -11388,7 +11386,7 @@ components:
           type: [string, "null"]
           enum: [diode, vent, ground, stuck_relay, gfi_self_test, temperature, over_current, boot_lock, null]
           description: The disabled check for `safety_check_disabled`; null otherwise.
-    # ---------- errors (D4) ----------
+    # ---------- errors ----------
     Error:
       description: |
         Every error body. `error.code` selects the variant. Error unions use `anyOf` only

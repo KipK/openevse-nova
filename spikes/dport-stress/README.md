@@ -71,7 +71,7 @@ Board: the 4 MB WiFi v1 bench board (ESP32 v1.0). Optional control run on the 16
 
 If Wi-Fi does not join, use the `-nowifi` images (the radio still starts) and skip the traffic; say so.
 
-## Results (2026-12-10, `m1-firmware-integration` task 1.8)
+## Results (2026-12-10)
 
 - (a) v1.0 `dual`, 999 s: core 1 `const_bad` 14,399, `inst` back 1,381. The errata is reproduced.
 - (b) v1.0 `single`, 924 s: `const_bad` 0 and `inst` 0/0/0.
