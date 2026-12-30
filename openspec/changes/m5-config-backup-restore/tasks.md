@@ -61,7 +61,9 @@
   | I3 | "waits for Off", "stops when the mode changes", "stops when the charger is lost", "stops when the page is left", "stops when the session ends" |
   | I4 | "sends once for two presses", "says that a lost answer is unknown", "stops at a refusal" |
 
-- [ ] 2.3 [L1] `tools/check.sh` on the merged tree, with the size of `release esp32` recorded here.
+- [x] 2.3 [L1] `tools/check.sh` on the merged tree, with the size of `release esp32` recorded here.
+
+  2026-12-30, on 3a164c62, rebased on main 4509412e: every area passes (soak, host, ui, firmware, help, L2 smokes). `release esp32` 1,398,112 B, gate 1,422,864 B. Two Chromium tests ran out of time beside the host tests, and passed alone. This image is on the dev board and the test charger, settings unchanged by the update.
 
 ## 3. Owner checks
 
