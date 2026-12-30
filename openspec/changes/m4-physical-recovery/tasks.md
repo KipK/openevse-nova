@@ -26,8 +26,13 @@
 ## 4. Documentation, integration, hardware
 
 - [ ] 4.1 [L3] Owner: levels of the button (it cannot be reached with the enclosure closed: owner, 2026-12-30), normal start after a release, and whether a button held during a software restart stops the start.
-- [ ] 4.2 Guides, English and French: the two gestures, the light and the screen, who may open the enclosure, access-point password and open pages, "You lost the installer password", what is erased, what to do without a restart after 2 minutes, USB fallback, claiming the unit again.
-- [ ] 4.3 `tools/check.sh` on the merged tree; image sizes of `release esp32` and `test esp32s3`; one code review per group, safety review of group 3. Map I1 to I5 to their tests.
+- [x] 4.2 Guides, English and French: the two gestures, the light and the screen, who may open the enclosure, access-point password and open pages, "You lost the installer password", what is erased, what to do without a restart after 2 minutes, USB fallback, claiming the unit again.
+- [x] 4.3 `tools/check.sh` on the merged tree; image sizes of `release esp32` and `test esp32s3`; one code review per group, safety review of group 3. Map I1 to I5 to their tests. (2026-12-30, on 6f081441: every area passed; L2 `test_board_button.py` and `test_reset.py` 19 of 19 on esp32s3. `release esp32` 1,396,976 B, `test esp32s3` 1,448,544 B.)
+  - I1: `i1_one_gesture_one_action` and the bounds in `evse-core/tests/board_button.rs`; `a_reset_from_the_board_waits_for_no_installer_command_and_lets_none_in` in `api/tests/handlers/controller.rs`; `scenario_remote_request_during_confirmation` in `reset/at_board.rs`.
+  - I2: `config/tests/wifi.rs` (`scenario_physical_access_with_the_station_connected`); L2 `test_scenario_the_default_password_fails`.
+  - I3: `rapi/tests/unplugged_at_rest.rs`; `each_condition_of_the_proof_is_needed`, `scenario_a_vehicle_or_an_unknown_state`, `scenario_link_lost_after_off` in `reset/at_board.rs`; L2 `test_scenario_reset_refused`.
+  - I4: `reset_interrupted_after_any_step_is_safe` and `reset_with_lost_credentials_opens_no_claim_before_its_end` in `config/tests/manager.rs`; `a_reset_cut_after_any_step_is_completed_by_a_new_gesture`.
+  - I5: `a_fault_hides_the_recovery_stage` in `status_led.rs`; `a_recovery_prompt_hides_neither_a_fault_nor_a_badge` in `screen.rs`.
 - [ ] 4.4 [L3] Owner, dev board on USB with the simulated controller: light and screen stages, a cancelled reset changes nothing, access point from a phone, its end and the station back.
 - [ ] 4.5 [L3] Owner, same bench: reset refused with a simulated vehicle and with the simulator stopped, then a full reset and first setup. Without a simulated controller the board refuses by design.
 
