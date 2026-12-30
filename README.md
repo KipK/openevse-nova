@@ -260,7 +260,7 @@ Every behaviour claim in this project states how it was checked:
 An item is ticked once it is done and verified at least on host tests (L1). Details live in
 `openspec/changes/`.
 
-Once HTTP inputs are integrated, the next two changes can proceed in parallel. **P1** covers physical recovery and settings backup and restore. **P2** covers the
+The next two changes can proceed in parallel. **P1** covers settings backup and restore. **P2** covers the
 security review and long-run tests on the combined firmware.
 
 **M0: foundations**
@@ -314,7 +314,7 @@ security review and long-run tests on the combined firmware.
 - [x] Status light: the colour LEDs of the Wi-Fi board show the state, dimmed after a while without a change ([guide](docs/en/user-guide.md)); seen on a test charger without a vehicle
 - [x] The charger's two-line screen: Nova can write the state, its figures and the address of the web page on it, in English or French, with the colours of the light, dark at rest or always lit; off by default ([guide](docs/en/user-guide.md#the-chargers-screen)); seen on a test charger without a vehicle
 - [x] Charging reserved to people with a badge (RFID, PN532 reader): a badge starts and stops the charge, also without a network; the start without a badge, from the page or MQTT, is an option; off by default ([guide](docs/en/badges.md)); checked on a test charger without a vehicle, not yet with a real vehicle
-- [ ] Wi-Fi board button for a temporary access point and a confirmed factory reset (`m4-physical-recovery`)
+- [x] Lost password or changed router: the button of the Wi-Fi board opens the charger's own Wi-Fi for 5 minutes, or erases everything after a confirmation, with no car plugged in ([guide](docs/en/installation.md#the-button-of-the-wi-fi-board)); checked on a board with a simulated controller, not yet inside a charger
 - [x] Installer session kept when the page is reloaded, and a padlock in the header to end it from any page
 - [x] Smaller web UI: compact styles, and the size of every UI change reported
 - [x] A click or a tap outside a window (Boost, charge limit, help and the like) closes it

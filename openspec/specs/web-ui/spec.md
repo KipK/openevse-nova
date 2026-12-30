@@ -323,7 +323,7 @@ Protected pages SHALL require a PIN login, show a countdown while locked out, sh
 
 #### Scenario: Recovery required
 - **WHEN** the state reports `pin_status: recovery_required`
-- **THEN** the UI explains that a USB erase is the only recovery and offers no PIN form
+- **THEN** the UI explains that only an erase recovers, with the button of the Wi-Fi board or by USB, and offers no PIN form
 
 ### Requirement: First run sets up the unit over the access point
 On an unclaimed unit the UI SHALL run setup in this order: create the PIN and log in, optionally change the access-point password, set the installer maximum and the phase count, choose the Wi-Fi network and join it live, then an end page. The end page SHALL show Nova's new station address and its `<hostname>.local` name from the moment the join succeeded, and SHALL send no restart until the user asks to open Nova on the network.
@@ -352,7 +352,7 @@ On a claimed unit that is not commissioned, or has no stored Wi-Fi network as re
 - **THEN** the end page shows the new address with no login, and "Finish: switch off the setup network and open Nova on my network" asks for the PIN only when it is used, then restarts Nova
 
 ### Requirement: A refused first claim is treated as a possible takeover
-When creating the first PIN answers 409 `pin_already_set`, the UI SHALL first log in with the same PIN and continue setup if that succeeds. When that login fails, or a login answers 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL give the USB erase instructions.
+When creating the first PIN answers 409 `pin_already_set`, the UI SHALL first log in with the same PIN and continue setup if that succeeds. When that login fails, or a login answers 401 while the state reports `pin_status: claimed` on a unit the user is setting up, the UI SHALL warn that someone else may have claimed the unit and SHALL tell how to erase it, with the button of the Wi-Fi board or by USB.
 
 #### Scenario: Someone claimed first
 - **WHEN** the first-PIN request answers 409 `pin_already_set`

@@ -282,7 +282,7 @@ PUT /api/v1/installer/host-names SHALL refuse with 400 more than 4 extra host na
 - **THEN** the response is 400 with code "invalid_body" and nothing is stored
 
 ### Requirement: Restart and factory reset
-With an installer session, Nova SHALL restart on POST /api/v1/installer/restart. A factory reset SHALL need the confirmation "factory-reset" and the current PIN, SHALL pause charging and wait up to 10000 ms for the controller to stop or the link to be down before erasing, and SHALL answer 202 before erasing.
+With an installer session, Nova SHALL restart on POST /api/v1/installer/restart. A factory reset requested over HTTP SHALL need the confirmation "factory-reset" and the current PIN, SHALL pause charging and wait up to 10000 ms for the controller to stop or the link to be down before erasing, and SHALL answer 202 before erasing.
 
 #### Scenario: Unconfirmed factory reset
 - **WHEN** an installer session posts {"current_pin": "482916"} to /api/v1/installer/factory-reset

@@ -133,7 +133,7 @@ With an installer record present, a missing or unreadable user record SHALL yiel
 - **THEN** the user record stored afterwards is mode Off with 16000 mA, never the clamped 6000 mA
 
 ### Requirement: Lost credentials never reopen the claim
-If the credentials record is unreadable, from a newer version, or missing while an installer record is present, Nova SHALL enter "recovery required": no PIN can be set, no installer login succeeds, and only a physical erase of the configuration storage recovers.
+If the credentials record is unreadable, from a newer version, or missing while an installer record is present, Nova SHALL enter "recovery required": no PIN can be set, no installer login succeeds, and only a factory reset by the button of the Wi-Fi board or a physical erase of the configuration storage recovers.
 
 #### Scenario: Corrupted credentials on a commissioned unit
 - **WHEN** the credentials record is unreadable and the installer maximum is 32000 mA
@@ -891,3 +891,10 @@ An absent record SHALL mean both options off and an empty list. An unreadable re
 #### Scenario: Trial boot
 - **WHEN** a user stores Off on a trial image upgrading from a version without RFID and that image rolls back
 - **THEN** the old image reads Off and finds no new RFID item
+
+### Requirement: A reset with lost credentials erases the installer record last
+In "recovery required", a factory reset SHALL follow the order of "Factory reset erases in a safe order", except that the installer record goes last, after the credentials. Until it is erased the unit SHALL stay in "recovery required" across restarts, and request no charge by itself once mode Off is stored. For this reset, this prevails over the "claimed" and "never recovery_required" of the scenarios on an interrupted reset or credentials erase.
+
+#### Scenario: Power cut during the reset
+- **WHEN** the credentials record is missing or damaged, and power is lost after any step of the reset
+- **THEN** after restart either no record is left and the unit is unclaimed, or no PIN can be set and a new gesture completes the reset

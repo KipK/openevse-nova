@@ -61,7 +61,7 @@ The first line SHALL give the state with its main figure: the permitted current 
 - **THEN** the first line says that it charges, without a figure
 
 ### Requirement: The second line gives details in turn
-The second line SHALL show in turn, 4000 ms each, the details that are known: the energy of the session once above 0, the next start or end of the schedule if it is less than 24 h away and the schedule decides it, and the address of the web page. With one detail it SHALL stay, with none the line SHALL be empty. While the backlight is off, the turn SHALL stop.
+The second line SHALL show in turn, 4000 ms each, the details that are known: the energy of the session once above 0, the next start or end of the schedule if it is less than 24 h away and the schedule decides it, and the address of the web page. With one detail it SHALL stay, with none the line SHALL be empty. While the backlight is off, the turn SHALL stop. From 2 s of a recovery hold to the end of the gesture it SHALL show the prompt of the stage instead.
 
 #### Scenario: Schedule off or time unknown
 - **WHEN** the schedule is off or Nova does not know the time
@@ -78,6 +78,14 @@ The second line SHALL show in turn, 4000 ms each, the details that are known: th
 #### Scenario: Nobody there
 - **WHEN** the backlight is off and nothing changes
 - **THEN** the second line does not change
+
+#### Scenario: Choosing recovery
+- **WHEN** Nova writes the display and a recovery hold reaches 2 s, then 10 s, then awaits confirmation
+- **THEN** unless a display command just failed, within 3000 ms of each stage that lasts the line says to release for Wi-Fi, to release to arm the reset, then to confirm it, in the chosen language with the backlight on, and the details are back within 3000 ms of the end
+
+#### Scenario: Fault during the prompt
+- **WHEN** the controller reports a fault while a recovery prompt is shown
+- **THEN** the controller takes the display as usual
 
 ### Requirement: Texts fit the display
 Every line SHALL have at most 16 characters, all printable ASCII, in the language chosen, whatever the state and the values. Times SHALL be local, on 24 hours.
@@ -125,7 +133,7 @@ While Nova writes the display, its backlight SHALL have the colour that `status-
 - **THEN** the backlight is lit within 3000 ms and stays so until the end of the addition is no longer shown
 
 ### Requirement: The RFID pause is named
-When Nova writes the display, the first line SHALL distinguish a badge wait from an access failure ahead of an automatic wait for sun or schedule. Existing fault, temperature, Off and user pause indications SHALL keep precedence. The second line SHALL keep its normal rotation. A tap SHALL wake the backlight with the LEDs.
+When Nova writes the display, the first line SHALL distinguish a badge wait from an access failure ahead of an automatic wait for sun or schedule. Existing fault, temperature, Off and user pause indications SHALL keep precedence. The second line SHALL keep its normal rotation, except for a recovery prompt. A tap SHALL wake the backlight with the LEDs.
 
 #### Scenario: Waiting for two things
 - **WHEN** RFID and schedule alone hold the pause

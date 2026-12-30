@@ -26,7 +26,9 @@ by the `button` task. Every classic ESP32 image for hardware reads the pin (`cfg
 configured after start; the `esp32s3` and `emu` test images have a simulated level (`POST /debug/button
 {"hold_ms": n}`), and `POST /debug/ap-window {"s":5..=300}` shortens the 300 s of the access point it opens. A hold
 of 2 to 10 s asks for that access point. The console says `button: access point asked`, then
-`wifi: access from the board`. The longer gesture (factory reset) is recognised and only logged.
+`wifi: access from the board`. The longer gesture (10 to 20 s, then 2 to 5 s) asks for a factory
+reset without the PIN, taken only with the storage writable, the link up and no vehicle; a refusal is
+`button: factory reset refused` with its reason.
 
 Status LEDs (`src/status_led.rs`, change `m4-status-led`): every image runs the `led` task (what it shows is
 `evse_core::status_led`); only the hardware release image drives the 14 WS2812 on GPIO17 through the RMT
