@@ -438,6 +438,9 @@ def test_scenario_reports_during_an_update(unit):
     put_shedding(unit, _shedding())
     wait_state(unit, "connected", 90)
     kept, count, start, before = _settings_now(unit), banners(emu), len(emu_log(unit)), relay_state(emu)
+    # The unit can see a closed stream seconds later, at its next write: one left by the test before would be a third,
+    # beside which an upload may be refused `busy` (test_stream_heap.py).
+    wait_until(lambda: stats(unit)["ws"]["clients"] == 0, timeout_s=30, what="the streams of the test before closed")
     stats_reset(unit)
     streams = [_Stream(unit["port"]) for _ in range(2)]
     sender, feeder = _Both(unit), Feeder(unit["broker"], list(OVER_MQTT.values()))
