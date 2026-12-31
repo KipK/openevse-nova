@@ -14,13 +14,13 @@ use tls_client::{authority, TlsConnection, TlsError, Trust, Verifier};
 pub const HOST: &str = "broker.test";
 pub const PASSWORD: &[u8] = b"PASSWORD";
 
-/// Runs to the end, and counts how many times the other tasks got a turn.
-pub fn block_on<F: Future>(future: F) -> (F::Output, u32) {
+/// Runs to the end.
+pub fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
     let mut context = Context::from_waker(Waker::noop());
-    for turns in 0..1_000_000 {
+    for _ in 0..1_000_000 {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return (output, turns);
+            return output;
         }
     }
     panic!("the future never ends");
@@ -93,7 +93,8 @@ impl Setup {
         self.run_on(Wire::new(behaviour))
     }
 
-    /// Opens, sends the password, and reads once.
+    /// Opens, sends the password, and reads once. A connection that did not open is asked to do
+    /// it all the same, and the server must receive nothing of it.
     pub fn run_on(&self, mut wire: Wire<'_>) -> Outcome {
         let authorities: Vec<_> = self.authorities.iter().map(|der| der[..].into()).collect();
         let authorities: Vec<_> = authorities
@@ -107,42 +108,39 @@ impl Setup {
         let mut verifier = Verifier::new(&self.host, trust).unwrap();
         let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
         let mut connection = TlsConnection::new(&mut wire, &mut reception, &mut emission);
-        let (opened, turns) =
-            block_on(connection.open(&mut verifier, self.now_s, self.fill_random));
+        let opened = block_on(connection.open(&mut verifier, self.now_s, self.fill_random));
         let mut buf = [0; 6144];
-        let read = opened.and_then(|()| {
-            block_on(async {
+        let read = block_on(async {
+            if opened.is_ok() {
                 assert_eq!(connection.write(PASSWORD).await?, PASSWORD.len());
                 connection.flush().await?;
                 let len = connection.read(&mut buf).await?;
                 Ok(buf[..len].to_vec())
-            })
-            .0
+            } else {
+                Err(TlsError::NotOpen)
+            }
         });
-        if let Err(error) = &read {
-            assert_ne!(*error, TlsError::NotOpen);
+        if read.is_err() {
             // Nothing goes on after an error.
-            assert_eq!(
-                block_on(connection.write(b"more")).0,
-                Err(TlsError::NotOpen)
-            );
-            assert_eq!(
-                block_on(connection.read(&mut [0])).0,
-                Err(TlsError::NotOpen)
-            );
-            assert_eq!(block_on(connection.close()).0, Err(TlsError::NotOpen));
+            assert_eq!(block_on(connection.write(PASSWORD)), Err(TlsError::NotOpen));
+            assert_eq!(block_on(connection.flush()), Err(TlsError::NotOpen));
+            assert_eq!(block_on(connection.read(&mut [0])), Err(TlsError::NotOpen));
+            assert_eq!(block_on(connection.close()), Err(TlsError::NotOpen));
         }
         if opened.is_ok() {
-            let received = wire.session.as_mut().unwrap().received(&wire.from_client);
-            assert_eq!(received, [(DATA, PASSWORD.to_vec())]);
+            let session = wire.session.as_mut().unwrap();
+            if session.check_sent {
+                let received = session.received(&wire.from_client);
+                assert_eq!(received, [(DATA, PASSWORD.to_vec())]);
+            }
+        } else if let Some(session) = &wire.session {
+            session.received_no_data(&wire.from_client);
         } else {
-            // The hello, and nothing else.
             assert!(server::records(&wire.from_client).len() <= 1);
         }
         Outcome {
             opened,
-            read,
-            turns,
+            read: opened.and(read),
             signatures: verifier.signatures(),
         }
     }
@@ -152,6 +150,5 @@ impl Setup {
 pub struct Outcome {
     pub opened: Result<(), TlsError>,
     pub read: Result<Vec<u8>, TlsError>,
-    pub turns: u32,
     pub signatures: u8,
 }

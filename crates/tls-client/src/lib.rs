@@ -7,60 +7,35 @@
 //! connection.open(&mut verifier, now_s, fill_random).await?;
 //! ```
 //!
-//! # Origin
+//! The protocol is `embedded-tls` 0.19.0, unchanged. The verifier is Nova's, and [`TlsConnection`]
+//! carries no data unless that verifier accepted the server: the library alone opens a connection
+//! with a server that sends no certificate.
 //!
-//! The protocol is a reduced and changed copy of `embedded-tls` 0.19.0
-//! (<https://github.com/drogue-iot/embedded-tls>, Apache-2.0, text in `LICENSE-APACHE`). Each
-//! file that comes from it says so on its first line; files, types and functions keep their names
-//! where they still do the same thing, so that a later fix can be compared. `verifier.rs` is
-//! Nova's own.
+//! # What the library does not do
 //!
-//! **Removed**: the blocking API, the split into a reader and a writer, shared keys and early
-//! data, client certificates, the verifiers, the other cipher suites, curves, signatures and
-//! extensions, the sending of alerts (the connection is closed instead), the cipher suite as a
-//! type parameter, `heapless`, `defmt` and the traces.
-//!
-//! **Changed** (design D1, facts A8, A15 and A20 to A22):
-//! - the messages of the server are asked for one after the other ([`connection`]): one that is
-//!   missing, repeated, out of order or not known cannot be taken for another. Each fills its
-//!   stated length, and nothing follows ServerHello or Finished in their record;
-//! - ServerHello must choose what was offered: version, cipher suite, curve, no compression;
-//! - after ServerHello a record in clear is an error, except one ChangeCipherSpec before the
-//!   end of the handshake;
-//! - a record without a content type, an unknown message, a counter at its end are errors and
-//!   not panics;
-//! - extensions that were not asked for are refused;
-//! - the first error ends the connection for good, and its keys are dropped;
-//! - no call loses or repeats bytes when it is dropped (see [`TlsConnection`]). In the original,
-//!   a write dropped half-way made the next record use the same nonce again;
-//! - the verifier is asynchronous, and the connection opens only if it says that the server is
-//!   proven;
-//! - each connection draws its random numbers itself, and stops there if the generator is not
-//!   ready;
-//! - the state of an open connection holds the keys of the records and nothing else.
-//!
-//! **Not supported**, as in the original: a handshake message split over several records (A8), a
-//! key update (A12), a second ClientHello, a server that asks for a client certificate, even as
-//! an option.
+//! Kept until its next version (design D1, upstream issue #243):
+//! - **two panics** can be reached from the network: an encrypted record with nothing in it, from
+//!   anyone who answers the handshake, and a handshake message that is not a ticket in an open
+//!   session, which anyone on the path can inject in clear;
+//! - a `close_notify` in clear is believed, and a ticket in clear is ignored;
+//! - the order of the server's messages is not enforced: the verifier only takes one certificate,
+//!   then its proof;
+//! - a handshake message split over several records, a key update and a second ClientHello are
+//!   not supported;
+//! - a server that asks for a client certificate gets an empty one, and may refuse later;
+//! - its list of offered signatures cannot be narrowed to what the verifier takes;
+//! - its errors say little: most refusals of the protocol are [`TlsError::Protocol`].
 
 // Cargo `[lints]` do not reach doctests (design D13).
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
-mod asynch;
 mod authorities;
-mod buffer;
 mod connection;
-mod content_types;
-mod handshake;
-mod key_schedule;
-mod parse_buffer;
-mod record_reader;
 mod verifier;
-mod write_buffer;
 
-pub use asynch::TlsConnection;
 pub use authorities::LETS_ENCRYPT;
+pub use connection::TlsConnection;
 pub use pki_types::TrustAnchor;
 pub use verifier::{authority, CertificateError, Trust, Verifier};
 
@@ -75,16 +50,10 @@ pub enum TlsError {
     InvalidHost,
     /// The generator is not ready, or gave numbers that cannot be used. Nothing was sent.
     Random,
-    /// The server asks for a client certificate, which Nova does not have.
-    ClientCertificateRequested,
-    /// The server refused with this alert (RFC 8446, section 6).
+    /// The server answered the first message with this alert (RFC 8446, section 6).
     Alert(u8),
-    /// A message or a record that has no place here, in clear ones included.
-    UnexpectedMessage,
-    /// A message or a record that is not well formed.
-    DecodeError,
-    /// The server chose something that was not offered.
-    IllegalParameter,
+    /// The server said something that is refused: not well formed, out of place, not offered.
+    Protocol,
     /// A record that cannot be decrypted.
     BadRecordMac,
     /// The server did not prove that it holds the key of its certificate, or its end of
@@ -100,8 +69,6 @@ pub enum TlsError {
     NotOpen,
     /// The transport failed.
     Io(embedded_io_async::ErrorKind),
-    /// A cryptographic function refused its input: a fault of this crate.
-    Internal,
 }
 
 impl core::fmt::Display for TlsError {
@@ -119,18 +86,4 @@ impl embedded_io_async::Error for TlsError {
             _ => embedded_io_async::ErrorKind::Other,
         }
     }
-}
-
-/// Lets the other tasks run once.
-async fn yield_now() {
-    let mut yielded = false;
-    core::future::poll_fn(|context| {
-        if yielded {
-            return core::task::Poll::Ready(());
-        }
-        yielded = true;
-        context.waker().wake_by_ref();
-        core::task::Poll::Pending
-    })
-    .await;
 }

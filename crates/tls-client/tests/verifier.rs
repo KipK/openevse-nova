@@ -1,8 +1,11 @@
-//! Which servers are accepted (design D1, D1b; requirement "The server is always verified").
+//! Which servers are accepted (design D1, D1b, D3, D8; requirement "The server is always
+//! verified").
 
 mod common;
 
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+use p256::elliptic_curve::sec1::ToEncodedPoint;
 
 use common::certificates::{Certificate, Key, Signing, NOW, OID_CLIENT_AUTH};
 use common::server::{Session, Wire, DATA, HANDSHAKE};
@@ -159,24 +162,6 @@ fn announced_name() {
     assert_eq!(by_address.len() + name.len(), hello(HOST).len());
 }
 
-/// Exactly what is accepted (see `signatures_of_certificates`), the proof of the key apart.
-#[test]
-fn announced_signatures() {
-    let hello = |setup: &Setup| {
-        let mut hello = Vec::new();
-        setup.run(|s| hello = s.client_hello.clone());
-        hello
-    };
-    let holds = |hello: &[u8], text: &[u8]| hello.windows(text.len()).any(|part| part == text);
-    let proofs = b"\x00\x0d\x00\x08\x00\x06\x04\x03\x08\x04\x05\x03";
-    let certificates = b"\x00\x32\x00\x0e\x00\x0c\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01";
-    let by_authority = hello(&Setup::good());
-    assert!(holds(&by_authority, proofs) && holds(&by_authority, certificates));
-    // The signature of an exact certificate is not looked at, and may be any.
-    let exact = hello(&exact(Certificate::server(HOST, HOST)));
-    assert!(holds(&exact, proofs) && !holds(&exact, b"\x00\x32\x00\x0e"));
-}
-
 #[test]
 fn hosts_that_are_neither_a_name_nor_an_address() {
     let trust = Trust {
@@ -295,9 +280,10 @@ fn scenario_p384_chain_and_the_other_kinds_of_keys() {
     }
 }
 
+/// GitHub's chains need 3 signatures at most (design D1b).
 #[test]
 fn intermediate_authorities() {
-    for count in 0..=4 {
+    for count in 0..=2 {
         let mut setup = Setup::chain(count);
         assert_eq!(usize::from(accepted(&setup).signatures), count + 1);
         // In any order after the server's own.
@@ -308,6 +294,13 @@ fn intermediate_authorities() {
             assert_eq!(refused(&setup), CertificateError::UnknownAuthority);
         }
     }
+    for count in 3..=4 {
+        let outcome = run(&Setup::chain(count));
+        let too_many = Err(TlsError::Certificate(CertificateError::TooManySignatures));
+        assert_eq!((outcome.opened, outcome.signatures), (too_many, 3));
+    }
+    let error = TlsError::Certificate(CertificateError::ChainTooLong);
+    assert_eq!(run(&Setup::chain(5)).opened, Err(error));
 }
 
 /// A server that signs another one as if it were an authority.
@@ -356,26 +349,13 @@ fn scenario_forged_chain() {
             setup.chain.push(certificate.sign(&key, &Key::p256(67)));
         }
         let outcome = run(&setup);
-        // The other tasks had a turn after the key exchange and after each signature.
-        assert_eq!(outcome.turns, 1 + u32::from(outcome.signatures));
         (outcome.opened, outcome.signatures)
     };
     let wrong = Err(TlsError::Certificate(CertificateError::WrongSignature));
     let too_many = Err(TlsError::Certificate(CertificateError::TooManySignatures));
     assert_eq!(forged(1, false), (wrong, 2));
-    // Each certificate against the authority, once, however many paths go through it.
-    assert_eq!(forged(4, false), (wrong, 5));
-    assert_eq!(forged(4, true), (too_many, 5));
-}
-
-/// None of the long computations follows another without a turn in between.
-#[test]
-fn a_turn_for_the_other_tasks_after_each_signature() {
-    for count in 0..=4 {
-        let outcome = accepted(&Setup::chain(count));
-        // The key exchange, the signatures of the certificates, the proof of the key.
-        assert_eq!(outcome.turns, 1 + u32::from(outcome.signatures) + 1);
-    }
+    assert_eq!(forged(4, false), (too_many, 3));
+    assert_eq!(forged(4, true), (too_many, 3));
 }
 
 #[test]
@@ -497,9 +477,9 @@ fn a_verifier_forgets_the_previous_server() {
         let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
         let wire = Wire::new(behaviour);
         let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-        let opened = block_on(connection.open(&mut verifier, Some(NOW), same_random)).0;
+        let opened = block_on(connection.open(&mut verifier, Some(NOW), same_random));
         // Only once.
-        let again = block_on(connection.open(&mut verifier, Some(NOW), same_random)).0;
+        let again = block_on(connection.open(&mut verifier, Some(NOW), same_random));
         assert_eq!(again, Err(TlsError::NotOpen));
         opened.is_ok()
     };
@@ -549,6 +529,10 @@ fn random_numbers_are_drawn_once() {
         hello
     };
     let (first, second) = (hello(&setup), hello(&setup));
+    // What the library draws: the 32 bytes it sends, then the secret key of the exchange.
+    let secret = p256::SecretKey::from_slice(&[1; 32]).unwrap();
+    let public = secret.public_key().to_encoded_point(false);
+    assert!(first.windows(65).any(|part| part == public.as_bytes()));
     assert_eq!(
         (&first[6..38], &second[6..38]),
         (&[1; 32][..], &[2; 32][..])
@@ -609,16 +593,17 @@ fn buffers_of_any_size() {
         let (mut reception, mut emission) = (vec![0; reception], vec![0; emission]);
         let wire = Wire::new(|s| setup.answer(s));
         let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-        block_on(connection.open(&mut verifier, Some(NOW), same_random)).0
+        block_on(connection.open(&mut verifier, Some(NOW), same_random))
     };
     let mut opened = 0;
-    for size in 0..400 {
+    // 128 and less is refused by a panic of the library, see `TlsConnection::new`.
+    for size in 129..400 {
         match open(6144, size) {
             Ok(()) => opened += 1,
             error => assert_eq!(error, Err(TlsError::InsufficientSpace), "{size}"),
         }
     }
-    assert!((200..300).contains(&opened), "{opened}");
+    assert!((150..250).contains(&opened), "{opened}");
     for size in (0..1500).step_by(7) {
         let result = open(size, 1024);
         assert!(matches!(result, Ok(()) | Err(TlsError::InsufficientSpace)));

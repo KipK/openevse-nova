@@ -1,5 +1,5 @@
-//! The answers of the verifier, which looks for a path again after each signature, against the
-//! ones of `rustls-webpki` computing the signatures inside its walk.
+//! The answers of the verifier, which counts the signatures and uses its own, against the ones
+//! of `rustls-webpki` with `p256` and no limit.
 
 mod common;
 

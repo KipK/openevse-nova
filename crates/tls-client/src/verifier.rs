@@ -1,28 +1,32 @@
 //! The proof that the server is the one asked for (design D1, D1b).
 //!
 //! `rustls-webpki` finds the path from the server's certificate to a known authority and checks
-//! names, dates, constraints and usage. The signatures are not computed inside its walk, which
-//! may ask for a hundred of them in one call: the walk stops at the first one not checked yet,
-//! this one is computed outside of it, the other tasks get their turn, and the walk starts again.
+//! names, dates, constraints and usage, and computes the signatures of the path. It may ask for a
+//! hundred of them in one call, which cannot be interrupted: after [`MAX_SIGNATURES`] the
+//! algorithms answer "invalid" without computing.
 
 use core::fmt::Debug;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use core::time::Duration;
 
+use embedded_tls::{
+    Aes128GcmSha256, CertificateEntryRef, CertificateRef, CertificateVerifyRef, SignatureScheme,
+    TlsVerifier,
+};
 use pki_types::{
     alg_id, AlgorithmIdentifier, CertificateDer, InvalidSignature, ServerName,
     SignatureVerificationAlgorithm, TrustAnchor, UnixTime,
 };
+use sha2::{Digest, Sha256};
 use tls_verify::{der, Hash};
 use webpki::{EndEntityCert, KeyUsage};
 
-use crate::handshake::certificate::{CertificateRef, MAX_INTERMEDIATES};
-use crate::handshake::certificate_verify::CertificateVerifyRef;
-use crate::key_schedule::HashArray;
-use crate::{yield_now, TlsError};
+use crate::TlsError;
 
-/// Signatures of certificates checked for one connection: the server's and four intermediates.
-const MAX_SIGNATURES: usize = MAX_INTERMEDIATES + 1;
+/// Signatures of certificates computed for one connection (design D1b).
+const MAX_SIGNATURES: u8 = 3;
+/// Certificates a server may send after its own.
+const MAX_INTERMEDIATES: usize = 4;
 /// The largest key taken: RSA of 4096 bits is 526 bytes.
 const MAX_KEY: usize = 540;
 
@@ -60,7 +64,7 @@ pub enum CertificateError {
     WrongUsage,
     /// More than 4 intermediate authorities.
     ChainTooLong,
-    /// More than 5 signatures would have to be checked.
+    /// More than 3 signatures would have to be checked.
     TooManySignatures,
     /// Anything else: not well formed, a constraint not met, an authority used as a server.
     Invalid,
@@ -83,7 +87,7 @@ impl From<webpki::Error> for CertificateError {
     }
 }
 
-/// The signatures that Nova can check. `CERTIFICATE_SCHEMES` of the ClientHello says the same.
+/// The signatures that Nova can check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     RsaPkcs1Sha256,
@@ -110,11 +114,11 @@ impl Scheme {
 
     /// The proof of a key in TLS 1.3 (RFC 8446, section 4.2.3): one hash for each kind of key, and
     /// no PKCS#1 v1.5.
-    fn of_handshake(code: u16) -> Option<Self> {
-        match code {
-            0x0403 => Some(Self::EcdsaP256Sha256),
-            0x0503 => Some(Self::EcdsaP384Sha384),
-            0x0804 => Some(Self::RsaPssSha256),
+    fn of_handshake(scheme: SignatureScheme) -> Option<Self> {
+        match scheme {
+            SignatureScheme::EcdsaSecp256r1Sha256 => Some(Self::EcdsaP256Sha256),
+            SignatureScheme::EcdsaSecp384r1Sha384 => Some(Self::EcdsaP384Sha384),
+            SignatureScheme::RsaPssRsaeSha256 => Some(Self::RsaPssSha256),
             _ => None,
         }
     }
@@ -181,90 +185,33 @@ fn ecdsa_p256(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool 
         .is_ok()
 }
 
-/// One signature to check: the scheme, then the address and the length of the key, of the
-/// message and of the signature.
-///
-/// They are addresses because webpki lends its slices only for the time of the call. All of them
-/// are inside the certificates and the authorities, which do not move while a chain is verified:
-/// the same addresses are the same bytes, and [`find`] gives the bytes back.
-type Work = [usize; 7];
-
-fn work(scheme: Scheme, key: &[u8], message: &[u8], signature: &[u8]) -> Work {
-    let [a, b, c] = [key, message, signature].map(|bytes| (bytes.as_ptr().addr(), bytes.len()));
-    [scheme as usize, a.0, a.1, b.0, b.1, c.0, c.1]
-}
-
-/// The bytes at this address, if they are inside one of `regions`.
-fn find<'b>(
-    mut regions: impl Iterator<Item = &'b [u8]>,
-    address: usize,
-    len: usize,
-) -> Option<&'b [u8]> {
-    regions.find_map(|region| {
-        let start = address.checked_sub(region.as_ptr().addr())?;
-        region.get(start..start.checked_add(len)?)
-    })
-}
-
-/// The first signature that a walk needed and did not find among the checked ones. Atomics only
-/// because webpki wants its algorithms `Sync`.
-#[derive(Debug, Default)]
-struct Wanted {
-    some: AtomicUsize,
-    work: [AtomicUsize; 7],
-}
-
-impl Wanted {
-    fn note(&self, work: &Work) {
-        if self.some.load(Relaxed) == 0 {
-            self.some.store(1, Relaxed);
-            for (to, from) in self.work.iter().zip(work) {
-                to.store(*from, Relaxed);
-            }
-        }
-    }
-
-    fn take(&self) -> Option<Work> {
-        (self.some.load(Relaxed) != 0).then(|| self.work.each_ref().map(|x| x.load(Relaxed)))
-    }
-}
-
-/// The signatures computed so far, and whether they are right.
-#[derive(Debug, Default)]
-struct Checked([Option<(Work, bool)>; MAX_SIGNATURES]);
-
-impl Checked {
-    fn get(&self, work: &Work) -> Option<bool> {
-        self.0
-            .iter()
-            .flatten()
-            .find_map(|(checked, valid)| (checked == work).then_some(*valid))
-    }
-}
-
-/// What webpki sees of a scheme: it looks the answer up, and never computes.
+/// What webpki sees of a scheme. The trait must be `Sync`, hence atomics, though one walk alone
+/// uses them: they are on its stack, and the count they start from is the connection's.
 #[derive(Debug)]
-struct Lookup<'a> {
+struct Counted<'a> {
     scheme: Scheme,
-    checked: &'a Checked,
-    wanted: &'a Wanted,
+    computed: &'a AtomicU8,
+    /// One signature too many was asked for.
+    too_many: &'a AtomicBool,
 }
 
-impl SignatureVerificationAlgorithm for Lookup<'_> {
+impl SignatureVerificationAlgorithm for Counted<'_> {
     fn verify_signature(
         &self,
         public_key: &[u8],
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        let work = work(self.scheme, public_key, message, signature);
-        match self.checked.get(&work) {
-            Some(true) => Ok(()),
-            Some(false) => Err(InvalidSignature),
-            None => {
-                self.wanted.note(&work);
-                Err(InvalidSignature)
-            }
+        let computed = self.computed.load(Relaxed);
+        if computed >= MAX_SIGNATURES {
+            self.too_many.store(true, Relaxed);
+            return Err(InvalidSignature);
+        }
+        self.computed.store(computed + 1, Relaxed);
+        if self.scheme.verify(public_key, message, signature) {
+            Ok(())
+        } else {
+            Err(InvalidSignature)
         }
     }
 
@@ -277,48 +224,57 @@ impl SignatureVerificationAlgorithm for Lookup<'_> {
     }
 }
 
-/// The key of the server, kept from its certificate to its proof: the buffer that holds the
-/// certificate receives the next record meanwhile.
-struct ServerKey {
-    algorithm: AlgorithmIdentifier,
-    len: usize,
-    bytes: [u8; MAX_KEY],
+/// Where the server stands with its proof.
+// Nothing to box the key into without `alloc`, and there is one verifier per connection.
+#[allow(clippy::large_enum_variant)]
+enum Proof {
+    /// No certificate accepted yet.
+    None,
+    /// Its certificate is accepted. The key and the handshake up to it are kept until the server
+    /// signs them: the buffer that holds the certificate receives the next record meanwhile.
+    Awaited {
+        algorithm: AlgorithmIdentifier,
+        len: usize,
+        key: [u8; MAX_KEY],
+        transcript: Sha256,
+    },
+    /// It signed them with that key.
+    Given,
 }
 
-/// Verifies the server of one connection. About 600 bytes, needed for the handshake only.
+/// Verifies the server of one connection. About 700 bytes, needed for the handshake only.
 pub struct Verifier<'a> {
     trust: Trust<'a>,
     host: Option<ServerName<'a>>,
+    /// The name to announce: none for an address, and no final dot (RFC 6066, section 3).
+    name: Option<&'a str>,
     /// Given for each connection, `None` while the clock is not set.
     now_s: Option<u64>,
     signatures: u8,
-    /// Set by the certificate, taken by the proof of the key.
-    key: Option<ServerKey>,
-    proven: bool,
+    proof: Proof,
+    /// Why this verifier ended the handshake: the library's own errors cannot say it.
+    refusal: Option<TlsError>,
 }
 
 impl<'a> Verifier<'a> {
     /// `host` is the name or the address the connection was asked for. It may be anything when
     /// only an exact certificate is trusted.
     pub fn new(host: &'a str, trust: Trust<'a>) -> Result<Self, TlsError> {
-        let host = ServerName::try_from(host).ok();
-        if host.is_none() && !trust.authorities.is_empty() {
+        let parsed = ServerName::try_from(host).ok();
+        if parsed.is_none() && !trust.authorities.is_empty() {
             return Err(TlsError::InvalidHost);
         }
+        let name = matches!(parsed, Some(ServerName::DnsName(_)))
+            .then(|| host.strip_suffix('.').unwrap_or(host));
         Ok(Self {
             trust,
-            host,
+            host: parsed,
+            name,
             now_s: None,
             signatures: 0,
-            key: None,
-            proven: false,
+            proof: Proof::None,
+            refusal: None,
         })
-    }
-
-    /// Whether the certificate is accepted and the server proved that it holds its key. Not
-    /// public: the handshake has to end well too, and only `open` says so.
-    pub(crate) fn is_proven(&self) -> bool {
-        self.proven
     }
 
     /// Signatures of certificates computed for this connection, right or wrong.
@@ -326,182 +282,196 @@ impl<'a> Verifier<'a> {
         self.signatures
     }
 
+    /// Whether the certificate is accepted and the server proved that it holds its key. Not
+    /// public: the handshake has to end well too, and only `open` says so.
+    pub(crate) fn is_proven(&self) -> bool {
+        matches!(self.proof, Proof::Given)
+    }
+
+    pub(crate) fn refusal(&self) -> Option<TlsError> {
+        self.refusal
+    }
+
+    pub(crate) fn server_name(&self) -> Option<&'a str> {
+        self.name
+    }
+
     /// Forgets the previous server. Without the time, only an exact certificate can be accepted.
     pub(crate) fn start(&mut self, now_s: Option<u64>) -> Result<(), TlsError> {
         self.now_s = now_s;
         self.signatures = 0;
-        self.key = None;
-        self.proven = false;
+        self.proof = Proof::None;
+        self.refusal = None;
         if now_s.is_none() && self.trust.certificate.is_none() {
             return Err(TlsError::ClockNotSet);
         }
         Ok(())
     }
 
-    /// The name to announce: none for an address, and no final dot (RFC 6066, section 3).
-    pub(crate) fn server_name(&self) -> Option<&str> {
-        match &self.host {
-            Some(ServerName::DnsName(name)) => {
-                let name = name.as_ref();
-                Some(name.strip_suffix('.').unwrap_or(name))
-            }
-            _ => None,
-        }
+    fn refuse(&mut self, refusal: TlsError) -> embedded_tls::TlsError {
+        self.refusal = Some(refusal);
+        embedded_tls::TlsError::InvalidCertificate
     }
 
-    /// Whether the server is told which signatures its certificates may have. An exact certificate
-    /// may have any, since nobody looks at it: a server that obeys would not send it.
-    pub(crate) fn limits_certificates(&self) -> bool {
-        self.trust.certificate.is_none()
-    }
-
-    pub(crate) async fn verify_certificate(
+    #[inline(never)]
+    fn accept_certificate(
         &mut self,
+        transcript: &Sha256,
         certificates: &CertificateRef<'_>,
     ) -> Result<(), TlsError> {
-        if self.trust.certificate != Some(certificates.server) {
+        // A server has one certificate message.
+        if !matches!(self.proof, Proof::None) {
+            return Err(TlsError::Protocol);
+        }
+        let mut entries = certificates.entries.iter().map(|entry| match entry {
+            CertificateEntryRef::X509(der) | CertificateEntryRef::RawPublicKey(der) => *der,
+        });
+        let server = entries
+            .next()
+            .ok_or(TlsError::Certificate(CertificateError::Invalid))?;
+        if self.trust.certificate != Some(server) {
             if self.trust.authorities.is_empty() && self.trust.certificate.is_some() {
                 let error = CertificateError::NotTheStoredCertificate;
                 return Err(TlsError::Certificate(error));
             }
-            self.verify_chain(certificates).await?;
+            let mut intermediates: [&[u8]; MAX_INTERMEDIATES] = [&[]; MAX_INTERMEDIATES];
+            let mut count = 0;
+            for der in entries {
+                let slot = intermediates
+                    .get_mut(count)
+                    .ok_or(TlsError::Certificate(CertificateError::ChainTooLong))?;
+                *slot = der;
+                count += 1;
+            }
+            let intermediates = intermediates.map(CertificateDer::from);
+            self.verify_chain(server, intermediates.get(..count).unwrap_or_default())?;
         }
-        self.keep_key(certificates.server)
+        self.proof = awaited(server, transcript).map_err(TlsError::Certificate)?;
+        Ok(())
     }
 
-    /// The proof of the key: a signature of the handshake up to the certificate.
     #[inline(never)]
-    pub(crate) fn verify_signature(
+    fn verify_chain(
         &mut self,
-        transcript: &HashArray,
-        verify: &CertificateVerifyRef<'_>,
+        server: &[u8],
+        intermediates: &[CertificateDer<'_>],
     ) -> Result<(), TlsError> {
-        let key = self.key.take().ok_or(TlsError::UnexpectedMessage)?;
-        let scheme =
-            Scheme::of_handshake(verify.signature_scheme).ok_or(TlsError::IllegalParameter)?;
-        if scheme.public_key_alg_id() != key.algorithm {
-            return Err(TlsError::IllegalParameter);
-        }
-        const CONTEXT: &[u8; 34] = b"TLS 1.3, server CertificateVerify\0";
-        let mut message = [0x20; 64 + CONTEXT.len() + 32];
-        for (to, from) in message[64..]
-            .iter_mut()
-            .zip(CONTEXT.iter().chain(transcript))
-        {
-            *to = *from;
-        }
-        let bytes = key.bytes.get(..key.len).ok_or(TlsError::Internal)?;
-        self.proven = scheme.verify(bytes, &message, verify.signature);
-        if self.proven {
-            Ok(())
-        } else {
-            Err(TlsError::InvalidSignature)
-        }
-    }
-
-    async fn verify_chain(&mut self, certificates: &CertificateRef<'_>) -> Result<(), TlsError> {
         let now_s = self.now_s.ok_or(TlsError::ClockNotSet)?;
-        let mut checked = Checked::default();
-        loop {
-            let Some(work) = self
-                .walk(certificates, now_s, &checked)
-                .map_err(TlsError::Certificate)?
-            else {
-                return Ok(());
-            };
-            let Some(free) = checked.0.iter_mut().find(|slot| slot.is_none()) else {
-                return Err(TlsError::Certificate(CertificateError::TooManySignatures));
-            };
-            *free = Some((work, self.compute(certificates, &work)));
-            self.signatures += 1;
-            yield_now().await;
-        }
-    }
-
-    /// Looks for a path with the signatures already checked. Returns the next one to check, or
-    /// `None` when the server is accepted.
-    #[inline(never)]
-    fn walk(
-        &self,
-        certificates: &CertificateRef<'_>,
-        now_s: u64,
-        checked: &Checked,
-    ) -> Result<Option<Work>, CertificateError> {
-        let server = CertificateDer::from(certificates.server);
-        let server = EndEntityCert::try_from(&server)?;
-        let host = self.host.as_ref().ok_or(CertificateError::WrongName)?;
-        server.verify_is_valid_for_subject_name(host)?;
-
-        let count = certificates
-            .intermediates
-            .iter()
-            .take_while(|der| !der.is_empty())
-            .count();
-        let intermediates = certificates.intermediates.map(CertificateDer::from);
-        let wanted = Wanted::default();
-        let algorithms = Scheme::ALL.map(|scheme| Lookup {
+        let computed = AtomicU8::new(self.signatures);
+        let too_many = AtomicBool::new(false);
+        let algorithms = Scheme::ALL.map(|scheme| Counted {
             scheme,
-            checked,
-            wanted: &wanted,
+            computed: &computed,
+            too_many: &too_many,
         });
         let algorithms = algorithms
             .each_ref()
             .map(|algorithm| algorithm as &dyn SignatureVerificationAlgorithm);
-        let result = server.verify_for_usage(
-            &algorithms,
-            self.trust.authorities,
-            intermediates.get(..count).unwrap_or_default(),
-            UnixTime::since_unix_epoch(Duration::from_secs(now_s)),
-            KeyUsage::server_auth(),
-            None,
-            None,
-        );
-        match (result, wanted.take()) {
-            (Ok(_), _) => Ok(None),
-            (Err(_), Some(work)) => Ok(Some(work)),
-            (Err(error), None) => Err(error.into()),
-        }
+        let result = (|| {
+            let server = CertificateDer::from(server);
+            let server = EndEntityCert::try_from(&server)?;
+            // The name first: it costs nothing.
+            let host = self.host.as_ref().ok_or(CertificateError::WrongName)?;
+            server.verify_is_valid_for_subject_name(host)?;
+            server
+                .verify_for_usage(
+                    &algorithms,
+                    self.trust.authorities,
+                    intermediates,
+                    UnixTime::since_unix_epoch(Duration::from_secs(now_s)),
+                    KeyUsage::server_auth(),
+                    None,
+                    None,
+                )
+                .map(|_| ())
+                .map_err(CertificateError::from)
+        })();
+        self.signatures = computed.load(Relaxed);
+        result.map_err(|error| {
+            TlsError::Certificate(if too_many.load(Relaxed) {
+                CertificateError::TooManySignatures
+            } else {
+                error
+            })
+        })
     }
 
-    fn compute(&self, certificates: &CertificateRef<'_>, work: &Work) -> bool {
-        let regions = || {
-            let authorities = self.trust.authorities.iter();
-            core::iter::once(certificates.server)
-                .chain(certificates.intermediates)
-                .chain(authorities.map(|authority| authority.subject_public_key_info.as_ref()))
-        };
-        let [scheme, a, a_len, b, b_len, c, c_len] = *work;
-        let (Some(scheme), Some(key), Some(message), Some(signature)) = (
-            Scheme::ALL.into_iter().find(|s| *s as usize == scheme),
-            find(regions(), a, a_len),
-            find(regions(), b, b_len),
-            find(regions(), c, c_len),
-        ) else {
-            return false;
-        };
-        scheme.verify(key, message, signature)
-    }
-
+    /// The proof of the key: a signature of the handshake up to the certificate.
     #[inline(never)]
-    fn keep_key(&mut self, certificate: &[u8]) -> Result<(), TlsError> {
-        let (algorithm, key) =
-            public_key(certificate).ok_or(TlsError::Certificate(CertificateError::Invalid))?;
-        let algorithm = Scheme::ALL
-            .into_iter()
-            .map(Scheme::public_key_alg_id)
-            .find(|known| known.as_ref() == algorithm);
-        let mut bytes = [0; MAX_KEY];
-        let (Some(algorithm), Some(to)) = (algorithm, bytes.get_mut(..key.len())) else {
-            return Err(TlsError::Certificate(CertificateError::Unsupported));
-        };
-        to.copy_from_slice(key);
-        self.key = Some(ServerKey {
+    fn accept_proof(&mut self, verify: &CertificateVerifyRef<'_>) -> Result<(), TlsError> {
+        let Proof::Awaited {
             algorithm,
-            len: key.len(),
-            bytes,
-        });
+            len,
+            key,
+            transcript,
+        } = core::mem::replace(&mut self.proof, Proof::None)
+        else {
+            return Err(TlsError::Protocol);
+        };
+        let scheme = Scheme::of_handshake(verify.signature_scheme)
+            .filter(|scheme| scheme.public_key_alg_id() == algorithm)
+            .ok_or(TlsError::InvalidSignature)?;
+        const CONTEXT: &[u8; 34] = b"TLS 1.3, server CertificateVerify\0";
+        let transcript = transcript.finalize();
+        let mut message = [0x20; 64 + CONTEXT.len() + 32];
+        for (to, from) in message[64..]
+            .iter_mut()
+            .zip(CONTEXT.iter().chain(&transcript))
+        {
+            *to = *from;
+        }
+        let key = key.get(..len).ok_or(TlsError::InvalidSignature)?;
+        if !scheme.verify(key, &message, verify.signature) {
+            return Err(TlsError::InvalidSignature);
+        }
+        self.proof = Proof::Given;
         Ok(())
     }
+}
+
+impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
+    /// The host was given to [`Verifier::new`].
+    fn set_hostname_verification(&mut self, _host: &str) -> Result<(), embedded_tls::TlsError> {
+        Ok(())
+    }
+
+    fn verify_certificate(
+        &mut self,
+        transcript: &Sha256,
+        certificates: CertificateRef<'_>,
+    ) -> Result<(), embedded_tls::TlsError> {
+        self.accept_certificate(transcript, &certificates)
+            .map_err(|refusal| self.refuse(refusal))
+    }
+
+    fn verify_signature(
+        &mut self,
+        verify: CertificateVerifyRef<'_>,
+    ) -> Result<(), embedded_tls::TlsError> {
+        self.accept_proof(&verify)
+            .map_err(|refusal| self.refuse(refusal))
+    }
+}
+
+/// Keeps the key of an accepted certificate.
+#[inline(never)]
+fn awaited(certificate: &[u8], transcript: &Sha256) -> Result<Proof, CertificateError> {
+    let (algorithm, bytes) = public_key(certificate).ok_or(CertificateError::Invalid)?;
+    let algorithm = Scheme::ALL
+        .into_iter()
+        .map(Scheme::public_key_alg_id)
+        .find(|known| known.as_ref() == algorithm);
+    let mut key = [0; MAX_KEY];
+    let (Some(algorithm), Some(to)) = (algorithm, key.get_mut(..bytes.len())) else {
+        return Err(CertificateError::Unsupported);
+    };
+    to.copy_from_slice(bytes);
+    Ok(Proof::Awaited {
+        algorithm,
+        len: bytes.len(),
+        key,
+        transcript: transcript.clone(),
+    })
 }
 
 /// The algorithm and the key of a certificate (RFC 5280, section 4.1). Also reads version 1

@@ -495,6 +495,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "embassy-futures"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc2d050bdc5c21e0862a89256ed8029ae6c290a93aecefc73084b3002cdebb01"
+
+[[package]]
 name = "embedded-hal"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -537,6 +543,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69aa7787b8ba0cf4e626c95839f811d853b75e24a0f7312a1eef324fedc13b21"
 dependencies = [
  "embedded-storage",
+]
+
+[[package]]
+name = "embedded-tls"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ff3c16c9cedcab3ef5c79fd46349152adbb98f997b937cb1ead7655f5c07e43"
+dependencies = [
+ "aes-gcm",
+ "digest 0.10.7",
+ "ecdsa",
+ "embedded-io",
+ "embedded-io-async",
+ "generic-array",
+ "heapless 0.9.4",
+ "hkdf",
+ "hmac 0.12.1",
+ "p256",
+ "portable-atomic",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "signature",
+ "typenum",
 ]
 
 [[package]]
@@ -1554,8 +1583,9 @@ name = "tls-client"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "embassy-futures",
  "embedded-io-async",
- "hkdf",
+ "embedded-tls",
  "hmac 0.12.1",
  "p256",
  "p384",

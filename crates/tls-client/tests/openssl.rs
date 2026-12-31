@@ -233,7 +233,6 @@ impl Client {
             }
             connection.close().await
         })
-        .0
     }
 }
 
@@ -339,8 +338,8 @@ fn the_exact_certificate() {
     assert_eq!(client.talk(&server), other);
 }
 
-/// The signature of an exact certificate may be one that Nova cannot check: OpenSSL would refuse
-/// to send it if the ClientHello left it out of the ones accepted in certificates.
+/// The signature of an exact certificate may be one that Nova cannot check: OpenSSL sends it,
+/// though the ClientHello of the library cannot say that it is accepted.
 #[test]
 fn the_exact_certificate_with_another_signature() {
     if openssl_is_missing() {
@@ -350,8 +349,8 @@ fn the_exact_certificate_with_another_signature() {
     directory.certificates_with("P-256", "P-256", "-sha512");
     let server = directory.serve("-tls1_3");
     let mut client = Client::of(&directory);
-    // As the certificate of an authority, that is the only answer.
-    assert_eq!(client.talk(&server), Err(TlsError::Alert(40)));
+    // Not through its authority.
+    assert_eq!(client.talk(&server), refused(CertificateError::Unsupported));
     client.certificate = Some(directory.der("server.der"));
     assert_eq!(client.talk(&server), Ok(()));
     client.root = None;
@@ -377,11 +376,9 @@ fn unsupported_servers() {
         Err(TlsError::Alert(40))
     );
     assert_eq!(talk("-tls1_3 -groups X25519"), Err(TlsError::Alert(40)));
-    // Client certificates, required or as an option.
-    for option in ["-Verify 1", "-verify 1"] {
-        let answer = talk(&format!("-tls1_3 {option}"));
-        assert_eq!(answer, Err(TlsError::ClientCertificateRequested));
-    }
+    // Client certificates: an empty one is sent. Refused, when required, after the handshake.
+    assert_eq!(talk("-tls1_3 -verify 1"), Ok(()));
+    assert_eq!(talk("-tls1_3 -Verify 1"), Err(TlsError::Protocol));
     assert_eq!(talk("-tls1_3 -num_tickets 0"), Ok(()));
     assert_eq!(talk("-tls1_3 -record_padding 512"), Ok(()));
     // Data in small records is fine. A message split over two records is not (fact A8): the
@@ -393,5 +390,5 @@ fn unsupported_servers() {
     let client = Client::of(&directory);
     assert_eq!(client.talk(&directory.serve("-tls1_3")), Ok(()));
     let split = client.talk(&directory.serve(small));
-    assert_eq!(split, Err(TlsError::DecodeError));
+    assert_eq!(split, Err(TlsError::Protocol));
 }

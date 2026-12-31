@@ -69,8 +69,7 @@ fn github_pages() {
     let yr = &chain[2][..];
     let host = "kipk.github.io";
     let run = |chain: &[Vec<u8>], roots: &[&[u8]]| replay(host, chain, roots, FETCHED_S);
-    // The key of the server is RSA: the proof made with a P-256 key does not even fit it.
-    let accepted = TlsError::IllegalParameter;
+    let accepted = TlsError::InvalidSignature;
     // Through the copy of Root YR signed by X1, then without needing it.
     assert_eq!(run(&chain, &[ROOT_X1]), (accepted, 3));
     assert_eq!(run(&chain, &[yr]), (accepted, 2));
@@ -103,7 +102,9 @@ fn github() {
     // P-384 all along, and RSA for the last one if X1 alone is known.
     assert_eq!(run(&chain, &[ye]), (accepted, 2));
     assert_eq!(run(&chain, &[ROOT_X2]), (accepted, 3));
-    assert_eq!(run(&chain, &[ROOT_X1]), (accepted, 4));
+    // With X1 alone, one signature too many: the image holds the other roots (design D1b).
+    let too_many = refused(CertificateError::TooManySignatures);
+    assert_eq!(run(&chain, &[ROOT_X1]), (too_many, 3));
     // One bit of the last signature.
     let mut changed = chain.clone();
     *changed[2].last_mut().unwrap() ^= 1;
@@ -152,17 +153,17 @@ fn scenario_github_with_the_four_authorities() {
             s.flight(chain, &Key::p256(666));
         });
         let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-        let opened = block_on(connection.open(&mut verifier, Some(FETCHED_S), same_random)).0;
+        let opened = block_on(connection.open(&mut verifier, Some(FETCHED_S), same_random));
         (opened.unwrap_err(), verifier.signatures())
     };
     // Accepted: refused for the proof of the key only, see above.
     let (pages, github) = (split(PAGES), split(GITHUB));
-    let (of_rsa, of_p256) = (TlsError::IllegalParameter, TlsError::InvalidSignature);
-    assert_eq!(run("kipk.github.io", &pages), (of_rsa, 2));
-    assert_eq!(run("github.com", &github), (of_p256, 2));
+    let accepted = TlsError::InvalidSignature;
+    assert_eq!(run("kipk.github.io", &pages), (accepted, 2));
+    assert_eq!(run("github.com", &github), (accepted, 2));
     // Without the copies signed by the older roots.
-    assert_eq!(run("kipk.github.io", &pages[..2]), (of_rsa, 2));
-    assert_eq!(run("github.com", &github[..2]), (of_p256, 2));
+    assert_eq!(run("kipk.github.io", &pages[..2]), (accepted, 2));
+    assert_eq!(run("github.com", &github[..2]), (accepted, 2));
     let wrong_name = refused(CertificateError::WrongName);
     assert_eq!(run("example.com", &pages).0, wrong_name);
 }

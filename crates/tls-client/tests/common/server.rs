@@ -130,6 +130,9 @@ pub struct Session {
     application: Option<(Direction, Direction)>,
     /// What the client's Finished covers.
     finished_hash: [u8; 32],
+    /// Cleared by a test that says messages after its Finished: the library's keys and Finished
+    /// then cover them too, and what it sends is not for this server to read.
+    pub check_sent: bool,
     /// To send.
     pub out: Vec<u8>,
 }
@@ -144,6 +147,7 @@ impl Session {
             writing: None,
             application: None,
             finished_hash: [0; 32],
+            check_sent: true,
             out: Vec::new(),
         }
     }
@@ -288,6 +292,27 @@ impl Session {
         // Without a ServerHello there are no keys, and no one to read it.
         if let Some(keys) = &mut self.writing {
             self.out.extend(keys.seal(inner));
+        }
+    }
+
+    /// After its hello, the client sent the end of the handshake at most, or an alert.
+    pub fn received_no_data(&self, sent: &[u8]) {
+        let records = records(sent);
+        assert_eq!(records.concat(), sent, "a record sent in part");
+        let mut reading = self.reading.clone();
+        for record in &records[1..] {
+            if record[0] != DATA {
+                assert!(matches!(record[0], ALERT | CHANGE_CIPHER), "{record:?}");
+                continue;
+            }
+            let mut inner = reading
+                .as_mut()
+                .and_then(|keys| keys.open(record))
+                .expect("a record that is not of the handshake");
+            match inner.pop() {
+                Some(HANDSHAKE) => assert_eq!(inner[0], 20, "not a Finished"),
+                kind => assert_eq!(kind, Some(ALERT)),
+            }
         }
     }
 
