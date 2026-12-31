@@ -11,9 +11,13 @@ broker's receive time of the reading. Host durations are turned into guest (devi
 (`Pace`, which fails outside 0.8 to 1.25 guest seconds per host second).
 
 L2 evidence only: esp-emu's clock and network, a simulated controller and vehicle, Mosquitto in Docker. Real meters,
-vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 38 minutes,
-7 of them for the saves of m2-measurements-page, 11 of them in the last scenario and 8 in the resets of m2-pause-across-restart. Logs and `figures.txt` in
+vehicle ramps and controller timing are L3 (group 9). Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 49 minutes,
+7 of them for the saves of m2-measurements-page, 11 of them in the whole charge at the limit, 8 in the resets of
+m2-pause-across-restart and 13 in the overrun signal (m5-overrun-signal, last in the file). Logs and `figures.txt` in
 `artifacts/shedding/`.
+
+The overrun signal scenarios use the shortest delay, 10 s, and judge at the relay: the simulator reports the car under
+its boot lock too, unlike a real controller.
 """
 import http.client
 import json
@@ -27,14 +31,14 @@ from pathlib import Path
 import pytest
 
 from console_support import api, emu_log, pytest_missing, relay_text, stats, stats_reset, try_state
-from mqtt_support import (BASE, CLIENT_ID, MEASUREMENTS, MQTT, STACK_BOUND, Broker, get, main_stack_high_water,
-                          measurements, nvs_args, put, put_resource, readings_of, settings, status_of, wait_reading,
-                          wait_state)
+from mqtt_support import (BASE, CLIENT_ID, MEASUREMENTS, MQTT, STACK_BOUND, TOPICS, Broker, StubBroker, get,
+                          main_stack_high_water, measurements, nvs_args, put, put_resource, readings_of, settings,
+                          status_of, wait_reading, wait_state)
 from ota_chain import (NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, ChainEmu, after_last_banner, control_frames,
                        last_note, login_token, nova_pause_until, post_json, relay_state, sim_state, wait_confirmed,
                        wait_lock_released)
-from shedding_support import (L1, L2, L3, LIMIT, LIMIT_W, METER, POWER, VOLT, VOLTS, Pace, Plant, Pub, Relay, brief,
-                              cap_of, put_shedding, samples, sim_get, sim_post, wait_for, wait_uptime)
+from shedding_support import (L1, L2, L3, LIMIT, LIMIT_W, METER, POWER, SIGNAL, VOLT, VOLTS, Pace, Plant, Pub,
+                              Relay, brief, cap_of, put_shedding, samples, sim_get, sim_post, wait_for, wait_uptime)
 from test_http import http_request, wait_until
 # test_ota's banner is the boot line alone: test_reset's also matches an upload's "switched to nova-esp32".
 from test_ota import BANNER, curl_upload
@@ -1076,3 +1080,273 @@ def test_scenario_a_whole_charge_at_the_limit(unit):
     assert not wrong, wrong
     assert erased == 0 and set(stores) == {"Energy"}, (erased, stores)  # `Energy`: the watch of stores is not blind
     assert main <= STACK_BOUND, main
+
+
+# --- m5-overrun-signal, group 6 -------------------------------------------------------------------------------------
+
+DELAY_S = 10  # the shortest overrun delay
+DWELL_S = 30  # Nova's resume dwell, which starts when the cap allows a charge again
+CAR_OFF = {"soc_topic": "", "range_topic": "", "range_unit": "km", "charge_time_left_topic": "",
+           "charge_limit_topic": ""}
+
+
+def _use_signal(unit, delay_s: int = DELAY_S, **over) -> None:
+    """The signal on its topic, beside the meter's. `test_http_inputs.py` puts it over HTTP instead."""
+    _put_mqtt(unit, grid_overrun_topic=SIGNAL, grid_overrun_delay_s=delay_s, **over)
+
+
+def _at(relay: Relay, body: str, since_ms: float, pace: Pace, expected_s: int) -> int:
+    """The relay time of the first `$<body>` after `since_ms`: within 2 s of `expected_s` of the unit's clock."""
+    at = relay.wait(body, since_ms, expected_s + 20)
+    got_s = (at - since_ms) * pace.ratio() / 1000
+    _figures("overrun", {"frame": body, "after_s": round(got_s, 1), "expected_s": expected_s})
+    assert abs(got_s - expected_s) <= 2, f"`${body}` after {got_s:.1f} s, expected {expected_s} s"
+    return at
+
+
+def _currents(relay: Relay, since_ms: float, until_ms: float = float("inf")) -> list[tuple[int, int]]:
+    """`(relay ms, A)` of each `$SC`."""
+    return [(ms, int(b.split()[1])) for ms, b in relay.commands(since_ms, until_ms) if b.startswith("SC ")]
+
+
+def _reason(state: dict):
+    return state["shedding"]["reason"]
+
+
+def _paused_by_signal(state: dict) -> bool:
+    return cap_of(state) == 0 and state["status"]["kind"] == "paused" and _reason(state) == "overrun_signal"
+
+
+def test_scenario_signal_is_absent_from_a_unit_stored_without_it(unit):
+    """6.5: the unit's record has no signal: no source and a delay of 15 s, no reading."""
+    doc = measurements(unit)
+    assert (doc["grid_overrun_topic"], doc["grid_overrun_delay_s"]) == ("", 15), doc
+    assert doc["readings"]["grid_overrun"] is None, doc
+
+
+def test_scenario_signal_without_a_live_reading(unit):
+    """6.1 and 6.3: the fallback `min` and a lost meter: the signal pauses after twice the delay. Off, the pause lasts
+    for the rise filter time with the meter still lost, then one `$FE` with 6 A in force, after the resume dwell."""
+    relay, plant, pub = unit["relay"], unit["plant"], unit["pub"]
+    _use_signal(unit)
+    _live(unit, 4400, refresh_delay_s=5, rise_filter_s=35)
+    plant.stop()
+    wait_for(unit, lambda s: _reason(s) == "input_stale" and cap_of(s) == 6000
+             and s["limits"]["permitted_ma"] == 6000, "6 A of the fallback", 30)
+    pace, mark = Pace(unit), relay.ms(time.monotonic())
+    pub.send(SIGNAL, "ON")
+    _at(relay, "FS", mark, pace, 2 * DELAY_S)
+    wait_for(unit, _paused_by_signal, "the pause by the signal", 10)
+    time.sleep(3)
+    pace, off_ms = Pace(unit), relay.ms(time.monotonic())
+    pub.send(SIGNAL, "OFF")
+    seen = samples(unit, 30)
+    assert all(_paused_by_signal(s) for s in seen), [brief(s) for s in seen if not _paused_by_signal(s)][:3]
+    fe = _at(relay, "FE", off_ms, pace, 35 + DWELL_S)
+    assert _currents(relay, 0, fe)[-1][1] == 6, _currents(relay, mark, fe)
+    assert [b for _, b in relay.run_frames(mark)] == ["FS", "FE"], relay.run_frames(mark)
+    wait_for(unit, lambda s: cap_of(s) == 6000 and s["status"]["kind"] == "charging"
+             and _reason(s) == "input_stale", "the fallback again", 20)
+
+
+def test_scenario_signal_with_a_meter_that_stops(unit):
+    """6.1: the meter stops as the signal comes on: 6 A after the delay, the pause when the last reading is stale. The
+    meter back does not end it. Off: the rise filter time, `$FE` at 6 A after the resume dwell, and the rise 40 s after
+    the pause ended."""
+    relay, plant, pub = unit["relay"], unit["plant"], unit["pub"]
+    _use_signal(unit)
+    _live(unit, 4400, refresh_delay_s=25, rise_filter_s=35)
+    plant.stop()
+    pace, mark = Pace(unit), relay.ms(time.monotonic())
+    plant.tick()  # the last report
+    pub.send(SIGNAL, "ON")
+    _at(relay, "SC 6 V", mark, pace, DELAY_S)
+    _at(relay, "FS", mark, pace, 25)
+    plant.running = True
+    wait_for(unit, lambda s: _input(s)["status"] == "live" and _paused_by_signal(s), "the meter back", 30)
+    seen = samples(unit, 4)
+    assert all(_paused_by_signal(s) for s in seen), [brief(s) for s in seen][-3:]
+    pace, off_ms = Pace(unit), relay.ms(time.monotonic())
+    pub.send(SIGNAL, "OFF")
+    fe = _at(relay, "FE", off_ms, pace, 35 + DWELL_S)
+    assert _currents(relay, 0, fe)[-1][1] == 6, _currents(relay, mark, fe)
+    deadline = time.monotonic() + 70
+    while not (higher := [(ms, a) for ms, a in _currents(relay, off_ms) if a > 6]):
+        assert time.monotonic() < deadline, "no rise above 6 A"
+        time.sleep(0.2)
+    rise_s = (higher[0][0] - off_ms) * pace.ratio() / 1000
+    _figures("overrun", {"rise_after_off_s": round(rise_s, 1), "expected_s": 35 + 40})
+    # 14 A first: a rise counts the lowest current of the car over the filter time, none while it was paused.
+    assert abs(rise_s - (35 + 40)) <= 2 and higher[0][1] == (LIMIT_W - 4400 - VOLTS * 6) // VOLTS, (rise_s, higher[0])
+    assert [b for _, b in relay.run_frames(mark)] == ["FS", "FE"], relay.run_frames(mark)
+
+
+def test_scenario_signal_and_a_reading_before_the_delay(unit):
+    """6.2: a reading over the limit 5 s after the signal gives its exact cut at once and starts the delay again: a signal
+    that ends within it never brings 6 A."""
+    relay, plant, pub = unit["relay"], unit["plant"], unit["pub"]
+    _use_signal(unit)
+    _live(unit, 0, refresh_delay_s=60)
+    plant.stop()
+    mark, on_ms = relay.ms(time.monotonic()), stats(unit)["uptime_ms"]
+    pub.send(SIGNAL, "ON")
+    wait_uptime(unit, on_ms + 5000)
+    plant.house_w = 4400
+    sent = relay.ms(time.monotonic())
+    assert plant.tick() == 4400 + VOLTS * EV_A
+    cut = relay.wait("SC 20 V", sent, 10)
+    assert cut - sent <= 2000, f"the cut after {cut - sent:.0f} ms"
+    wait_for(unit, lambda s: cap_of(s) == 20_000 and _reason(s) == "overrun_signal", "the cut under the signal", 10)
+    plant.running = True
+    wait_uptime(unit, on_ms + 12_000)  # past the first delay, within the one that the reading started
+    pub.send(SIGNAL, "OFF")
+    wait_for(unit, lambda s: _reason(s) is None, "the signal off", 5)
+    wait_uptime(unit, on_ms + 19_000)
+    s = try_state(unit)
+    assert s and cap_of(s) == 20_000 and s["status"]["kind"] == "charging", s and brief(s)
+    assert min(a for _, a in _currents(relay, mark)) == 20, _currents(relay, mark)
+    assert not relay.run_frames(mark), relay.run_frames(mark)
+
+
+def test_scenario_signal_stays_on_with_readings_within_the_limit(unit):
+    """6.2 and S7: 6 A for 2 minutes and no pause while the readings are within the limit; the first one over it then
+    pauses. The signal writes no flash."""
+    relay, plant, pub = unit["relay"], unit["plant"], unit["pub"]
+    _use_signal(unit)
+    _live(unit, 4400, refresh_delay_s=30)
+    erases, log_start = _nvs_erases(unit), len(emu_log(unit))
+    pace, mark = Pace(unit), relay.ms(time.monotonic())
+    pub.send(SIGNAL, "ON")
+    lowered = _at(relay, "SC 6 V", mark, pace, DELAY_S)
+
+    def held(s):
+        return (s["shedding"]["state"] == "active" and cap_of(s) == 6000 and _reason(s) == "overrun_signal"
+                and s["status"]["kind"] == "charging")
+
+    wait_for(unit, held, "6 A in the state", 5)  # published a moment after the frame
+    seen = samples(unit, 120, step_s=2)
+    assert all(held(s) for s in seen), [brief(s) for s in seen if not held(s)][:3]
+    assert {a for _, a in _currents(relay, lowered)} <= {6}, _currents(relay, lowered)
+    assert not relay.run_frames(mark), relay.run_frames(mark)
+    plant.stop()
+    plant.house_w = 9000
+    over = relay.ms(time.monotonic())
+    assert plant.tick() == 9000 + VOLTS * 6
+    paused = relay.wait("FS", over, 10)
+    assert paused - over <= 2000, f"`$FS` after {paused - over:.0f} ms"
+    wait_for(unit, _paused_by_signal, "the pause by the reading", 10)
+    pub.send(SIGNAL, "OFF")
+    stores = set(_STORE.findall(emu_log(unit)[log_start:]))
+    assert stores <= {"Energy"} and _nvs_erases(unit) == erases, (stores, _nvs_erases(unit) - erases)
+
+
+def test_scenario_signal_unavailable_then_a_restart_of_nova(unit):
+    """6.3 and 6.5: `unavailable` ends the signal before it acts. Nova restarted while it is on: the settings are read
+    back, the signal is off until its next message and the cap is the readings' again."""
+    relay, plant, pub = unit["relay"], unit["plant"], unit["pub"]
+    delay_s = 20  # a stored value that is neither the default nor the other scenarios'
+    _use_signal(unit, delay_s)
+    _live(unit, 4400, refresh_delay_s=30)
+    mark, on_ms = relay.ms(time.monotonic()), stats(unit)["uptime_ms"]
+    pub.send(SIGNAL, "ON")
+    wait_for(unit, lambda s: _reason(s) == "overrun_signal", "the signal", 5)
+    pub.send(SIGNAL, "unavailable")
+    wait_for(unit, lambda s: _reason(s) is None, "the signal off", 5)
+    assert readings_of(unit)["grid_overrun"]["error"] == "not_a_number"
+    wait_uptime(unit, on_ms + (delay_s + 3) * 1000)
+    assert {a for _, a in _currents(relay, mark)} <= {20}, _currents(relay, mark)
+
+    pace, mark = Pace(unit), relay.ms(time.monotonic())
+    pub.send(SIGNAL, "ON")
+    _at(relay, "SC 6 V", mark, pace, delay_s)
+    stored = measurements(unit)
+    assert (stored["grid_overrun_topic"], stored["grid_overrun_delay_s"]) == (SIGNAL, delay_s), stored
+    _reset_with(unit)
+    wait_state(unit, "connected", MQTT_UP_S)
+    got = measurements(unit)
+    assert {k: v for k, v in got.items() if k not in ("readings", "mqtt_state")} \
+        == {k: v for k, v in stored.items() if k not in ("readings", "mqtt_state")}
+    assert got["readings"]["grid_overrun"] is None, got["readings"]
+
+    def free(s):
+        return cap_of(s) == 20_000 and s["limits"]["permitted_ma"] == 20_000 and _reason(s) is None
+
+    wait_for(unit, free, "20 A after the restart", 90)
+    seen = samples(unit, delay_s + 3)
+    assert all(free(s) for s in seen), [brief(s) for s in seen if not free(s)][:3]
+    pub.send(SIGNAL, "ON")  # subscribed again
+    wait_reading(unit, "grid_overrun", lambda r: r is not None and r["value_milli"] == 1000)
+    pub.send(SIGNAL, "OFF")
+    wait_for(unit, lambda s: _reason(s) is None, "the signal off", 5)
+
+
+def _broker_restart(unit) -> None:
+    """The broker goes and comes back (persistence on): Nova's new session, with what the broker kept replayed."""
+    broker = unit["broker"]
+    sessions, dropped = _sessions(broker), status_of(unit)["dropped"]["retained"]
+    broker.stop()
+    wait_until(lambda: status_of(unit)["state"] != "connected", timeout_s=40, what="Nova sees the broker gone",
+               step_s=0.3)
+    broker.resume()
+    wait_until(lambda: _sessions(broker) > sessions, timeout_s=MQTT_UP_S, what="Nova's new session", step_s=0.5)
+    wait_until(lambda: status_of(unit)["dropped"]["retained"] > dropped, timeout_s=20, what="the replay dropped",
+               step_s=0.3)
+
+
+def test_scenario_signal_retained_is_ignored_at_a_broker_restart(unit):
+    """6.3, "use retained values" on: the broker's loss keeps the signal on; its retained `ON`, replayed to the new
+    session, is never taken: not while the signal is on (no newer receive time), not after it went off."""
+    pub, plant, broker = unit["pub"], unit["plant"], unit["broker"]
+    _use_signal(unit, use_retained=True)
+    _live(unit, 4400, refresh_delay_s=300)
+    try:
+        since = time.monotonic()
+        pub.send(SIGNAL, "ON", retain=True)  # live to Nova, and kept by the broker
+        wait_for(unit, lambda s: cap_of(s) == 6000 and _reason(s) == "overrun_signal", "6 A", 25)
+        _broker_restart(unit)
+        assert broker.retained(SIGNAL) == "ON", "the broker lost the retained signal"
+        reading = readings_of(unit)["grid_overrun"]
+        age_ms, held_ms = reading["age_ms"], (time.monotonic() - since) * 1000
+        assert reading["value_milli"] == 1000 and not reading["retained"], reading
+        assert age_ms >= 0.75 * held_ms, f"the receive time moved: {age_ms} ms after {held_ms:.0f} ms"
+        wait_for(unit, lambda s: _reason(s) == "overrun_signal", "the signal still on", 5)
+
+        pub.send(SIGNAL, "OFF")
+        wait_for(unit, lambda s: _reason(s) is None, "the signal off", 5)
+        _broker_restart(unit)
+        assert broker.retained(SIGNAL) == "ON"
+        seen = samples(unit, DELAY_S + 3)
+        assert all(_reason(s) is None for s in seen), [brief(s) for s in seen][-3:]
+        assert readings_of(unit)["grid_overrun"]["value_milli"] == 0
+    finally:
+        pub.clear_retained(SIGNAL)
+
+
+def test_scenario_signal_subscription_refused(unit):
+    """6.3, S8: a broker that refuses the signal topic alone: one session that goes on, the readings live and the car's
+    topic asked after it, the error `refused`, and no signal."""
+    plant, soc = unit["plant"], "nova/car/soc"
+    plant.stop()
+    put_resource(unit, "/api/v1/installer/vehicle", {**CAR_OFF, "soc_topic": soc})
+    try:
+        with StubBroker(refuse=(SIGNAL,)) as stub:
+            put(unit, settings(stub, grid_power_limit_topic=LIMIT, grid_overrun_topic=SIGNAL,
+                               grid_overrun_delay_s=DELAY_S, use_retained=False))
+            put_shedding(unit, _shedding(refresh_delay_s=30))
+            wait_until(lambda: (st := status_of(unit))["state"] == "connected" and st["last_error"] == "refused"
+                       and soc in stub.subscriptions, timeout_s=MQTT_UP_S, what="the refusal", step_s=0.3)
+            end = time.monotonic() + 12
+            while time.monotonic() < end:
+                amps = sim_get(unit, "/api/evse/status")["actual_current"]
+                stub.publish((POWER, str(4400 + VOLTS * amps)))
+                time.sleep(2)
+            s = try_state(unit)
+            assert s and s["shedding"]["state"] == "active" and _input(s)["status"] == "live" and _reason(s) is None, \
+                s and brief(s)
+            assert readings_of(unit)["grid_overrun"] is None
+            status = status_of(unit)
+            assert status["state"] == "connected" and stub.connections == 1, (status, stub.connections)
+            assert stub.subscriptions == [*TOPICS.values(), LIMIT, SIGNAL, soc], stub.subscriptions
+    finally:
+        put_resource(unit, "/api/v1/installer/vehicle", CAR_OFF)
+        _put_mqtt(unit, grid_overrun_topic="", grid_overrun_delay_s=15)

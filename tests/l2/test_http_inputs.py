@@ -6,7 +6,8 @@ One unit, in file order, set up as the one of `test_shedding.py`: single-phase, 
 allows, a 9000 W limit. MQTT is disabled from the boot and for the first half: the house plant of `shedding_support`
 reports over HTTP (`http_input_support.HttpPub`), so the timings of load shedding are the scenarios of
 `test_shedding.py` themselves. Then a Mosquitto broker comes in, for sources of both kinds and for the solar scenarios,
-which use the helpers of `test_solar.py`.
+which use the helpers of `test_solar.py`. The overrun signal (`m5-overrun-signal` 6.4) runs its scenarios of
+`test_shedding.py` over HTTP alone, then beside a meter over MQTT.
 
 Oracles: `GET /api/v1/state`, the relay's frame log (`$SC`, `$FS`, `$FE`) and the simulator's current.
 
@@ -24,13 +25,13 @@ import pytest
 # As modules: their tests are not collected again here.
 import test_shedding
 import test_solar
-from console_support import JSON, api, emu_log, pytest_missing, state
+from console_support import JSON, api, emu_log, pytest_missing, state, stats
 from http_input_support import (BATTERY, CAR, METER, OK, VEHICLE, HeldReport, HttpPub, code, issue, report, revoke,
                                 sources)
 from mqtt_support import MQTT, Broker, get, put_resource, readings_of, settings, split, wait_state
 from ota_chain import ChainEmu, wait_confirmed
-from shedding_support import (L1, L2, L3, LIMIT_W, POWER, VOLTS, Pace, Plant, Pub, Relay, brief, cap_of, put_shedding,
-                              samples, sim_get, sim_post, wait_for)
+from shedding_support import (L1, L2, L3, LIMIT_W, POWER, SIGNAL, VOLTS, Pace, Plant, Pub, Relay, brief, cap_of,
+                              put_shedding, samples, sim_get, sim_post, wait_for, wait_uptime)
 from test_http import STATION, http_request, wait_until
 from test_reset import RESTART, chain_unit
 from test_shedding import EV_A, LIMITS, MQTT_UP_S, _after_boot, _banners, _cap, _input, _live, _shedding
@@ -301,6 +302,43 @@ def test_scenario_reports_until_a_requested_restart(unit):
     wait_for(unit, lambda s: cap_of(s) == lowered and s["shedding"]["power_limit_w"] == 8000, "the limit again", 5)
 
 
+# --- the overrun signal (m5-overrun-signal, 6.3 and 6.4) ------------------------------------------------------------
+
+SIGNAL_SCENARIOS = [test_shedding.test_scenario_signal_without_a_live_reading,
+                    test_shedding.test_scenario_signal_with_a_meter_that_stops]
+
+
+def _signal_over_http(unit, delay_s: int = test_shedding.DELAY_S) -> None:
+    sources(unit, (*ALONE, "grid_overrun"), grid_overrun_delay_s=delay_s)
+
+
+@pytest.mark.parametrize("scenario", SIGNAL_SCENARIOS, ids=["no_reading", "meter_stops"])
+def test_scenario_signal_over_http_alone(unit, scenario, monkeypatch):
+    """6.4: the signal and the meter over HTTP with MQTT disabled: the frames of `test_shedding.py`, at its times."""
+    monkeypatch.setattr(test_shedding, "_artifacts", _artifacts)
+    monkeypatch.setattr(test_shedding, "_use_signal", _signal_over_http)
+    assert get(unit)["enabled"] is False
+    scenario(unit)
+
+
+def test_scenario_signal_null_over_http(unit):
+    """6.3, "Source unavailable": null ends the signal before it acts, and no fallback applies."""
+    relay, pub = unit["relay"], unit["pub"]
+    _signal_over_http(unit)
+    _live(unit, HOUSE_W)
+    mark, on_ms = relay.ms(time.monotonic()), stats(unit)["uptime_ms"]
+    pub.send(SIGNAL, "ON")
+    wait_for(unit, lambda s: s["shedding"]["reason"] == "overrun_signal", "the signal", 5)
+    pub.send(SIGNAL, "null")
+    wait_for(unit, lambda s: s["shedding"]["reason"] is None, "the signal off", 5)
+    assert readings_of(unit)["grid_overrun"]["error"] == "unavailable"
+    wait_uptime(unit, on_ms + (test_shedding.DELAY_S + 3) * 1000)
+    s = state(unit)
+    assert s["shedding"]["state"] == "active" and cap_of(s) == _cap(HOUSE_W), brief(s)
+    assert not [b for _, b in relay.commands(mark) if b.startswith("SC ") and b != "SC 12 V"], relay.commands(mark)
+    sources(unit, ALONE, grid_overrun_delay_s=15)
+
+
 # --- sources of both kinds ------------------------------------------------------------------------------------------
 
 def _three_phases(unit, phases: int) -> None:
@@ -428,6 +466,28 @@ def test_scenario_needed_phase_removed_then_back(mixed):
     assert [b for _, b in relay.run_frames(mark)] == ["FS", "FE"], relay.run_frames(mark)
     plant.stop()
     _three_phases(unit, 1)
+
+
+def test_scenario_signal_over_http_beside_a_meter_over_mqtt(mixed, monkeypatch):
+    """6.4: the signal over HTTP, the grid power over MQTT: the meter stops, with the same frames at the same times."""
+    unit, plant = mixed, mixed["plant"]
+    plant.stop()
+    _three_phases(unit, 1)
+    plant.phases, plant.also = 1, None
+    unit["pub"].over_mqtt = (POWER,)
+
+    def use_signal(unit, delay_s: int = test_shedding.DELAY_S) -> None:
+        sources(unit, ("grid_overrun",), grid_power_topic=POWER, grid_overrun_delay_s=delay_s)
+        wait_state(unit, "connected", MQTT_UP_S)
+
+    monkeypatch.setattr(test_shedding, "_artifacts", _artifacts)
+    monkeypatch.setattr(test_shedding, "_use_signal", use_signal)
+    try:
+        test_shedding.test_scenario_signal_with_a_meter_that_stops(unit)
+    finally:
+        plant.stop()
+        unit["pub"].over_mqtt = (BATTERY,)
+        sources(unit, ALONE, grid_overrun_delay_s=15)
 
 
 # --- solar ----------------------------------------------------------------------------------------------------------

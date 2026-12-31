@@ -12,7 +12,7 @@ import time
 from console_support import JSON, api
 from mqtt_support import MEASUREMENTS, put_resource
 from nvs_support import TEST_PIN
-from shedding_support import L1, L2, L3, LIMIT, POWER, VOLT, Pub
+from shedding_support import L1, L2, L3, LIMIT, POWER, SIGNAL, VOLT, Pub
 from test_http import STATION, http_request
 
 METER = "/api/v1/inputs/measurements"
@@ -22,7 +22,9 @@ VEHICLE = "/api/v1/installer/vehicle"
 BATTERY = "nova/meter/battery_power"
 # The member of a meter report for each topic of the helpers.
 FIELDS = {POWER: "grid_power_w", L1: "grid_current_l1_a", L2: "grid_current_l2_a", L3: "grid_current_l3_a",
-          VOLT: "grid_voltage_v", LIMIT: "grid_power_limit_w", BATTERY: "battery_power_w"}
+          VOLT: "grid_voltage_v", LIMIT: "grid_power_limit_w", BATTERY: "battery_power_w", SIGNAL: "grid_overrun"}
+# The overrun signal is a boolean over HTTP, ON or OFF on its topic.
+BOOLEANS = {"ON": "true", "OFF": "false"}
 OK = (200, {"accepted": True})
 
 
@@ -82,6 +84,8 @@ class HttpPub:
             self.mqtt.send(topic, payload, retain)
             return
         assert not retain, "nothing is retained over HTTP"
+        if topic == SIGNAL:
+            payload = BOOLEANS.get(payload, payload)
         answer = report(self.unit, f'{{"{FIELDS[topic]}":{payload}}}'.encode())
         assert answer == OK, (topic, payload, answer)
 

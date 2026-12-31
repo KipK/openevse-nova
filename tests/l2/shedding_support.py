@@ -21,6 +21,7 @@ POWER = TOPICS["grid_power_topic"]
 L1, L2, L3, VOLT = (TOPICS[k] for k in ("grid_current_l1_topic", "grid_current_l2_topic", "grid_current_l3_topic",
                                         "grid_voltage_topic"))
 LIMIT = "nova/meter/power_limit"
+SIGNAL = "nova/meter/overrun"  # the "limit exceeded" signal (m5-overrun-signal)
 METER = "nova/meter/#"
 SHEDDING = "/api/v1/installer/shedding"
 # The nominal voltage of the fixture unit: what Nova uses while no voltage is published, so the plant's true one.
