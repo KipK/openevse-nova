@@ -8,7 +8,7 @@ After `m6-tls-client`. Same branch.
 - [x] 0.2 Limits of Pages, and a whole image read by ranges on one connection. Done 2026-12-31 from a PC, on a public file of another project (B4, B11, B12). Left to 4.1 and 6.1: the time with 2,048 B of TCP reception; to 1.1: a first publication, and `latest.json` seen by the page at most 600 s late (B4)
 - [ ] 0.3 [L1] Page prototype in both languages, with the texts of `m6-mqtt-tls`. Before group 2. Check: `tools/ui-size.sh origin/main`, the limit of the proposal is enough for both changes
 - [x] 0.4 Design review by a fresh `architect`. Done 2026-12-31: five high findings (B7, B9, B13 to B15), folded into D1b, D3, D3b, D4b and D6
-- [ ] 0.4b `safety-reviewer` on the shared update path (D3, D4b, failure modes). Check: no open high finding
+- [x] 0.4b `safety-reviewer` on the shared update path (D3, D4b, failure modes). Done 2026-12-31: no high finding; six medium and seven low, folded into D3, D3b, D4b, the failure modes, `network` and `firmware-update`, and into `m6-tls-client` and `m6-ap-memory`
 
 ## 1. Publication
 
@@ -21,7 +21,8 @@ After `m6-tls-client`. Same branch.
 - [ ] 2.1 [L1] Version and address: accepted form, chip, fixed host; the version of an image is what follows its `+`. Check: random texts never give another host or path
 - [ ] 2.2 [L1] Headers of an answer, from one slice (D4): status, range, length, case of the names, 4,096 B at most. Check: scenarios of the ranges, the answers of B12, random bytes, no panic
 - [ ] 2.3 [L1] Admission shared with the upload, `Upload::fits`, order of D3, `clock_not_set`, `download_failed`, reason `version`, `openapi.yaml`. Check: scenarios of `local-api`, the tests of the upload unchanged but for the size
-- [ ] 2.4 [L1] What is tried again (D4b), with a given clock and a given address of the station. Check: first failure, certificate, 3 openings, 10 openings, 40 s without an address, 300 s, cut in the middle of a sector
+- [ ] 2.4 [L1] What is tried again (D4b), with a given clock and a given address of the station. Check: first failure, certificate, 3 openings, 10 openings, 40 s without an address, cut in the middle of a sector; 300 s with slow flash calls, a reopening at 299 s, each wait cut at what is left; no opening while an Off is due; end on a restart or a factory reset, at each wait
+- [ ] 2.5 [L1] Nova's own restart after a first setup waits while an update runs, by file too (`WifiPolicy::take_restart_due`, looked at again every second). It asks about the update alone, not `is_held()`: a factory reset that stalls must not keep it away. Check: scenarios of `network`; a reset that holds its latch delays nothing
 
 ## 3. Firmware
 
@@ -32,8 +33,8 @@ After `m6-tls-client`. Same branch.
 
 ## 4. Emulator
 
-- [ ] 4.1 [L2] Local site through D9, with the image tool of D9: success with one and two streams, client gone, short cut, Wi-Fi lost for 40 s, site that closes after each range, low heap at the start and at a reconnection, wrong version, wrong chip, damaged byte, 404, 200, 416, redirection, changed size, headers alone in a record and with the range, name not found (without D9), factory reset and restart during a download. Check: scenarios of `published-updates`; the hold released and MQTT back after each failure
-- [ ] 4.2 [L2] Off, RAPI gap, lowest heap and stack during a download, with one stream more than the page. Check: bounds of `firmware-update` and `tls-client`; D5 filled in
+- [ ] 4.1 [L2] Local site through D9, with the image tool of D9: success with one and two streams, client gone, short cut, Wi-Fi lost for 40 s, and for more than 60 s with and without a phone on the access point, site that closes after each range, low heap at the start and at a reconnection, wrong version, wrong chip, damaged byte, 404, 200, 416, redirection, changed size, headers alone in a record and with the range, empty record after the first range, name not found (without D9), factory reset and restart during a download, restart and Off during a reconnection, power cut at the three moments. With a simulated vehicle: plug-in, resume, start of a slot and badge during a download; user pause kept after a failure; load shedding on, with `stop` then `min`, and a download that fails. Check: scenarios of `published-updates`; the hold released and MQTT back after each failure
+- [ ] 4.2 [L2] Off, RAPI gap, lowest heap and stack during a download, with one stream more than the page, on two cores and with the single-core image. The Off also at the start of a reopening with `/debug/cache-lines` at 0. Age of the hold at the switch and at the restart. Check: bounds of `firmware-update` (5000 ms for the Off) and `tls-client`; D4b and D5 filled in
 
 ## 5. Page and guides
 

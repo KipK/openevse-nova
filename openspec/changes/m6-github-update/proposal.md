@@ -20,7 +20,8 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 ### Modified Capabilities
 
-- `firmware-update`: a second way in.
+- `firmware-update`: a second way in; end of the hold and size of the image, for each way.
+- `network`: Nova's own restart after a first setup waits for the end of an update.
 - `local-api`: the route and its errors.
 - `web-ui`: the button, an update followed from the state, and the one more file the page may read from GitHub.
 - `http-server`: size limit of the page.
@@ -28,7 +29,7 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 ## Impact
 
-`crates/api`, `firmware/esp32` (the upload code, split in two), web UI, `api/openapi.yaml`, two publication workflows, both guides. Needs `m6-tls-client`. Estimate: 8 to 14 KB of flash, no memory held outside an update.
+`crates/api`, `crates/config`, `firmware/esp32` (the upload code, split in two), web UI, `api/openapi.yaml`, two publication workflows, both guides. Needs `m6-tls-client`. Estimate: 8 to 14 KB of flash, no memory held outside an update.
 
 The owner enabled GitHub Pages on the repository on 2026-12-31. One setting is still asked of them: releases that cannot be changed once published (tasks 1.3).
 

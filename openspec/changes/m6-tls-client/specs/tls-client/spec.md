@@ -86,7 +86,7 @@ While the wall clock is unset, Nova SHALL accept no server whose certificate dat
 - **THEN** the connection opens
 
 ### Requirement: A connection has a bounded cost
-At most one TLS connection SHALL exist at a time, and a second one SHALL be refused at once with `busy`. A connection SHALL take at most 16,384 B of heap, TCP buffers included, only while it exists, and SHALL be refused with `no_memory` when less than the HTTP heap floor would stay free. While no connection is open, TLS SHALL hold no heap.
+At most one TLS connection SHALL exist at a time, and a second one SHALL be refused at once with `busy`. A connection SHALL take at most 16,384 B of heap, TCP buffers included, and SHALL be refused with `no_memory` when less than the HTTP heap floor would stay free. Between two connections of one use its buffers MAY stay; after that use TLS SHALL hold no heap.
 
 #### Scenario: Second connection
 - **WHEN** a connection is open and another one is asked for
@@ -120,10 +120,10 @@ A record or a handshake message that does not fit the 6,144 B reception buffer S
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
 
 ### Requirement: A handshake never delays the charger
-While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 2000 ms, and the verification of the server SHALL keep core 0 for at most 1200 ms in one go. The other tasks SHALL run between two records received from the server. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
+While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 2000 ms (5000 ms during the download of an update), and the verification of the server SHALL keep core 0 for at most 1200 ms in one go. The other tasks SHALL run between two records received from the server. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
 
 #### Scenario: Off during a handshake
-- **WHEN** a user sets mode Off while Nova verifies a chain of P-384 certificates on a single-core board
+- **WHEN** no update runs and a user sets mode Off while Nova verifies a chain of P-384 certificates on a single-core board
 - **THEN** the Off is stored within 2000 ms
 
 #### Scenario: Silent server

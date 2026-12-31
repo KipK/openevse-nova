@@ -1,3 +1,12 @@
+## ADDED Requirements
+
+### Requirement: Each way in announces the size of its image
+The announced size of an image SHALL be the `Content-Length` of an upload, and the total of the first `Content-Range` of a download. The size checks and `total_bytes` SHALL use it.
+
+#### Scenario: Total that does not match the image
+- **WHEN** a download announces 512 B more than its image holds, in every answer
+- **THEN** the response is 422 `invalid_image` with reason `length` and `otadata` is unchanged
+
 ## MODIFIED Requirements
 
 ### Requirement: Firmware upload is an installer-only raw-body request
@@ -14,3 +23,60 @@ An image sent by a client SHALL be accepted only as `POST /api/v1/installer/firm
 #### Scenario: Chunked upload
 - **WHEN** an installer posts the image with `Transfer-Encoding: chunked` and no `Content-Length`
 - **THEN** the response is 400 `invalid_body` and nothing is written
+
+### Requirement: The image is validated before the boot slot is switched
+The firmware SHALL switch the boot slot only if the image has the ESP image magic, 1 to 16 segments each of a length that is a multiple of 4, the running chip's id, a chip revision range that includes the running chip, an appended SHA-256, a valid checksum, a matching SHA-256, an app descriptor, and an image end equal to the announced size. Otherwise it SHALL answer 422 `invalid_image` with the failing reason and leave `otadata` unchanged.
+
+#### Scenario: Image for another chip
+- **WHEN** an installer uploads an ESP32-S3 image to an ESP32 unit
+- **THEN** the response is 422 `invalid_image` with reason `chip`, sent before any flash erase, and `otadata` is unchanged
+
+#### Scenario: One corrupted byte
+- **WHEN** an installer uploads a valid image with one byte flipped inside a segment
+- **THEN** the response is 422 `invalid_image` with reason `checksum` or `sha256`, `otadata` is unchanged, and the running image keeps running
+
+#### Scenario: Truncated image
+- **WHEN** the client closes the connection after sending half of a valid image
+- **THEN** the update is aborted, `otadata` is unchanged, and a new upload is accepted afterwards
+
+#### Scenario: Trailing data after the image
+- **WHEN** an installer uploads a valid image followed by 512 extra bytes, with `Content-Length` covering both
+- **THEN** the response is 422 `invalid_image` with reason `length` and `otadata` is unchanged
+
+#### Scenario: Chip revision too low
+- **WHEN** the image header asks for a minimum chip revision above the running chip's revision
+- **THEN** the response is 422 `invalid_image` with reason `chip_revision`, sent before any flash erase
+
+### Requirement: The image must fit the target slot
+The firmware SHALL refuse with 413 `image_too_large`, and the slot size in `max_bytes`, any image whose announced size exceeds the size of the target slot read from the partition table, before any flash operation.
+
+#### Scenario: Upstream 16 MB build on a 4 MB layout
+- **WHEN** an installer posts a 2,026,720 B image to a unit whose OTA slots are 1,966,080 B
+- **THEN** the response is 413 `image_too_large` with `max_bytes` 1966080 and nothing is written
+
+#### Scenario: Same image on a 16 MB layout
+- **WHEN** the same 2,026,720 B image, confirmed with no vehicle connected, is posted to a unit whose OTA slots are 6,553,600 B
+- **THEN** the size check passes
+
+#### Scenario: Download larger than the slot
+- **WHEN** the first range of a download announces a total of 2,026,720 B on a unit whose OTA slots are 1,966,080 B
+- **THEN** the response is 413 `image_too_large` with `max_bytes` 1966080, nothing is erased and the hold is released
+
+### Requirement: The update hold is released on every end before the switch
+The update hold SHALL be released in the same step as the update latch on every end before the switch: a refusal, an error, a stalled or timed-out body, an invalid image, a flash error, a restored switch, or, for an upload only, a client gone. A download SHALL keep its hold until it ends.
+
+#### Scenario: Client gone during the body
+- **WHEN** the client closes the connection after 300000 B of a held upload
+- **THEN** the latch and the hold are released together, `otadata` is unchanged, and `$FE` is sent only after every gate has stayed open for the resume dwell and the minimum off time has passed
+
+#### Scenario: Invalid image releases the hold
+- **WHEN** a held upload ends with 422 `invalid_image`
+- **THEN** the hold is released and Nova resumes its own pause by the resume rules
+
+#### Scenario: User pause kept after a failed upload
+- **WHEN** the user paused the charge during a held upload and the upload then fails
+- **THEN** no `$FE` is sent until the user resumes
+
+#### Scenario: Client gone during a download
+- **WHEN** the client that asked for a download disappears
+- **THEN** the hold stays until the download ends, and is then released or kept for the restart, as for an upload

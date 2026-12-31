@@ -4,7 +4,7 @@
 
 Decided on 2026-12-27: the browser finds the version, the charger downloads the image. Kept here. The path changes: the study went through `github.com`, then its download host.
 
-Crates touched: `api` (admission, address, answers of the server, tested on the host), `firmware/esp32`, web UI, two workflows.
+Crates touched: `api` (admission, address, answers of the server, tested on the host), `config` (Nova's own restart), `firmware/esp32`, web UI, two workflows.
 
 ## Facts
 
@@ -26,6 +26,8 @@ Crates touched: `api` (admission, address, answers of the server, tested on the 
 | B14 | `firmware_update` is null until the size is known. The gate `firmware_update` is in `closed_gates` as soon as the PIN is accepted, for 400 s at most | `src/ota.rs`, `ProgressShown`; `HOLD_MAX_MS`, `evse-core/src/charger/types.rs` |
 | B15 | A factory reset and a restart asked over the API are accepted while an image is being received. The switch is then refused `busy` while the reset holds its latch | `crates/api/src/reset.rs`, `begin`; `queue/installer.rs`, `accept_restart`; test `the_switch_is_refused_while_a_factory_reset_holds_its_latch` |
 | B16 | A workflow started by `workflow_run` runs on the default branch, whatever started the first one | GitHub's documentation, 2026-12-31; with a tag first: to be seen in 1.1 |
+| B17 | A proven hold keeps the reserve without the 24 hot cache lines, where an Off is stored within 5000 ms, not 1000 ms | `src/ota.rs`, `HEAP_RESERVE_HELD_BYTES`; `firmware-update`, "Off during a held update with a starved cache" |
+| B18 | Nova's own restart, 300 s after a first setup, does not look at the update: it would cut one | `src/wifi.rs`, `take_restart_due`, called before `set_held` |
 
 ## Decisions
 
@@ -95,8 +97,10 @@ drop(ranges); // before the switch
 |---|---|
 | The parser is given whole ranges only: a cut has nothing to undo | 2.4, 4.1 |
 | The socket ends first, then `Memory`, both before the switch and before MQTT's token. Otherwise MQTT would open a 13th socket, and the unit would reset (`m6-tls-client` A28) | 3.2, 4.1 |
+| The hold and MQTT's token drop last, on an error too: `ready` is declared before `ranges` and `image` | 3.3, 4.1 |
 | Nothing is erased before the size, the chip, the project and the version are checked | 2.3, 4.1 |
-| A download ends before its hold does: 300 s, against 400 s (B14) | 2.4 |
+| The hold outlasts the download and the restart: about 380 s, against 400 s (D4b) | 2.4, 4.2 |
+| No opening starts while an Off waits to be stored, nor once a restart or a factory reset is asked | 2.4, 4.1 |
 
 ### D3b. The page follows the charger, not the request
 
@@ -107,7 +111,8 @@ A phone or a reverse proxy may give up on a request without an answer for a minu
 | An update is running | `closed_gates` has `firmware_update`: the connection is covered too, before any size is known |
 | Its progress | `firmware_update` |
 | It succeeded | `info.build` is the version asked for |
-| It did not complete | The gate is open again and the version is the former one. The state has no reason to give |
+| It did not complete | The page has seen the gate closed, then open again with the former version. The state has no reason to give |
+| No update is running | The gate was not seen closed within 10 s of the request. The page offers to try again |
 
 A network error, or an answer that is not Nova's (504 of a proxy), means "request lost", never "update failed". The page closes its event stream while its request lasts, as for a file, and opens it again if the request is lost.
 
@@ -125,9 +130,21 @@ Accepted: status 206, `Content-Range` with the expected start and an unchanged t
 | Never | Certificate refused, answer other than the one expected |
 | After the first range | Name not found, connection or handshake that fails, cut, 10 s without a record, no memory for the handshake |
 
-Then Nova waits 2 s, and longer while the station has no address, which is not an opening. It resolves the name again, connects, and asks for the same range. Three openings in a row without a range end the update, and so does a cut on the tenth in all: a site that closes after each range would otherwise cause hundreds of openings, each one delaying an Off (`m6-tls-client` D1b).
+Then Nova waits 2 s, and longer while the station has no address or while a change of the user is due or being stored (`user_write_due`, `OP_IN_FLIGHT`). None of this is an opening. It resolves the name again, connects, and asks for the same range. Three openings in a row without a range end the update, and so does a cut on the tenth in all: a site that closes after each range would otherwise cause hundreds of openings, each one delaying an Off (`m6-tls-client` D1b).
 
-Bounds: 10 s for the name, for the connection and for a read, 5 s for a request to leave, the 15 s of the handshake, 300 s in all from the first opening. That last bound applies to the bytes only, never to a flash call or to the switch. Each failure ends the connection and aborts the socket; the next one uses the same memory. The connection is not closed at the end, only aborted: the whole answer is there.
+Bounds: 10 s for the name, for the connection and for a read, 5 s for a request to leave, the 15 s of the handshake, 300 s in all. The 300 s are real time from the first name lookup, with the flash calls and every wait included: each wait of the network is cut at what is left of them. A flash call under way ends normally, and once the last byte is there the switch goes on.
+
+| From the hold to the restart, at worst | Seconds |
+|---|---:|
+| Proof of the pause, MQTT's memory | 3.5 |
+| Download | 300 |
+| Last flash call with a store of the user in between, final check | about 10 |
+| Restart: 3 s after the switch, then `UNATTENDED_RESTART_WAIT_MS` | 63 |
+| **Total**, against `HOLD_MAX_MS` = 400 s | **about 380** |
+
+**A restart or a factory reset ends the download.** It looks at `restart::requested()` and at the latch of the reset during each wait, before each opening and before each range, and ends with `busy`. Otherwise a handshake could keep core 0 while an Off has only the 10 s of the restart to be stored. The hold then opens before the reset, which starts no charge: the resume waits 30 s, and the hand-over note covers that time. The upload does not change: it goes on until the reset.
+
+Each failure ends the connection and aborts the socket; the next one uses the same memory. The connection is not closed at the end, only aborted: the whole answer is there.
 
 ### D5. Memory
 
@@ -180,6 +197,7 @@ No test image carries a version `vX.Y.Z` (B7). A tool of the tests writes one in
 | First opening | Name, certificate, network | 502 `download_failed` with its reason, at once; nothing erased |
 | First range | Version not published (404) | 502, reason `not_published`; nothing erased. The cache may be 600 s late |
 | | Larger than the slot | 413, nothing erased |
+| | Heap checked again for the update itself, too low (`ota.rs`, `start`) | 503 `busy`, hold released, MQTT back; nothing erased |
 | | Not Nova, other version | 422 `invalid_image`, reason `version`; nothing erased, the descriptor is in the first 4,096 B |
 | | Other chip | 422, reason `chip`; nothing erased |
 | Next ranges | Cut, silence | Resumed at the same sector with the same memory (D4b); then 502 with the reason of the last one |
@@ -189,13 +207,16 @@ No test image carries a version `vX.Y.Z` (B7). A tool of the tests writes one in
 | | Empty record from the server or from someone on the path | Restart of the Wi-Fi board with `embedded-tls` 0.19.0; the previous image starts |
 | | Connection closed by the site again and again | At most 10 openings, 2 s apart, then 502 with the reason `tcp` |
 | | Wi-Fi lost | Waits for the address, then goes on; 502 after 300 s. After 60 s the access point starts. Its addresses fit in the memory left, its page may not until the update ends |
-| | Vehicle plugged in | Stays paused, the update goes on |
-| | Off by the user | Stored between two sectors, as today; within 2000 ms while a connection opens |
+| | Vehicle plugged in, resume, start of a slot, badge | Stays paused, the update goes on; the usual rules decide after it |
+| | Off by the user | Stored between two sectors or before the next opening. Within 5000 ms, also while a connection opens (B17): the controller is already paused |
+| | MQTT away, 300 s at most | As during an upload. Readings get too old: the fallback applies to a charge already paused, then the usual recovery. A received power limit stays in force: a change sent meanwhile without retain is lost. So are the commands and the overrun signal |
+| | Controller that restarts alone | Paused again. Its boot lock stays until the end of the update, by design (`charge-control`). After a success the new image then keeps the charge as a user pause, as after an upload |
 | | Client gone, request lost | The update goes on (B6), the page follows it (D3b) |
 | | Second update | 409 `update_in_progress` |
-| | Factory reset asked | Accepted, as during an upload (B15): the settings are erased, a switch meanwhile is refused `busy`, the running image starts again. From the button of the board: ignored |
-| | Restart asked | Accepted, as during an upload: the running image starts again. After the switch, the new one |
-| | Power cut | The previous image starts |
+| | Factory reset asked | Accepted, as during an upload (B15): the download ends, the settings are erased, the running image starts again. From the button of the board: ignored |
+| | Restart asked | Accepted (B15): the download ends, an Off is stored first, the running image starts again. After the switch, the new one |
+| | Nova's own restart after a first setup (B18) | Waits for the end of the update, by file too |
+| | Power cut: sector, `otadata`, or first 30 s of the new image | The previous image starts in all three |
 | End | Checksum wrong | 422, no switch |
 | After the switch | New image does not start | Returns to the previous one by itself |
 | Publication | Build, `help:` or limit wrong | No release, the site does not change |

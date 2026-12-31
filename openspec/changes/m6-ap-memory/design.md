@@ -36,7 +36,7 @@ The services take their blocks down to `HEAP_FLOOR_BYTES`, 32,768 B, like every 
 Nothing more is needed, because the access point and the pages of the station hardly ever need memory together (owner, 2026-12-31):
 
 - no network stored: the station has no client;
-- network lost: the access point starts after 60 s. The limits of D2 have ended every connection of the station by then, within about 20 s. The 45 s limit of the TCP socket must not be counted on here: with the link down, the network stack does not run it;
+- network lost: the access point starts after 60 s. The limits of D2 have ended every connection of the station by then, within about 20 s, but for one: the download of an update (`m6-github-update`) waits for the network with its memory, up to 300 s in all. The addresses still fit beside it, the page may have to wait for its end, and is tried again every 250 ms. The 45 s limit of the TCP socket must not be counted on here: with the link down, the network stack does not run it;
 - after a join: the access point was there first, and holds its blocks;
 - button window: the only case where pages may be open beside it. The heap has room for both (E7, plus what this change frees), and if it is short the services start as soon as a page is closed.
 

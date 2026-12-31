@@ -43,7 +43,7 @@ The installation SHALL start only after a confirmation, with the PIN unless the 
 - **THEN** the page says to try again in ten minutes
 
 ### Requirement: The Firmware page follows any update from the state
-While the gate `firmware_update` is closed, the Firmware page SHALL say that an update runs, whoever started it, with its progress once the state has one. A request that ends without an answer from Nova SHALL NOT be shown as a failure: the page SHALL say that the update succeeded when the version asked for runs, and that it did not complete when the gate opens again without it.
+While the gate `firmware_update` is closed, the Firmware page SHALL say that an update runs, whoever started it, with its progress once the state has one. A request that ends without an answer from Nova SHALL NOT be shown as a failure: the page SHALL say that the update succeeded when the version asked for runs, and that it did not complete only when it saw the gate closed, then open again without it.
 
 #### Scenario: Page opened again
 - **WHEN** the page is opened while a download is at 40 %
@@ -52,6 +52,10 @@ While the gate `firmware_update` is closed, the Firmware page SHALL say that an 
 #### Scenario: Request lost before the first bytes
 - **WHEN** the request is lost while the charger is still connecting, and `firmware_update` is null with the gate closed
 - **THEN** the page says that the update runs
+
+#### Scenario: Request lost before the charger got it
+- **WHEN** the request is lost and the gate is not seen closed within 10 s
+- **THEN** the page says that no update is running and offers to try again
 
 #### Scenario: Reverse proxy that gives up
 - **WHEN** a reverse proxy answers 504 after 60 s while the download goes on

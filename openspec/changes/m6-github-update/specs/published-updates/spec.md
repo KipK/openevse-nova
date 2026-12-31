@@ -83,7 +83,7 @@ A download SHALL apply the authorization, PIN, lockout, single update, confirmed
 
 #### Scenario: Off during the download
 - **WHEN** a user sets mode Off while a download is being written
-- **THEN** the Off is stored within the bound of an update, and the new image starts with mode Off
+- **THEN** the Off is stored within 5000 ms, also while a connection opens, and the new image starts with mode Off
 
 #### Scenario: Upload at the same time
 - **WHEN** a download runs and an image is uploaded
@@ -91,11 +91,15 @@ A download SHALL apply the authorization, PIN, lockout, single update, confirmed
 
 #### Scenario: Factory reset during a download
 - **WHEN** a factory reset is accepted while a download runs
-- **THEN** the settings are erased, the boot slot is not switched, and the running version starts again
+- **THEN** the download ends, the settings are erased, the boot slot is not switched, and the running version starts again
+
+#### Scenario: Restart and Off during a reconnection
+- **WHEN** a download waits to connect again, a user sets mode Off, then an installer asks for a restart
+- **THEN** the download opens no connection any more, the Off is stored before the restart, and the running version starts in mode Off
 
 #### Scenario: MQTT connected
 - **WHEN** MQTT is connected and a download passes its PIN check
-- **THEN** the MQTT session ends before the TLS connection opens, and comes back within 2000 ms if the download fails
+- **THEN** the MQTT session ends before the TLS connection opens, and a connection attempt starts within 2000 ms of a failed download if the station has an address
 
 ### Requirement: The image is fetched by ranges of one sector
 Nova SHALL ask for the image in ranges of at most 4096 B and SHALL accept only the range it asked for, with the total size of the first answer, uncompressed. Any other answer SHALL end the update, 404 with the reason `not_published` and the others with `http`. Nova SHALL hold at most one sector of the image in RAM.
@@ -132,7 +136,7 @@ A failure before the first range is received SHALL end the update without anothe
 - **THEN** the update ends at once with the reason `tls_certificate`, without a switch
 
 ### Requirement: A cut resumes, within bounds
-After a connection lost past the first range, Nova SHALL connect again and go on from the first sector it has not received. It SHALL wait at least 2 s, and until the station has an address, before each opening. The update SHALL end without a switch after 3 openings in a row that brought no sector, after 10 openings in all, or 300 s after the first one. A connection that gives no whole record for 10 s SHALL count as lost. A reconnection SHALL take no buffer again.
+After a connection lost past the first range, Nova SHALL connect again and go on from the first sector it has not received. Before each opening it SHALL wait at least 2 s, until the station has an address and no user change is due or being stored. The update SHALL end without a switch after 3 openings in a row without a sector, after 10 in all, or when bytes are missing 300 s after the first name lookup. A connection without a whole record for 10 s SHALL count as lost.
 
 #### Scenario: Short cut
 - **WHEN** the connection is lost once at 600,000 B of a 1,500,000 B image and the site answers again
@@ -152,10 +156,10 @@ After a connection lost past the first range, Nova SHALL connect again and go on
 
 #### Scenario: Internet lost
 - **WHEN** the connection is lost at 600,000 B and the site does not answer any more
-- **THEN** the update ends within 300 s of its first connection with 502 `download_failed`, the hold is released, and the running version goes on
+- **THEN** the update ends within 300 s of its first name lookup with 502 `download_failed`, the hold is released, and the running version goes on
 
 ### Requirement: The download goes on without the page
-Once admitted, a download SHALL go on to its end whether or not the client that asked for it is still connected, and the restart SHALL follow the switch.
+Once admitted, a download SHALL go on to its end whether or not the client that asked for it is still connected, and the restart SHALL follow the switch. A restart or a factory reset asked meanwhile SHALL end it with `busy`, before any new connection or range.
 
 #### Scenario: Phone turned off
 - **WHEN** the client disappears at 30 % of the download
