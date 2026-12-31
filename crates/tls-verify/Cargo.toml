@@ -1,0 +1,22 @@
+[package]
+name = "tls-verify"
+version = "0.1.0"
+edition = "2021"
+description = "Signature verification for Nova's TLS client: RSA and ECDSA P-384 (no_std, no alloc)"
+license = "GPL-3.0-only"
+
+[lints]
+workspace = true
+
+[dependencies]
+# SHA-256 and SHA-384. 0.10 is the version embedded-tls brings, so the image holds one copy of
+# it; the compact form saves flash (change `m6-tls-client`). no_std, RustCrypto.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft-compact"] }
+
+[dev-dependencies]
+# Reference implementations for the comparison tests. Never in the firmware.
+rsa = { version = "0.9", features = ["sha2"] }
+p384 = "0.13"
+proptest = "1"
+# The seeded generator of the comparison tests; already under `proptest`.
+rand_chacha = "0.3"
