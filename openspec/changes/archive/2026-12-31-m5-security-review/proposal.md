@@ -1,5 +1,7 @@
 # Proposal
 
+> **Closed by the owner on 2026-12-31, replaced by a short review.** Every change already had its own review, so the integrated code of `321a0212` was read once more by an independent agent, for a device on a home network: open routes, foreign web pages, sessions, input token, MQTT commands, badges, update, settings file, first setup and erase. Verdict: no finding that can be reproduced on a charger. It was a reading only: no test was run, and hostile traffic on the radio and TCP stacks and the memory left with every connection busy were not checked. The tasks below were not run and stay unticked; the `security-verification` spec is not merged. TLS and language packs add code open to the network, and are reviewed in their own changes.
+
 ## Why
 
 Nova accepts commands over several interfaces. A passing test for one handler does not show whether the same operation has the right permissions through every other interface. Before v1 we need a repeatable way to decide if a particular build meets the access and privacy rules.
