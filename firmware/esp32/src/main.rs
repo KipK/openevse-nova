@@ -65,6 +65,8 @@ mod sntp;
 mod stack;
 mod status_led;
 mod storage;
+#[cfg(feature = "test-hooks")]
+mod tls;
 mod token_path;
 mod validity;
 mod watchdog;

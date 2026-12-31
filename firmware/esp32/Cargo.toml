@@ -45,7 +45,10 @@ esp32s3 = [
 # read calls and yields for the store timing in `/debug/stats` (design D7, task 9.4).
 # `esp-rtos/rtos-trace`: its thread switches time how long the core-0 executor waited for the CPU
 # (`hooks::Trace`), so the store timing tells preemption from the store's own work.
-test-hooks = ["nvs-map/test-util", "nvs-map/probe", "esp-rtos/rtos-trace", "dep:rtos-trace"]
+test-hooks = [
+  "nvs-map/test-util", "nvs-map/probe", "esp-rtos/rtos-trace", "dep:rtos-trace",
+  "dep:tls-client", "dep:pki-types", "dep:embedded-io-async",
+]
 # Test images only (`NOVA_IMAGE=test`, build.rs refuses it in release and emu images): panic
 # `NOVA_FAIL_BOOT_S` seconds after start (`src/fail_boot.rs`), the rollback test image of `m1-ota`
 # task 3.0 (`build.sh test <chip> --fail-boot <s>`).
@@ -136,6 +139,14 @@ esp-radio-rtos-driver = "=0.5.0"
 rtos-trace = { version = "=0.2.1", optional = true }
 # The async NOR flash traits `ParkedFlash` implements for the record map; already in the tree.
 embedded-storage-async = "=0.4.2"
+# TLS 1.3 and Nova's verification of the server (change `m6-tls-client`, `src/tls.rs`): part of this
+# repository, no_std, no alloc. Test images only until the first use of it (design D10).
+tls-client = { path = "../../crates/tls-client", optional = true }
+# The type of a certificate, for the test authorities of `POST /debug/tls`, and the socket traits that
+# `tls::Paced` implements. Both already in the tree of tls-client, the second also through embassy-net
+# and minimq; no_std, MIT or Apache-2.0 (rustls-pki-types), no code added.
+pki-types = { package = "rustls-pki-types", version = "1.12", default-features = false, optional = true }
+embedded-io-async = { version = "0.7", optional = true }
 # UDP sockets of the access point's DHCP and DNS servers (`ap_dhcp.rs`). no_std, no alloc.
 edge-nal = "=0.7.0"
 edge-nal-embassy = { version = "=0.9.1", default-features = false, features = ["proto-ipv4", "medium-ethernet", "udp"] }

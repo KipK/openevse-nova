@@ -32,7 +32,8 @@ use crate::storage;
 
 /// Socket slots of the station stack (embassy-net counts its own DNS and DHCP sockets in them):
 /// DNS + DHCP + mDNS (one multicast UDP socket) + the SNTP query socket + the MQTT session's TCP
-/// socket (`m2-mqtt-client` D3, A2) + the 7 HTTP connection sockets (design D12) = 12 (design D11).
+/// socket (`m2-mqtt-client` D3, A2), which a connection of `tls.rs` takes over, MQTT having given it
+/// up first (`m6-tls-client` A28) + the 7 HTTP connection sockets (design D12) = 12 (design D11).
 /// embassy-net panics when a socket is added beyond it, so keep it at or above the count of live
 /// sockets.
 pub const STA_HTTP_TASKS: usize = 7;

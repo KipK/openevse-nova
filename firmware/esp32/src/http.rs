@@ -643,6 +643,25 @@ impl PathRouterService for Api {
                 )
                 .map_err(|e| error_reply(e, buf))
             }
+            // Test images: the one hook route that waits, in a box of its own like the upload, so
+            // that the stack it takes is the one an update would take (`m6-tls-client` D11). Apart
+            // from the other routes: nothing built for them is then held across its wait, which
+            // would grow every connection task.
+            #[cfg(feature = "test-hooks")]
+            (Ok(body), None) if parts.path().encoded().as_bytes() == crate::hooks::TLS_PATH => {
+                let served = match self.debug_tls(
+                    host,
+                    origin,
+                    parts.method().as_bytes(),
+                    wanted.authorization.get(Some(UNUSABLE)),
+                    body,
+                    buf,
+                ) {
+                    Ok(route) => Box::into_pin(route).await,
+                    Err(e) => Err(e),
+                };
+                Err(served.map_or_else(|e| error_reply(e, buf), |served| served.reply))
+            }
             (Ok(body), None) => {
                 // 6. Routing.
                 let request = ApiRequest {
@@ -1063,5 +1082,24 @@ impl Api {
             *content_type = served.content_type;
             (served.reply, Held::none())
         }))
+    }
+
+    /// The route of `POST /debug/tls`, guarded and boxed, ready to be awaited.
+    fn debug_tls<'b>(
+        &self,
+        host: Option<&[u8]>,
+        origin: Option<&[u8]>,
+        method: &'b [u8],
+        authorization: Option<&'b [u8]>,
+        body: &'b [u8],
+        buf: &'b mut [u8],
+    ) -> Result<Box<impl Future<Output = Result<crate::hooks::Served, ApiError>> + use<'b>>, ApiError>
+    {
+        self.with_policy(|policy| check_host_origin(policy, host, origin))?;
+        let args = (self.shared.sta, method, authorization, body, buf);
+        try_box_with(args, |(stack, method, authorization, body, buf)| {
+            crate::hooks::tls(stack, method, authorization, body, buf)
+        })
+        .map_err(|_| ApiError::Busy)
     }
 }

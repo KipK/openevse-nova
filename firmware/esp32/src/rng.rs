@@ -63,9 +63,13 @@ pub enum Purpose {
     /// `GET /debug/rng` (test images only).
     #[cfg(feature = "test-hooks")]
     DebugRng,
+    /// The 64 bytes of one TLS connection (`tls.rs`, test images only so far).
+    #[cfg(feature = "test-hooks")]
+    Tls,
 }
 
-static FIRST: [AtomicBool; 9] = [const { AtomicBool::new(true) }; 9];
+const PURPOSES: usize = if cfg!(feature = "test-hooks") { 10 } else { 9 };
+static FIRST: [AtomicBool; PURPOSES] = [const { AtomicBool::new(true) }; PURPOSES];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

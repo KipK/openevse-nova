@@ -29,6 +29,7 @@
 //! | `POST /debug/ap-window {"s":5..=300}` | the access point asked for from the board's button stays that long after the requests that follow instead of 300 s (`m4-physical-recovery` 2.2) |
 //! | `POST /debug/rfid {"badge":"<hex>"\|null,"reader":"ok"\|"failed"\|"stalled"}` | only in the images with the simulated reader (`rfid::sim`; 404 on a classic ESP32 test image, which has the real one): replaces what is in front of the reader and how it behaves. `badge` is a number of 4, 7 or 10 bytes in hex, absent or `null` for an empty field; `reader` is `ok` when absent, `failed` fails every poll as a stuck bus line does (with its 50 ms of blocking), `stalled` never ends the poll. The number is not logged and not echoed |
 //! | `POST /debug/mqtt {"ack_delay_ms":0..=2000,"trace":0\|1}` | the MQTT task waits that long after each publish, as behind a broker that acknowledges late (`m3-mqtt-discovery` A23); with `trace` 1 it logs each publish's time (`mqtt: published in <us> us`) and each measurement message as it is decoded (`mqtt: decoded <payload>`) |
+//! | `POST /debug/tls {"address":"<IPv4>","port":1..=65535,"host":"<name>","authority":0..=2,"send":0..=65536,"read":0..=65536}` | one connection of `tls.rs` to that address, verified as `host` against the authorities of that number (0 the four of the release, 1 the RSA root and 2 the P-384 root of `tests/l2/fixtures/tls/`); `send` bytes are sent, then `read` bytes read. MQTT gives its memory up first, as for an update. Answers once it is over with `{"error":null\|"<name>","reason":..,"signatures":..,"connect_ms":..,"handshake_ms":..,"exchange_ms":..,"sent":..,"received":..,"box":<bytes of the handshake's box>,"heap_before":..,"heap_low":<free while the box was held>,"heap_after":..,"stack":<main stack high water>,"stack_size":..,"second":<what a second `Memory::take` said while connected, "busy">\|null}`. 10 s to connect, 15 s for the handshake, 5 s for each write and for the flush, 10 s for each read, 60 s in all (`timeout`). 503 `busy` at once when the reply buffer is too small for the answer, as under low heap (`m6-tls-client` D11) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), the longest join staging (`join.stage_worst_us`, its critical section, since boot), the memory of the access point's services (`ap.total`) and what they hold of it now (`ap.held`, `m6-ap-memory`), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"boot":"<8 hex>","next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), with the same boot identifier (the cursor's `boot` is not checked here) |
@@ -41,6 +42,7 @@
 
 use core::cell::{Cell, RefCell};
 use core::fmt::{self, Write as _};
+use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use api::console::{CONSOLE_LINE_MAX, PIECE, Piece, Start};
@@ -49,18 +51,24 @@ use api::guard::MAX_BODY;
 use api::render::Reply;
 #[cfg(not(rfid_driver))]
 use badge_reader::{BadgeNumber, MAX_NUMBER_BYTES};
+use embassy_net::tcp::TcpSocket;
+use embassy_net::{IpEndpoint, Stack};
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
+use pki_types::CertificateDer;
+use tls_client::{LETS_ENCRYPT, TlsConnection, TlsError, Trust};
 
 use alloc::vec::Vec;
 use nvs_map::{PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, find_scratch_sector};
 
 use crate::config_task::INSTALLER_AUTH;
+use crate::mqtt;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{CORE1_ALIVE, CORE1_WAKE, control_stats};
 use crate::storage::Records;
+use crate::tls;
 
 /// Longest stall the route accepts (spec: at most 8000 ms).
 const STALL_MAX_MS: u32 = 8000;
@@ -1125,16 +1133,25 @@ fn digits(text: &[u8]) -> Option<u32> {
     Some(core::str::from_utf8(text).ok()?.parse().unwrap_or(u32::MAX))
 }
 
-/// `"name": <digits>` in a small JSON body; `None` when absent or not a plain number.
-fn number(body: &[u8], name: &str) -> Option<u32> {
+/// What follows `"name":` in a small JSON body.
+fn value<'a>(body: &'a [u8], name: &str) -> Option<&'a [u8]> {
     let mut key = heapless::String::<24>::new();
     write!(key, "\"{name}\"").ok()?;
     let at = body.windows(key.len()).position(|w| w == key.as_bytes())? + key.len();
-    let rest = body
-        .get(at..)?
-        .trim_ascii_start()
-        .strip_prefix(b":")?
-        .trim_ascii_start();
+    let rest = body.get(at..)?.trim_ascii_start().strip_prefix(b":")?;
+    Some(rest.trim_ascii_start())
+}
+
+/// `"name": "<text>"`, without escapes.
+fn text<'a>(body: &'a [u8], name: &str) -> Option<&'a str> {
+    let rest = value(body, name)?.strip_prefix(b"\"")?;
+    let end = rest.iter().position(|b| *b == b'"')?;
+    core::str::from_utf8(rest.get(..end)?).ok()
+}
+
+/// `"name": <digits>` in a small JSON body; `None` when absent or not a plain number.
+fn number(body: &[u8], name: &str) -> Option<u32> {
+    let rest = value(body, name)?;
     let len = rest.iter().take_while(|b| b.is_ascii_digit()).count();
     digits(rest.get(..len)?)
 }
@@ -1454,6 +1471,232 @@ pub fn serve(
         b"/debug/noise" => noise(query),
         _ => rng(query, buf),
     }
+}
+
+/// `POST /debug/tls` (`m6-tls-client` D11): it waits, so `http.rs` calls it, not [`serve`].
+pub const TLS_PATH: &[u8] = b"/debug/tls";
+/// The certificates of the test authorities, numbers 1 and 2: public, their keys are test fixtures.
+const TLS_ROOTS: [&[u8]; 2] = [
+    include_bytes!("../../../tests/l2/fixtures/tls/root-rsa.der"),
+    include_bytes!("../../../tests/l2/fixtures/tls/root-p384.der"),
+];
+const TLS_BYTES_MAX: u32 = 65_536;
+const TLS_HOST_MAX: usize = 64;
+const TLS_CONNECT: Duration = Duration::from_secs(10);
+/// As the upload waits for the MQTT session's memory (`m2-mqtt-client` D5 step 3).
+const TLS_MQTT_WAIT: Duration = Duration::from_millis(500);
+const TLS_MQTT_POLL: Duration = Duration::from_millis(20);
+/// The whole of a connection, however slowly the server goes.
+const TLS_TALK_MAX: Duration = Duration::from_secs(60);
+/// More than the longest answer. Under low heap the reply buffer is the small one (`ERROR_BUF`): the
+/// request is then refused at once, not after the connection.
+const TLS_ANSWER_MAX: usize = 512;
+
+/// What the answer tells beside the error.
+#[derive(Default)]
+struct TlsRun {
+    signatures: u8,
+    connect_ms: u64,
+    handshake_ms: u64,
+    exchange_ms: u64,
+    sent: usize,
+    received: usize,
+    box_bytes: usize,
+    heap_before: usize,
+    heap_low: usize,
+    heap_after: usize,
+    /// What a second [`tls::Memory::take`] said while the connection was open.
+    second: Option<&'static str>,
+}
+
+/// The error's name and its reason.
+type TlsFailure = (&'static str, &'static str);
+
+struct TlsRequest<'a> {
+    peer: IpEndpoint,
+    host: &'a str,
+    authority: u32,
+    send: usize,
+    read: usize,
+}
+
+pub async fn tls(
+    stack: Stack<'static>,
+    method: &[u8],
+    authorization: Option<&[u8]>,
+    body: &[u8],
+    buf: &mut [u8],
+) -> Result<Served, ApiError> {
+    if method != b"POST" {
+        return Err(ApiError::MethodNotAllowed);
+    }
+    if body.len() > MAX_BODY {
+        return Err(ApiError::BodyTooLarge);
+    }
+    installer_gate(authorization)?;
+    if buf.len() < TLS_ANSWER_MAX {
+        return Err(ApiError::Busy);
+    }
+    let address: Ipv4Addr = text(body, "address")
+        .and_then(|a| a.parse().ok())
+        .ok_or(ApiError::InvalidBody)?;
+    let port = required(body, "port", 1, u32::from(u16::MAX))?;
+    let port = u16::try_from(port).map_err(|_| ApiError::InvalidBody)?;
+    let request = TlsRequest {
+        peer: IpEndpoint::new(address.into(), port),
+        // It goes to the log.
+        host: text(body, "host")
+            .filter(|h| h.len() <= TLS_HOST_MAX && h.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or(ApiError::InvalidBody)?,
+        authority: required(body, "authority", 0, TLS_ROOTS.len() as u32)?,
+        send: required(body, "send", 0, TLS_BYTES_MAX)? as usize,
+        read: required(body, "read", 0, TLS_BYTES_MAX)? as usize,
+    };
+    let mut run = TlsRun::default();
+    let failure = tls_run(stack, &request, &mut run).await.err();
+    let (stack_used, stack_size) = crate::stack::high_water();
+    json(200, buf, |o| {
+        match failure {
+            None => o.write_str("{\"error\":null,\"reason\":null")?,
+            Some((error, reason)) => {
+                write!(o, "{{\"error\":\"{error}\",\"reason\":\"{reason}\"")?;
+            }
+        }
+        let TlsRun {
+            signatures,
+            connect_ms,
+            handshake_ms,
+            exchange_ms,
+            sent,
+            received,
+            box_bytes,
+            heap_before,
+            heap_low,
+            heap_after,
+            second,
+        } = run;
+        write!(
+            o,
+            ",\"signatures\":{signatures},\"connect_ms\":{connect_ms},\"handshake_ms\":{handshake_ms},\
+             \"exchange_ms\":{exchange_ms},\"sent\":{sent},\"received\":{received},\"box\":{box_bytes},\
+             \"heap_before\":{heap_before},\"heap_low\":{heap_low},\"heap_after\":{heap_after},\
+             \"stack\":{stack_used},\"stack_size\":{stack_size},\"second\":"
+        )?;
+        match second {
+            None => o.write_str("null}"),
+            Some(second) => write!(o, "\"{second}\"}}"),
+        }
+    })
+}
+
+fn tls_failure(error: tls::Error) -> TlsFailure {
+    (error.name(), error.reason())
+}
+
+/// MQTT gives its memory and its socket up first, as for an update: a 13th socket would reset the
+/// unit (A28). It comes back when the token is dropped, after everything is freed.
+async fn tls_run(
+    stack: Stack<'static>,
+    request: &TlsRequest<'_>,
+    run: &mut TlsRun,
+) -> Result<(), TlsFailure> {
+    let busy = || tls_failure(tls::Error::Busy);
+    // An update, or another of these requests, holds the token.
+    let _resume = mqtt::request_yield().ok_or_else(busy)?;
+    let deadline = Instant::now() + TLS_MQTT_WAIT;
+    while mqtt::held_bytes() != 0 {
+        if Instant::now() >= deadline {
+            return Err(busy());
+        }
+        Timer::after(TLS_MQTT_POLL).await;
+    }
+    run.heap_before = crate::heap::free();
+    // Out of time, the call is dropped and frees all of it, without a RST.
+    let talked = with_timeout(TLS_TALK_MAX, tls_talk(stack, request, run))
+        .await
+        .unwrap_or(Err(("timeout", "the request took too long")));
+    run.heap_after = crate::heap::free();
+    talked
+}
+
+/// The memory, the socket, then the connection; each exit ends them in the reverse order.
+async fn tls_talk(
+    stack: Stack<'static>,
+    request: &TlsRequest<'_>,
+    run: &mut TlsRun,
+) -> Result<(), TlsFailure> {
+    let certificate;
+    let authority;
+    let trust = Trust {
+        authorities: match request.authority.checked_sub(1) {
+            None => &LETS_ENCRYPT,
+            Some(number) => {
+                let invalid = ("invalid_authority", "not a certificate of an authority");
+                certificate = CertificateDer::from(*TLS_ROOTS.get(number as usize).ok_or(invalid)?);
+                authority = [tls_client::authority(&certificate).ok_or(invalid)?];
+                &authority
+            }
+        },
+        certificate: None,
+    };
+    let mut memory = tls::Memory::take().map_err(tls_failure)?;
+    let (tcp, records) = memory.split();
+    let mut socket = TcpSocket::new(stack, tcp.rx, tcp.tx);
+    let started = Instant::now();
+    let connected = with_timeout(TLS_CONNECT, socket.connect(request.peer)).await;
+    run.connect_ms = started.elapsed().as_millis();
+    let talked = if matches!(connected, Ok(Ok(()))) {
+        let mut connection = tls::connection(&mut socket, records);
+        let started = Instant::now();
+        let opened = connection.handshake(request.host, trust).await;
+        run.handshake_ms = started.elapsed().as_millis();
+        run.signatures = connection.signatures;
+        run.box_bytes = connection.box_bytes;
+        run.heap_low = connection.free_in_handshake;
+        match opened {
+            Ok(()) => {
+                // The route holds MQTT's token: no other request reaches this refusal.
+                run.second = Some(tls::Memory::take().err().map_or("taken", tls::Error::name));
+                let started = Instant::now();
+                let exchanged = tls_exchange(&mut connection.tls, request, run).await;
+                run.exchange_ms = started.elapsed().as_millis();
+                exchanged
+            }
+            Err(error) => Err(tls_failure(error)),
+        }
+    } else {
+        Err(("tcp", "no connection"))
+    };
+    tls::reset(socket).await;
+    talked
+}
+
+async fn tls_exchange(
+    connection: &mut TlsConnection<'_, tls::Paced<'_, '_>>,
+    request: &TlsRequest<'_>,
+    run: &mut TlsRun,
+) -> Result<(), TlsFailure> {
+    let late = |_| ("timeout", "the server does not follow");
+    let lost = |error: TlsError| ("exchange", tls::Error::from(error).reason());
+    let mut chunk = [b'x'; 256];
+    while run.sent < request.send {
+        let len = chunk.len().min(request.send - run.sent);
+        run.sent += with_timeout(tls::WRITE_MAX, connection.write(&chunk[..len]))
+            .await
+            .map_err(late)?
+            .map_err(lost)?;
+    }
+    with_timeout(tls::WRITE_MAX, connection.flush())
+        .await
+        .map_err(late)?
+        .map_err(lost)?;
+    while run.received < request.read {
+        run.received += with_timeout(tls::READ_MAX, connection.read(&mut chunk))
+            .await
+            .map_err(late)?
+            .map_err(lost)?;
+    }
+    Ok(())
 }
 
 /// Room kept in front of the text of a `/debug/log` answer for `{"boot":"<8 hex>","next":..,

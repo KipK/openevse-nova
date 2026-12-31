@@ -83,10 +83,14 @@ const RECLAIMED_BYTES: usize = 65_552;
 // 14,560 B more in every image since `m6-ap-memory` (task 1.4): the access point's HTTP tasks and
 // DHCP buffers left the static RAM for heap blocks held only while it runs, as much as the main
 // stack gained on `release esp32`, so every margin over the floor is as before.
+// 912 B less in the classic test images alone since `m6-tls-client` (task 2.1): the TLS client and
+// `POST /debug/tls` add 744 B of `.data` (merged constants of the crypto libraries and switch tables,
+// which esp-hal links into DRAM) and 168 B to the HTTP tasks. `test esp32` keeps its 48 B over the
+// floor.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
 const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288 - 944 + 14_560;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944 - 128 + 14_560;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944 - 128 + 14_560 - 912;
 // esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024 + 1280 + 4096 + 14_560;

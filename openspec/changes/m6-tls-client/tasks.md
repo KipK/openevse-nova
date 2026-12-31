@@ -27,20 +27,20 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 
 ## 2. Firmware
 
-- [ ] 2.1 Stack of the update's path added up first: 23,392 B, two intermediates at most (D5). Then `tls.rs` as in D7, compiled with `test-hooks` only. The generator gets a purpose of its own (`rng.rs`: the table `FIRST` grows with it), and the comment of the socket slots in `net.rs` names the shared one. Check: `test esp32` and `test esp32s3` link, `release esp32` is unchanged in size and static RAM; the static RAM of the test image is balanced in `heap.rs`; the size of the handshake's box written in D4
-- [ ] 2.2 `build.sh`, `check-guard.sh`, `firmware.yml` and `nightly.yml`: 1,769,472 B for test and emulator images, the release limit unchanged. Check: `check-guard.sh` refuses an oversized image of each kind
-- [ ] 2.3 Test route of D11, with its test authorities. Check: 404 on a release image; with MQTT connected, 20 openings without a reset, and MQTT comes back after each
-- [ ] 2.4 Code review of the group, and `safety-reviewer` for the reader's bus and the time of an Off (0.4). Check: no open finding
+- [x] 2.1 Stack of the update's path added up first: 23,616 B, two intermediates at most (D5). Then `tls.rs` as in D7, compiled with `test-hooks` only. The generator gets a purpose of its own (`rng.rs`: the table `FIRST` grows with it), and the comment of the socket slots in `net.rs` names the shared one. Check: `test esp32` and `test esp32s3` link, `release esp32` is unchanged in size and static RAM; the static RAM of the test image is balanced in `heap.rs`; the size of the handshake's box written in D4. Done 2026-12-31: `test esp32` 1,577,216 B, handshake box 1,776 B, update path 23,616 B of stack by addition; release images unchanged
+- [x] 2.2 `build.sh`, `check-guard.sh`, `firmware.yml` and `nightly.yml`: 1,769,472 B for test and emulator images, the release limit unchanged. Check: `check-guard.sh` refuses an oversized image of each kind. Done 2026-12-31; `check-guard.sh` run whole, 26 checks
+- [x] 2.3 Test route of D11, with its test authorities. Check: 404 on a release image; with MQTT connected, 20 openings without a reset, and MQTT comes back after each. Done 2026-12-31 on the emulator: 20 of 20 with MQTT back, 404 on `release esp32s3`
+- [x] 2.4 Code review of the group, and `safety-reviewer` for the reader's bus and the time of an Off (0.4). Check: no open finding. Done 2026-12-31: one high finding in both reviews, the reader's bus held while the network was waited for (an Off and the badges delayed up to 15 s); corrected and shown on the emulator with a server that stops acknowledging: Off stored in 46 ms, badge read in 0.36 s. The rest corrected, or written in `m6-github-update` and `m6-mqtt-tls` (bounds on the openings)
 
 ## 3. Emulator
 
-- [ ] 3.1 [L2] A local TLS server with the test authorities: each error of D7, silent server, network lost during the handshake, long chain, cut in the middle, low heap, second connection, 50 failures in a row. Check: scenarios of `tls-client`; heap, reader and MQTT back after each
-- [ ] 3.2 [L2] Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and the longest chain accepted (RSA 4096); two event streams open, simulated reader polled; on two cores and with the single-core image. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
+- [ ] 3.1 [L2] A local TLS server with the test authorities: each error of D7, silent server, network lost during the handshake, long chain, cut in the middle, low heap, second connection (field `second` of the route), a server that stops acknowledging right after the TCP connection, with an Off and the simulated reader polled, 50 failures in a row. Check: scenarios of `tls-client`; heap, reader and MQTT back after each
+- [ ] 3.2 [L2] Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and the longest chain accepted (RSA 4096); two event streams open, simulated reader polled; on two cores and with the single-core image. The Off is timed from the start of the ClientHello, all P-384, with a store that collects. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
 - [ ] 3.3 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 4. Board
 
-- [ ] 4.1 [L3] Owner, both dev boards, test image with `/debug/tls`, the controller simulated by `bench_controller.sh`: the readings of 0.2 again with 2,048 B of TCP reception; Off during a P-384 handshake, RAPI gap, time in one go, stack. Check: the bounds of the spec, result noted here and in A17
+- [ ] 4.1 [L3] Owner, both dev boards, test image with `/debug/tls`, the controller simulated by `bench_controller.sh`: the readings of 0.2 again with 2,048 B of TCP reception; Off during a P-384 handshake (timed from the start of the ClientHello, all P-384, with a store that collects), RAPI gap, time in one go, stack. Check: the bounds of the spec, result noted here and in A17
 - [ ] 4.2 [L3] Owner, a unit with the badge reader: 50 handshakes while it polls. Check: it still reads a badge, without a power cut
 
 ## 5. End

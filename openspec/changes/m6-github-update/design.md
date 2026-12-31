@@ -86,7 +86,7 @@ The page could read the image from the same site (B2) and send it as a file: no 
 
 ### D8. The release image gets TLS
 
-`tls.rs` leaves `test-hooks`. The release limit becomes 1,572,864 B, the one already set for an image with TLS, and the limit without TLS goes away. The client takes 544 B of static RAM (`m6-tls-client` A2), which the heap gives. About 36,000 B of flash are left for this change and `m6-mqtt-tls`.
+`tls.rs` leaves `test-hooks`. The release limit becomes 1,572,864 B, the one already set for an image with TLS, and the limit without TLS goes away. The client takes static RAM (912 B in the test image, `m6-tls-client` A2, part of it for the test route), which the heap gives. About 36,000 B of flash are left for this change and `m6-mqtt-tls`.
 
 ### D9. Another site for the tests
 
