@@ -1,20 +1,30 @@
-//! RSA signature verification with SHA-256 (RFC 8017): keys of 2048 to 4096 bits, public
+//! RSA signature verification (RFC 8017): keys of 2048 to 4096 bits, public
 //! exponent 65537 only.
 
 use sha2::{Digest, Sha256};
 
-use crate::{der, mont};
+use crate::{der, mont, Hash};
 
 const MIN_BITS: usize = 2048;
 const MAX_WORDS: usize = 4096 / 32;
 const MAX_BYTES: usize = 4096 / 8;
 const HASH_LEN: usize = 32;
 const SALT_LEN: usize = 32;
-/// The DER that precedes a SHA-256 digest in a PKCS#1 v1.5 signature.
-const DIGEST_INFO: [u8; 19] = [
-    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
-    0x00, 0x04, 0x20,
-];
+
+/// The DER that precedes the digest in a PKCS#1 v1.5 signature (RFC 8017, section 9.2, note 1).
+/// Three bytes depend on the hash: two lengths and the end of its identifier.
+const fn digest_info(hash: Hash) -> [u8; 19] {
+    let (id, len) = match hash {
+        Hash::Sha256 => (1, 32),
+        Hash::Sha384 => (2, 48),
+        Hash::Sha512 => (3, 64),
+    };
+    let all = 17 + len;
+    [
+        0x30, all, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, id,
+        0x05, 0x00, 0x04, len,
+    ]
+}
 
 /// What a signature gives once raised to the public exponent: as long as the modulus.
 struct Opened {
@@ -84,18 +94,20 @@ fn open(key: &[u8], signature: &[u8]) -> Option<Opened> {
     })
 }
 
-/// RSASSA-PKCS1-v1_5 with SHA-256. `key` is a DER `RSAPublicKey`.
-pub fn verify_pkcs1_sha256(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+/// RSASSA-PKCS1-v1_5. `key` is a DER `RSAPublicKey`.
+pub fn verify_pkcs1(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let Some(opened) = open(key, signature) else {
         return false;
     };
     // The whole block is fixed: 00 01 FF..FF 00 DigestInfo digest. Nothing is parsed.
+    let expected = hash.digest(message);
+    let expected = expected.as_bytes();
     let em = &opened.bytes[..opened.len];
-    let (head, digest) = em.split_at(em.len() - HASH_LEN);
-    let (head, info) = head.split_at(head.len() - DIGEST_INFO.len());
+    let (head, digest) = em.split_at(em.len() - expected.len());
+    let (head, info) = head.split_at(head.len() - digest_info(hash).len());
     matches!(head, [0, 1, padding @ .., 0] if padding.iter().all(|&b| b == 0xff))
-        && info == DIGEST_INFO
-        && digest == &Sha256::digest(message)[..]
+        && info == digest_info(hash)
+        && digest == expected
 }
 
 /// RSASSA-PSS with SHA-256, MGF1 with SHA-256 and a salt of 32 bytes, as TLS 1.3 and the

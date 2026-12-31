@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rsa::pkcs8::EncodePublicKey;
-use rsa::signature::{RandomizedSigner, SignatureEncoding, Signer};
+use rsa::signature::{hazmat::PrehashSigner, RandomizedSigner, SignatureEncoding, Signer};
 use rsa::{pkcs1v15, pss, RsaPrivateKey};
-use sha2::Sha256;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 /// 2027-01-15, inside of the default dates.
 pub const NOW: u64 = 1_800_000_000;
@@ -28,11 +28,38 @@ fn sequence(parts: &[&[u8]]) -> Vec<u8> {
 
 const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2];
 const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 3];
+const OID_ECDSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 4];
 const OID_RSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11];
+const OID_RSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 12];
+const OID_RSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 13];
+const OID_RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 10];
 const OID_RSA_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 5];
 const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 pub const OID_SERVER_AUTH: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 1];
 pub const OID_CLIENT_AUTH: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 3, 2];
+
+/// How a certificate is signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signing {
+    /// SHA-384 for a P-384 key, SHA-256 for the others.
+    Usual,
+    Sha256,
+    Sha384,
+    Sha512,
+    /// With SHA-256. For RSA keys.
+    Pss,
+}
+
+/// The parameters of RSASSA-PSS with SHA-256 and a salt of 32 bytes (RFC 4055, section 3.1).
+fn pss_parameters() -> Vec<u8> {
+    let sha256 = sequence(&[&tlv(6, &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1]), &[5, 0]]);
+    let mgf1 = tlv(6, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8]);
+    sequence(&[
+        &tlv(0xa0, &sha256),
+        &tlv(0xa1, &sequence(&[&mgf1, &sha256])),
+        &tlv(0xa2, &[2, 1, 32]),
+    ])
+}
 
 fn ec_public_key(curve: &[u8], point: &[u8]) -> Vec<u8> {
     let algorithm = sequence(&[
@@ -85,22 +112,55 @@ impl Key {
     }
 
     /// The signature of a certificate, and its algorithm.
-    fn sign_certificate(&self, message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    fn sign_certificate(&self, message: &[u8], signing: Signing) -> (Vec<u8>, Vec<u8>) {
+        let signing = match (signing, self) {
+            (Signing::Usual, Self::P384(_)) => Signing::Sha384,
+            (Signing::Usual, _) => Signing::Sha256,
+            (signing, _) => signing,
+        };
+        let digest = match signing {
+            Signing::Sha384 => Sha384::digest(message).to_vec(),
+            Signing::Sha512 => Sha512::digest(message).to_vec(),
+            _ => Sha256::digest(message).to_vec(),
+        };
+        let ecdsa = || {
+            sequence(&[&match signing {
+                Signing::Sha256 => tlv(6, OID_ECDSA_SHA256),
+                Signing::Sha384 => tlv(6, OID_ECDSA_SHA384),
+                Signing::Sha512 => tlv(6, OID_ECDSA_SHA512),
+                _ => panic!("PSS with a key that is not RSA"),
+            }])
+        };
         match self {
-            Self::P256(_) => (
-                sequence(&[&tlv(6, OID_ECDSA_SHA256)]),
-                self.prove(message).1,
-            ),
-            Self::P384(_) => (
-                sequence(&[&tlv(6, OID_ECDSA_SHA384)]),
-                self.prove(message).1,
-            ),
+            Self::P256(key) => {
+                let signature: p256::ecdsa::Signature = key.sign_prehash(&digest).unwrap();
+                (ecdsa(), signature.to_der().as_bytes().to_vec())
+            }
+            Self::P384(key) => {
+                let signature: p384::ecdsa::Signature = key.sign_prehash(&digest).unwrap();
+                (ecdsa(), signature.to_der().as_bytes().to_vec())
+            }
             Self::Rsa(key) => {
-                let key = pkcs1v15::SigningKey::<Sha256>::new(key.as_ref().clone());
-                (
-                    sequence(&[&tlv(6, OID_RSA_SHA256), &[5, 0]]),
-                    key.sign(message).to_vec(),
-                )
+                let key = key.as_ref().clone();
+                let (oid, signature) = match signing {
+                    Signing::Sha384 => (
+                        OID_RSA_SHA384,
+                        pkcs1v15::SigningKey::<Sha384>::new(key).sign(message),
+                    ),
+                    Signing::Sha512 => (
+                        OID_RSA_SHA512,
+                        pkcs1v15::SigningKey::<Sha512>::new(key).sign(message),
+                    ),
+                    Signing::Pss => {
+                        let algorithm = sequence(&[&tlv(6, OID_RSA_PSS), &pss_parameters()]);
+                        return (algorithm, self.prove(message).1);
+                    }
+                    _ => (
+                        OID_RSA_SHA256,
+                        pkcs1v15::SigningKey::<Sha256>::new(key).sign(message),
+                    ),
+                };
+                (sequence(&[&tlv(6, oid), &[5, 0]]), signature.to_vec())
             }
         }
     }
@@ -126,7 +186,7 @@ impl Key {
 
     /// RSA PKCS#1 v1.5, which TLS 1.3 forbids as the proof of the key.
     pub fn prove_pkcs1(&self, message: &[u8]) -> (u16, Vec<u8>) {
-        (0x0401, self.sign_certificate(message).1)
+        (0x0401, self.sign_certificate(message, Signing::Sha256).1)
     }
 }
 
@@ -144,6 +204,7 @@ pub struct Certificate {
     pub version_1: bool,
     /// Another signature algorithm written in place of the real one.
     pub algorithm: Option<Vec<u8>>,
+    pub signing: Signing,
     /// More bytes, to make it large.
     pub padding: usize,
 }
@@ -161,6 +222,7 @@ impl Certificate {
             usage: Some(OID_SERVER_AUTH),
             version_1: false,
             algorithm: None,
+            signing: Signing::Usual,
             padding: 0,
         }
     }
@@ -176,6 +238,10 @@ impl Certificate {
 
     pub fn sha1() -> Vec<u8> {
         sequence(&[&tlv(6, OID_RSA_SHA1), &[5, 0]])
+    }
+
+    pub fn ecdsa_sha384() -> Vec<u8> {
+        sequence(&[&tlv(6, OID_ECDSA_SHA384)])
     }
 
     pub fn ed25519() -> Vec<u8> {
@@ -210,7 +276,7 @@ impl Certificate {
         let algorithm = self
             .algorithm
             .clone()
-            .unwrap_or_else(|| signer.sign_certificate(b"").0);
+            .unwrap_or_else(|| signer.sign_certificate(b"", self.signing).0);
         let dates = [
             tlv(0x17, self.from.as_bytes()),
             tlv(0x17, self.to.as_bytes()),
@@ -227,7 +293,7 @@ impl Certificate {
             &key.public(),
             if self.version_1 { &[] } else { &extensions },
         ]);
-        let (_, signature) = signer.sign_certificate(&to_sign);
+        let (_, signature) = signer.sign_certificate(&to_sign, self.signing);
         let signature = [&[0], &signature[..]].concat();
         sequence(&[&to_sign, &algorithm, &tlv(3, &signature)])
     }

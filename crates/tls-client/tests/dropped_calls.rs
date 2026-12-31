@@ -8,7 +8,7 @@ use std::task::{Context, Poll, Waker};
 
 use common::certificates::NOW;
 use common::server::{Wire, ALERT, DATA, HANDSHAKE};
-use common::{block_on, Setup, HOST};
+use common::{block_on, same_random, Setup, HOST};
 use tls_client::{authority, TlsConnection, TlsError, Trust, Verifier};
 
 /// Polls once, then drops, as a `select` that another branch wins.
@@ -30,13 +30,12 @@ fn with_connection(
     let trust = Trust {
         authorities: &authorities,
         certificate: None,
-        now_s: Some(NOW),
     };
     let mut verifier = Verifier::new(HOST, trust).unwrap();
     // Small, for many records.
     let (mut reception, mut emission) = ([0; 6144], [0; 260]);
     let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-    block_on(connection.open(&mut verifier, &[0x17; 64]))
+    block_on(connection.open(&mut verifier, Some(NOW), same_random))
         .0
         .unwrap();
     test(&mut connection);
@@ -109,6 +108,37 @@ fn writes_dropped_at_every_wait() {
     }
 }
 
+/// The connection is over from the first wait on, whatever was sent.
+#[test]
+fn close_dropped_at_every_wait() {
+    let setup = Setup::good();
+    for polls in 1.. {
+        let mut wire = Wire::new(|s| setup.answer(s));
+        (wire.chunk, wire.slow) = (10, true);
+        let mut closed = false;
+        with_connection(&mut wire, &setup, |connection| {
+            block_on(connection.write(b"not flushed")).0.unwrap();
+            {
+                let mut close = pin!(connection.close());
+                let mut context = Context::from_waker(Waker::noop());
+                closed = (0..polls).any(|_| close.as_mut().poll(&mut context).is_ready());
+            }
+            let not_open = Err(TlsError::NotOpen);
+            assert_eq!(block_on(connection.write(b"more")).0, not_open);
+            assert_eq!(block_on(connection.read(&mut [0])).0, not_open);
+            assert_eq!(block_on(connection.flush()).0, Err(TlsError::NotOpen));
+            assert_eq!(block_on(connection.close()).0, Err(TlsError::NotOpen));
+        });
+        if closed {
+            assert!(polls > 5, "{polls}");
+            let received = wire.session.as_mut().unwrap().received(&wire.from_client);
+            let data = (DATA, b"not flushed".to_vec());
+            assert_eq!(received, [data, (ALERT, vec![1, 0])]);
+            return;
+        }
+    }
+}
+
 #[test]
 fn a_handshake_dropped_at_every_wait_is_over() {
     let setup = Setup::good();
@@ -117,7 +147,6 @@ fn a_handshake_dropped_at_every_wait_is_over() {
     let trust = Trust {
         authorities: &authorities,
         certificate: None,
-        now_s: Some(NOW),
     };
     for polls in 1.. {
         let mut wire = Wire::new(|s| setup.answer(s));
@@ -126,7 +155,7 @@ fn a_handshake_dropped_at_every_wait_is_over() {
         let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
         let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
         let opened = {
-            let mut open = pin!(connection.open(&mut verifier, &[0x17; 64]));
+            let mut open = pin!(connection.open(&mut verifier, Some(NOW), same_random));
             let mut context = Context::from_waker(Waker::noop());
             (0..polls).any(|_| open.as_mut().poll(&mut context).is_ready())
         };
@@ -140,7 +169,7 @@ fn a_handshake_dropped_at_every_wait_is_over() {
             block_on(connection.read(&mut [0])).0,
             Err(TlsError::NotOpen)
         );
-        let again = block_on(connection.open(&mut verifier, &[0x17; 64])).0;
+        let again = block_on(connection.open(&mut verifier, Some(NOW), same_random)).0;
         assert_eq!(again, Err(TlsError::NotOpen));
     }
 }
@@ -153,7 +182,6 @@ fn sizes() {
     let trust = Trust {
         authorities: &[],
         certificate: setup.certificate.as_deref(),
-        now_s: Some(NOW),
     };
     let mut verifier = Verifier::new(HOST, trust).unwrap();
     let mut wire = Wire::new(|_| {});
@@ -161,7 +189,7 @@ fn sizes() {
     let mut connection = TlsConnection::new(&mut wire, &mut reception, &mut emission);
     let state = size_of_val(&connection);
     let verifier_size = size_of_val(&verifier);
-    let future = size_of_val(&connection.open(&mut verifier, &[0; 64]));
+    let future = size_of_val(&connection.open(&mut verifier, Some(NOW), same_random));
     println!("state {state}, verifier {verifier_size}, handshake {future}");
     assert!(state <= 256, "{state}");
     assert!(state + verifier_size + future <= 3_520, "{future}");

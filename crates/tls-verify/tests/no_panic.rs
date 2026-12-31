@@ -3,7 +3,11 @@
 
 use proptest::collection::vec;
 use proptest::prelude::*;
-use tls_verify::{ecdsa_p384_sha384, rsa_pkcs1_sha256, rsa_pss_sha256};
+use tls_verify::{ecdsa_p384, rsa_pkcs1, rsa_pss_sha256, Hash};
+
+fn hash() -> impl Strategy<Value = Hash> {
+    prop_oneof![Just(Hash::Sha256), Just(Hash::Sha384), Just(Hash::Sha512)]
+}
 
 fn element(tag: u8, content: &[u8]) -> Vec<u8> {
     let len = content.len();
@@ -33,18 +37,20 @@ const G: [&str; 2] = [
 proptest! {
     #[test]
     fn arbitrary_bytes(
+        hash in hash(),
         key in vec(any::<u8>(), 0..700),
         message in vec(any::<u8>(), 0..200),
         signature in vec(any::<u8>(), 0..600),
     ) {
-        prop_assert!(!rsa_pkcs1_sha256(&key, &message, &signature));
+        prop_assert!(!rsa_pkcs1(hash, &key, &message, &signature));
         prop_assert!(!rsa_pss_sha256(&key, &message, &signature));
-        prop_assert!(!ecdsa_p384_sha384(&key, &message, &signature));
+        prop_assert!(!ecdsa_p384(hash, &key, &message, &signature));
     }
 
     /// Moduli of every length around the limits, odd or even, and signatures of that length.
     #[test]
     fn rsa_shapes(
+        hash in hash(),
         modulus in vec(any::<u8>(), 250..520),
         signature in vec(any::<u8>(), 520),
         top in 0_u8..8,
@@ -54,17 +60,17 @@ proptest! {
         modulus[0] >>= top;
         let key = element(0x30, &[integer(&modulus), integer(&exponent)].concat());
         let signature = &signature[..modulus.len()];
-        prop_assert!(!rsa_pkcs1_sha256(&key, b"m", signature));
+        prop_assert!(!rsa_pkcs1(hash, &key, b"m", signature));
         prop_assert!(!rsa_pss_sha256(&key, b"m", signature));
     }
 
     #[test]
-    fn p384_shapes(r in vec(any::<u8>(), 0..51), s in vec(any::<u8>(), 0..51)) {
+    fn p384_shapes(hash in hash(), r in vec(any::<u8>(), 0..51), s in vec(any::<u8>(), 0..51)) {
         let hex = G.concat();
         let key: Vec<u8> = std::iter::once(4)
             .chain((0..192).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()))
             .collect();
         let signature = element(0x30, &[integer(&r), integer(&s)].concat());
-        prop_assert!(!ecdsa_p384_sha384(&key, b"m", &signature));
+        prop_assert!(!ecdsa_p384(hash, &key, b"m", &signature));
     }
 }

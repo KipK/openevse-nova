@@ -2,9 +2,11 @@
 
 mod common;
 
-use common::certificates::{Certificate, Key, NOW, OID_CLIENT_AUTH};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+use common::certificates::{Certificate, Key, Signing, NOW, OID_CLIENT_AUTH};
 use common::server::{Session, Wire, DATA, HANDSHAKE};
-use common::{block_on, Outcome, Setup, HOST};
+use common::{block_on, same_random, Outcome, Setup, HOST};
 use tls_client::{authority, CertificateError, TlsConnection, TlsError, Trust, Verifier};
 
 /// Opens if the server is accepted: it holds its key and says all it has to.
@@ -155,9 +157,24 @@ fn announced_name() {
     let by_address = hello("10.0.0.7");
     assert!(!holds(&by_address, b"10.0.0.7"));
     assert_eq!(by_address.len() + name.len(), hello(HOST).len());
-    // The signatures offered, in this order, and no other.
-    let schemes = b"\x00\x0d\x00\x0a\x00\x08\x04\x03\x08\x04\x05\x03\x04\x01";
-    assert!(holds(&hello(HOST), schemes));
+}
+
+/// Exactly what is accepted (see `signatures_of_certificates`), the proof of the key apart.
+#[test]
+fn announced_signatures() {
+    let hello = |setup: &Setup| {
+        let mut hello = Vec::new();
+        setup.run(|s| hello = s.client_hello.clone());
+        hello
+    };
+    let holds = |hello: &[u8], text: &[u8]| hello.windows(text.len()).any(|part| part == text);
+    let proofs = b"\x00\x0d\x00\x08\x00\x06\x04\x03\x08\x04\x05\x03";
+    let certificates = b"\x00\x32\x00\x0e\x00\x0c\x04\x03\x05\x03\x08\x04\x04\x01\x05\x01\x06\x01";
+    let by_authority = hello(&Setup::good());
+    assert!(holds(&by_authority, proofs) && holds(&by_authority, certificates));
+    // The signature of an exact certificate is not looked at, and may be any.
+    let exact = hello(&exact(Certificate::server(HOST, HOST)));
+    assert!(holds(&exact, proofs) && !holds(&exact, b"\x00\x32\x00\x0e"));
 }
 
 #[test]
@@ -165,7 +182,6 @@ fn hosts_that_are_neither_a_name_nor_an_address() {
     let trust = Trust {
         authorities: &[],
         certificate: None,
-        now_s: Some(NOW),
     };
     let setup = Setup::good();
     let der = setup.authorities[0][..].into();
@@ -194,6 +210,52 @@ fn scenario_unsupported_signature() {
         let error = refused_with(|server| server.algorithm = Some(algorithm));
         assert_eq!(error, CertificateError::Unsupported);
     }
+}
+
+#[test]
+fn signatures_of_certificates() {
+    let rsa = Key::rsa;
+    let (p256, p384) = (Key::p256(1), Key::p384(1));
+    let server = Key::p256(2);
+    for (signer, signing, accepted) in [
+        (&p256, Signing::Sha256, true),
+        (&p256, Signing::Sha384, true),
+        (&p256, Signing::Sha512, false),
+        (&p384, Signing::Sha256, true),
+        (&p384, Signing::Sha384, true),
+        (&p384, Signing::Sha512, false),
+        (rsa(), Signing::Sha256, true),
+        (rsa(), Signing::Sha384, true),
+        (rsa(), Signing::Sha512, true),
+        (rsa(), Signing::Pss, true),
+    ] {
+        let certificate = Certificate {
+            signing,
+            ..Certificate::server(HOST, "Root")
+        };
+        let mut setup = Setup {
+            authorities: vec![Certificate::authority("Root", "Root").sign(signer, signer)],
+            chain: vec![certificate.sign(&server, signer)],
+            ..Setup::good()
+        };
+        if !accepted {
+            assert_eq!(refused(&setup), CertificateError::Unsupported);
+            continue;
+        }
+        assert_eq!(run(&setup).read, Ok(b"hello".to_vec()), "{signing:?}");
+        // One bit changed.
+        *setup.chain[0].last_mut().unwrap() ^= 1;
+        assert_eq!(refused(&setup), CertificateError::WrongSignature);
+    }
+    // The hash named is the one that counts.
+    let other = Certificate {
+        algorithm: Some(Certificate::ecdsa_sha384()),
+        ..Certificate::server(HOST, "Root")
+    };
+    let mut setup = Setup::good();
+    accepted(&setup);
+    setup.chain = vec![other.sign(&server, &p256)];
+    assert_eq!(refused(&setup), CertificateError::WrongSignature);
 }
 
 #[test]
@@ -320,9 +382,7 @@ fn a_turn_for_the_other_tasks_after_each_signature() {
 fn scenario_start_without_a_time_server() {
     let mut setup = Setup::good();
     setup.now_s = None;
-    let mut wire = Wire::new(|_| panic!("a ClientHello was sent"));
-    wire.chunk = 1;
-    assert_eq!(setup.run_on(wire).opened, Err(TlsError::ClockNotSet));
+    assert_eq!(run_nothing(&setup), TlsError::ClockNotSet);
     // Scenario "Time received".
     setup.now_s = Some(NOW);
     accepted(&setup);
@@ -388,13 +448,26 @@ fn almost_the_exact_certificate() {
     let mut changed = good.clone();
     *changed.last_mut().unwrap() ^= 1;
     let longer = [&good[..], &[0]].concat();
-    for certificate in [renewed.sign(&setup.key, &setup.key), changed, longer] {
-        setup.chain = vec![certificate];
-        assert!(matches!(run(&setup).opened, Err(TlsError::Certificate(_))));
+    let good_second = vec![changed.clone(), good.clone()];
+    let error = CertificateError::NotTheStoredCertificate;
+    for chain in [
+        vec![renewed.sign(&setup.key, &setup.key)],
+        vec![changed],
+        vec![longer],
+        good_second,
+    ] {
+        setup.chain = chain;
+        for now_s in [None, Some(NOW)] {
+            setup.now_s = now_s;
+            assert_eq!(refused(&setup), error);
+        }
     }
-    // The good one second does not help.
-    setup.chain = vec![setup.chain[0].clone(), good];
-    assert!(matches!(run(&setup).opened, Err(TlsError::Certificate(_))));
+    // With an authority as well, the full check applies.
+    let other = Key::p256(9);
+    setup.authorities = vec![Certificate::authority("Other", "Other").sign(&other, &other)];
+    assert_eq!(refused(&setup), CertificateError::UnknownAuthority);
+    setup.chain = vec![good];
+    accepted(&setup);
 }
 
 /// The stored certificate may be an authority: then the full check applies, with its clock.
@@ -418,43 +491,106 @@ fn a_verifier_forgets_the_previous_server() {
     let trust = Trust {
         authorities: &authorities,
         certificate: None,
-        now_s: Some(NOW),
     };
     let mut verifier = Verifier::new(HOST, trust).unwrap();
     let mut open = |behaviour: &dyn Fn(&mut Session)| {
         let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
         let wire = Wire::new(behaviour);
         let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-        let opened = block_on(connection.open(&mut verifier, &[0x17; 64])).0;
+        let opened = block_on(connection.open(&mut verifier, Some(NOW), same_random)).0;
         // Only once.
-        let again = block_on(connection.open(&mut verifier, &[0x17; 64])).0;
+        let again = block_on(connection.open(&mut verifier, Some(NOW), same_random)).0;
         assert_eq!(again, Err(TlsError::NotOpen));
-        (opened.is_ok(), verifier.is_proven())
+        opened.is_ok()
     };
-    assert_eq!(open(&|s| setup.answer(s)), (true, true));
+    assert!(open(&|s| setup.answer(s)));
     let no_proof = |s: &mut Session| {
         s.server_hello();
         let flight = [s.encrypted_extensions(), s.certificate(&setup.chain)].concat();
         s.seal(HANDSHAKE, &flight);
     };
-    assert_eq!(open(&no_proof), (false, false));
+    assert!(!open(&no_proof));
+    assert!(open(&|s| setup.answer(s)));
 }
 
 #[test]
-fn random_numbers_of_a_dead_generator() {
-    let setup = exact(Certificate::server(HOST, HOST));
-    let trust = Trust {
-        authorities: &[],
-        certificate: setup.certificate.as_deref(),
-        now_s: None,
-    };
-    for random in [[0; 64], [0xff; 64]] {
-        let mut verifier = Verifier::new(HOST, trust).unwrap();
-        let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
+fn scenario_generator_not_ready() {
+    let mut setup = Setup::good();
+    accepted(&setup);
+    let fills: [fn(&mut [u8; 64]) -> bool; 4] = [
+        |random| !same_random(random),
+        |_| false,
+        // Says yes and gives nothing, or nothing usable.
+        |_| true,
+        |random| {
+            random.fill(0xff);
+            true
+        },
+    ];
+    for fill in fills {
+        setup.fill_random = fill;
         let wire = Wire::new(|_| panic!("a ClientHello was sent"));
-        let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-        let opened = block_on(connection.open(&mut verifier, &random)).0;
-        assert_eq!(opened, Err(TlsError::Random));
+        assert_eq!(setup.run_on(wire).opened, Err(TlsError::Random));
+    }
+}
+
+/// Drawn once for each connection that starts, and not at all by one that cannot.
+#[test]
+fn random_numbers_are_drawn_once() {
+    static DRAWN: AtomicU8 = AtomicU8::new(0);
+    let mut setup = Setup::good();
+    setup.fill_random = |random| {
+        random.fill(1 + DRAWN.fetch_add(1, Relaxed));
+        true
+    };
+    let hello = |setup: &Setup| {
+        let mut hello = Vec::new();
+        setup.run(|s| hello = s.client_hello.clone());
+        hello
+    };
+    let (first, second) = (hello(&setup), hello(&setup));
+    assert_eq!(
+        (&first[6..38], &second[6..38]),
+        (&[1; 32][..], &[2; 32][..])
+    );
+    assert_eq!(DRAWN.load(Relaxed), 2);
+    setup.now_s = None;
+    assert_eq!(run_nothing(&setup), TlsError::ClockNotSet);
+    assert_eq!(DRAWN.load(Relaxed), 2);
+}
+
+fn run_nothing(setup: &Setup) -> TlsError {
+    let wire = Wire::new(|_| panic!("a ClientHello was sent"));
+    setup.run_on(wire).opened.unwrap_err()
+}
+
+/// Without any key, the answers of a good server played back.
+#[test]
+fn scenario_server_recorded_earlier() {
+    static DRAWN: AtomicU8 = AtomicU8::new(0);
+    let mut setup = Setup::good();
+    let mut recorded = Vec::new();
+    setup.run(|s| {
+        setup.answer(s);
+        s.seal(DATA, b"hello");
+        recorded = s.out.clone();
+    });
+    let replay = |setup: &Setup| {
+        setup.run(|s| {
+            // For the keys of the test only.
+            setup.answer(s);
+            s.out = recorded.clone();
+        })
+    };
+    // With the same random numbers it works: they are all that prevents it.
+    assert_eq!(replay(&setup).read, Ok(b"hello".to_vec()));
+    setup.fill_random = |random| {
+        random.fill(1 + DRAWN.fetch_add(1, Relaxed));
+        true
+    };
+    accepted(&setup);
+    for _ in 0..3 {
+        assert_eq!(replay(&setup).opened, Err(TlsError::BadRecordMac));
     }
 }
 
@@ -467,14 +603,13 @@ fn buffers_of_any_size() {
     let trust = Trust {
         authorities: &authorities,
         certificate: None,
-        now_s: Some(NOW),
     };
     let open = |reception: usize, emission: usize| {
         let mut verifier = Verifier::new(HOST, trust).unwrap();
         let (mut reception, mut emission) = (vec![0; reception], vec![0; emission]);
         let wire = Wire::new(|s| setup.answer(s));
         let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
-        block_on(connection.open(&mut verifier, &[0x17; 64])).0
+        block_on(connection.open(&mut verifier, Some(NOW), same_random)).0
     };
     let mut opened = 0;
     for size in 0..400 {

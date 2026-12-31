@@ -17,11 +17,12 @@ pub(crate) mod extension_type {
     pub(crate) const SUPPORTED_GROUPS: u16 = 10;
     pub(crate) const SIGNATURE_ALGORITHMS: u16 = 13;
     pub(crate) const SUPPORTED_VERSIONS: u16 = 43;
+    pub(crate) const SIGNATURE_ALGORITHMS_CERT: u16 = 50;
     pub(crate) const KEY_SHARE: u16 = 51;
 }
 
-/// The messages that Nova sends or takes. Any other, CertificateRequest and KeyUpdate included,
-/// ends the connection.
+/// The messages that Nova sends or takes, and CertificateRequest, which has an error of its own.
+/// Any other, KeyUpdate included, ends the connection as unexpected.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum HandshakeType {
     ClientHello = 1,
@@ -29,6 +30,7 @@ pub(crate) enum HandshakeType {
     NewSessionTicket = 4,
     EncryptedExtensions = 8,
     Certificate = 11,
+    CertificateRequest = 13,
     CertificateVerify = 15,
     Finished = 20,
 }

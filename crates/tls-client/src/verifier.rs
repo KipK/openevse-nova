@@ -13,7 +13,7 @@ use pki_types::{
     alg_id, AlgorithmIdentifier, CertificateDer, InvalidSignature, ServerName,
     SignatureVerificationAlgorithm, TrustAnchor, UnixTime,
 };
-use tls_verify::der;
+use tls_verify::{der, Hash};
 use webpki::{EndEntityCert, KeyUsage};
 
 use crate::handshake::certificate::{CertificateRef, MAX_INTERMEDIATES};
@@ -34,8 +34,6 @@ pub struct Trust<'a> {
     /// A server that presents this very certificate (DER) is accepted without looking at its
     /// name or its dates. It has to prove that it holds the key, like any other.
     pub certificate: Option<&'a [u8]>,
-    /// Seconds since 1970, `None` while the clock is not set.
-    pub now_s: Option<u64>,
 }
 
 /// The authority of a certificate (DER), for [`Trust::authorities`].
@@ -50,6 +48,8 @@ pub enum CertificateError {
     WrongName,
     Expired,
     NotYetValid,
+    /// Only an exact certificate is trusted, and the server has another one.
+    NotTheStoredCertificate,
     /// No path leads to a known authority.
     UnknownAuthority,
     /// A signature on the path is wrong.
@@ -83,24 +83,33 @@ impl From<webpki::Error> for CertificateError {
     }
 }
 
-/// The signatures that Nova can check.
+/// The signatures that Nova can check. `CERTIFICATE_SCHEMES` of the ClientHello says the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     RsaPkcs1Sha256,
+    RsaPkcs1Sha384,
+    RsaPkcs1Sha512,
     RsaPssSha256,
     EcdsaP256Sha256,
+    EcdsaP256Sha384,
+    EcdsaP384Sha256,
     EcdsaP384Sha384,
 }
 
 impl Scheme {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 8] = [
         Self::RsaPkcs1Sha256,
+        Self::RsaPkcs1Sha384,
+        Self::RsaPkcs1Sha512,
         Self::RsaPssSha256,
         Self::EcdsaP256Sha256,
+        Self::EcdsaP256Sha384,
+        Self::EcdsaP384Sha256,
         Self::EcdsaP384Sha384,
     ];
 
-    /// The proof of a key in TLS 1.3 (RFC 8446, section 4.2.3), which leaves PKCS#1 v1.5 out.
+    /// The proof of a key in TLS 1.3 (RFC 8446, section 4.2.3): one hash for each kind of key, and
+    /// no PKCS#1 v1.5.
     fn of_handshake(code: u16) -> Option<Self> {
         match code {
             0x0403 => Some(Self::EcdsaP256Sha256),
@@ -112,43 +121,64 @@ impl Scheme {
 
     fn public_key_alg_id(self) -> AlgorithmIdentifier {
         match self {
-            Self::RsaPkcs1Sha256 | Self::RsaPssSha256 => alg_id::RSA_ENCRYPTION,
-            Self::EcdsaP256Sha256 => alg_id::ECDSA_P256,
-            Self::EcdsaP384Sha384 => alg_id::ECDSA_P384,
+            Self::RsaPkcs1Sha256
+            | Self::RsaPkcs1Sha384
+            | Self::RsaPkcs1Sha512
+            | Self::RsaPssSha256 => alg_id::RSA_ENCRYPTION,
+            Self::EcdsaP256Sha256 | Self::EcdsaP256Sha384 => alg_id::ECDSA_P256,
+            Self::EcdsaP384Sha256 | Self::EcdsaP384Sha384 => alg_id::ECDSA_P384,
         }
     }
 
     fn signature_alg_id(self) -> AlgorithmIdentifier {
         match self {
             Self::RsaPkcs1Sha256 => alg_id::RSA_PKCS1_SHA256,
+            Self::RsaPkcs1Sha384 => alg_id::RSA_PKCS1_SHA384,
+            Self::RsaPkcs1Sha512 => alg_id::RSA_PKCS1_SHA512,
             Self::RsaPssSha256 => alg_id::RSA_PSS_SHA256,
-            Self::EcdsaP256Sha256 => alg_id::ECDSA_SHA256,
-            Self::EcdsaP384Sha384 => alg_id::ECDSA_SHA384,
+            Self::EcdsaP256Sha256 | Self::EcdsaP384Sha256 => alg_id::ECDSA_SHA256,
+            Self::EcdsaP256Sha384 | Self::EcdsaP384Sha384 => alg_id::ECDSA_SHA384,
         }
     }
 
     /// The long computation. `key` is the content of the key's BIT STRING.
     #[inline(never)]
     fn verify(self, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        let hash = match self {
+            Self::RsaPkcs1Sha256
+            | Self::RsaPssSha256
+            | Self::EcdsaP256Sha256
+            | Self::EcdsaP384Sha256 => Hash::Sha256,
+            Self::RsaPkcs1Sha384 | Self::EcdsaP256Sha384 | Self::EcdsaP384Sha384 => Hash::Sha384,
+            Self::RsaPkcs1Sha512 => Hash::Sha512,
+        };
         match self {
-            Self::RsaPkcs1Sha256 => tls_verify::rsa_pkcs1_sha256(key, message, signature),
+            Self::RsaPkcs1Sha256 | Self::RsaPkcs1Sha384 | Self::RsaPkcs1Sha512 => {
+                tls_verify::rsa_pkcs1(hash, key, message, signature)
+            }
             Self::RsaPssSha256 => tls_verify::rsa_pss_sha256(key, message, signature),
-            Self::EcdsaP256Sha256 => ecdsa_p256_sha256(key, message, signature),
-            Self::EcdsaP384Sha384 => tls_verify::ecdsa_p384_sha384(key, message, signature),
+            Self::EcdsaP256Sha256 | Self::EcdsaP256Sha384 => {
+                ecdsa_p256(hash, key, message, signature)
+            }
+            Self::EcdsaP384Sha256 | Self::EcdsaP384Sha384 => {
+                tls_verify::ecdsa_p384(hash, key, message, signature)
+            }
         }
     }
 }
 
 #[inline(never)]
-fn ecdsa_p256_sha256(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+fn ecdsa_p256(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    use p256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
     let (Ok(key), Ok(signature)) = (
         VerifyingKey::from_sec1_bytes(key),
         Signature::from_der(signature),
     ) else {
         return false;
     };
-    key.verify(message, &signature).is_ok()
+    // Of a digest longer than the key, the first bits count (FIPS 186-5, section 6.4.2).
+    key.verify_prehash(hash.digest(message).as_bytes(), &signature)
+        .is_ok()
 }
 
 /// One signature to check: the scheme, then the address and the length of the key, of the
@@ -259,6 +289,8 @@ struct ServerKey {
 pub struct Verifier<'a> {
     trust: Trust<'a>,
     host: Option<ServerName<'a>>,
+    /// Given for each connection, `None` while the clock is not set.
+    now_s: Option<u64>,
     signatures: u8,
     /// Set by the certificate, taken by the proof of the key.
     key: Option<ServerKey>,
@@ -276,14 +308,16 @@ impl<'a> Verifier<'a> {
         Ok(Self {
             trust,
             host,
+            now_s: None,
             signatures: 0,
             key: None,
             proven: false,
         })
     }
 
-    /// Whether the certificate is accepted and the server proved that it holds its key.
-    pub fn is_proven(&self) -> bool {
+    /// Whether the certificate is accepted and the server proved that it holds its key. Not
+    /// public: the handshake has to end well too, and only `open` says so.
+    pub(crate) fn is_proven(&self) -> bool {
         self.proven
     }
 
@@ -293,11 +327,12 @@ impl<'a> Verifier<'a> {
     }
 
     /// Forgets the previous server. Without the time, only an exact certificate can be accepted.
-    pub(crate) fn start(&mut self) -> Result<(), TlsError> {
+    pub(crate) fn start(&mut self, now_s: Option<u64>) -> Result<(), TlsError> {
+        self.now_s = now_s;
         self.signatures = 0;
         self.key = None;
         self.proven = false;
-        if self.trust.now_s.is_none() && self.trust.certificate.is_none() {
+        if now_s.is_none() && self.trust.certificate.is_none() {
             return Err(TlsError::ClockNotSet);
         }
         Ok(())
@@ -314,11 +349,21 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    /// Whether the server is told which signatures its certificates may have. An exact certificate
+    /// may have any, since nobody looks at it: a server that obeys would not send it.
+    pub(crate) fn limits_certificates(&self) -> bool {
+        self.trust.certificate.is_none()
+    }
+
     pub(crate) async fn verify_certificate(
         &mut self,
         certificates: &CertificateRef<'_>,
     ) -> Result<(), TlsError> {
         if self.trust.certificate != Some(certificates.server) {
+            if self.trust.authorities.is_empty() && self.trust.certificate.is_some() {
+                let error = CertificateError::NotTheStoredCertificate;
+                return Err(TlsError::Certificate(error));
+            }
             self.verify_chain(certificates).await?;
         }
         self.keep_key(certificates.server)
@@ -355,7 +400,7 @@ impl<'a> Verifier<'a> {
     }
 
     async fn verify_chain(&mut self, certificates: &CertificateRef<'_>) -> Result<(), TlsError> {
-        let now_s = self.trust.now_s.ok_or(TlsError::ClockNotSet)?;
+        let now_s = self.now_s.ok_or(TlsError::ClockNotSet)?;
         let mut checked = Checked::default();
         loop {
             let Some(work) = self

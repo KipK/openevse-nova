@@ -1,8 +1,6 @@
-//! ECDSA verification on NIST P-384 with SHA-384 (FIPS 186-5, 6.4.2).
+//! ECDSA verification on NIST P-384 (FIPS 186-5, 6.4.2).
 
-use sha2::{Digest, Sha384};
-
-use crate::{der, mont};
+use crate::{der, mont, Hash};
 
 const WORDS: usize = 12;
 const BYTES: usize = 48;
@@ -255,12 +253,13 @@ fn parse_signature(signature: &[u8]) -> Option<(Elem, Elem)> {
     (input.is_empty() && fields.is_empty()).then_some((r, s))
 }
 
-fn verify_digest(key: &[u8], digest: &[u8; BYTES], signature: &[u8]) -> bool {
+fn verify_digest(key: &[u8], digest: &[u8], signature: &[u8]) -> bool {
     let (Some(q), Some((r, s))) = (public_point(key), parse_signature(signature)) else {
         return false;
     };
+    // A shorter digest is a smaller number; of a longer one, the first 384 bits count.
     let mut h = [0; WORDS];
-    mont::load(&mut h, digest);
+    mont::load(&mut h, digest.get(..BYTES).unwrap_or(digest));
     mont::reduce_once(&mut h, false, &N);
     // A product of a plain number by one in Montgomery form is plain.
     let w = invert_n(&mul_n(&s, &RR_N));
@@ -278,10 +277,10 @@ fn verify_digest(key: &[u8], digest: &[u8; BYTES], signature: &[u8]) -> bool {
     !mont::add(&mut r_plus_n, &N) && mont::less_than(&r_plus_n, &P) && matches(&r_plus_n)
 }
 
-/// ECDSA P-384 with SHA-384. `key` is the uncompressed point (97 bytes), `signature` the DER
+/// ECDSA P-384. `key` is the uncompressed point (97 bytes), `signature` the DER
 /// `Ecdsa-Sig-Value`.
-pub fn verify_sha384(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    verify_digest(key, &Sha384::digest(message).into(), signature)
+pub fn verify(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    verify_digest(key, hash.digest(message).as_bytes(), signature)
 }
 
 #[cfg(test)]

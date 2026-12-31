@@ -36,12 +36,13 @@ pub(crate) async fn handshake(
     reader: &mut RecordReader<'_>,
     writer: &mut WriteBuffer<'_>,
     verifier: &mut Verifier<'_>,
-    random: &[u8; 64],
+    now_s: Option<u64>,
+    fill_random: fn(&mut [u8; 64]) -> bool,
 ) -> Result<Keys, TlsError> {
-    verifier.start()?;
+    verifier.start(now_s)?;
     let mut transcript = Sha256::new();
 
-    let secret = client_hello(writer, verifier.server_name(), random, &mut transcript)?;
+    let secret = client_hello(writer, verifier, fill_random, &mut transcript)?;
     respond(writer, transport).await?;
 
     reader.read_clear(transport).await?;
@@ -135,14 +136,19 @@ async fn respond(writer: &mut WriteBuffer<'_>, transport: &mut impl Write) -> Re
         .map_err(|error| TlsError::Io(error.kind()))
 }
 
-/// The first half of `random` is sent as it is, the second is the secret key of the exchange.
+/// Draws new random bytes: the first half is sent as it is, the second is the secret key of the
+/// exchange.
 #[inline(never)]
 fn client_hello(
     writer: &mut WriteBuffer<'_>,
-    server_name: Option<&str>,
-    random: &[u8; 64],
+    verifier: &Verifier<'_>,
+    fill_random: fn(&mut [u8; 64]) -> bool,
     transcript: &mut Sha256,
 ) -> Result<SecretKey, TlsError> {
+    let mut random = [0; 64];
+    if !fill_random(&mut random) {
+        return Err(TlsError::Random);
+    }
     let (Some((random, _)), Some((_, secret))) = (
         random.split_first_chunk::<32>(),
         random.split_last_chunk::<32>(),
@@ -153,7 +159,8 @@ fn client_hello(
     let secret = SecretKey::from_slice(secret).map_err(|_| TlsError::Random)?;
     let public_key = secret.public_key().to_encoded_point(false);
     let hello = ClientHello {
-        server_name,
+        server_name: verifier.server_name(),
+        limit_certificates: verifier.limits_certificates(),
         random,
         public_key: public_key.as_bytes(),
     };

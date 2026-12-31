@@ -43,7 +43,7 @@ enum State {
 impl<'a, Socket: Read + Write> TlsConnection<'a, Socket> {
     /// `record_read_buf` bounds the records and the handshake messages that can be received.
     /// `record_write_buf` holds one record to send, 22 bytes of it being used by TLS; the first
-    /// message needs about 170 bytes and the name of the server.
+    /// message needs about 190 bytes and the name of the server.
     pub fn new(
         delegate: Socket,
         record_read_buf: &'a mut [u8],
@@ -57,14 +57,19 @@ impl<'a, Socket: Read + Write> TlsConnection<'a, Socket> {
         }
     }
 
-    /// Does the handshake, once. Without an error, `verifier` holds the server for proven.
+    /// Does the handshake, once. Without an error, the server is the one `verifier` asks for.
     ///
-    /// `random` comes from a generator that cannot be guessed, and is used for this call only.
+    /// `now_s` is the time in seconds since 1970, `None` while the clock is not set.
+    /// `fill_random` is called once, before anything is sent: it fills the bytes from a generator
+    /// that cannot be guessed, or returns `false` if there is none yet. The same bytes given twice
+    /// would let someone replay the answers of an earlier connection.
+    ///
     /// There is no time limit here: the caller sets one and drops the call.
     pub async fn open(
         &mut self,
         verifier: &mut Verifier<'_>,
-        random: &[u8; 64],
+        now_s: Option<u64>,
+        fill_random: fn(&mut [u8; 64]) -> bool,
     ) -> Result<(), TlsError> {
         let State::New = core::mem::replace(&mut self.state, State::Over) else {
             return Err(TlsError::NotOpen);
@@ -74,7 +79,8 @@ impl<'a, Socket: Read + Write> TlsConnection<'a, Socket> {
             &mut self.record_reader,
             &mut self.record_write_buf,
             verifier,
-            random,
+            now_s,
+            fill_random,
         )
         .await?;
         self.state = State::Open(keys);
@@ -150,11 +156,13 @@ impl<'a, Socket: Read + Write> TlsConnection<'a, Socket> {
 
     /// Sends all that was written, then the notice that nothing follows.
     pub async fn close(&mut self) -> Result<(), TlsError> {
-        self.send().await?;
+        // Over from here on, so that a call dropped at any wait leaves it so.
         let State::Open(mut keys) = core::mem::replace(&mut self.state, State::Over) else {
             return Err(TlsError::NotOpen);
         };
         let writer = &mut self.record_write_buf;
+        writer.close_record(&mut keys.write, ContentType::ApplicationData)?;
+        writer.send(&mut self.delegate).await?;
         writer.append(&[1, 0]); // warning, close_notify
         writer.close_record(&mut keys.write, ContentType::Alert)?;
         writer.send(&mut self.delegate).await?;

@@ -238,16 +238,28 @@ fn wrong_end_of_handshake() {
 #[test]
 fn certificate_request() {
     let request = [&[0, 0, 8][..], &[0, 13, 0, 4, 0, 2, 4, 3]].concat();
-    let error = refused_flight(|setup, s| {
-        vec![
-            s.encrypted_extensions(),
-            s.say(message(CERTIFICATE_REQUEST, &request)),
-            s.certificate(&setup.chain),
-            s.certificate_verify(&setup.key),
-            s.finished(),
-        ]
-    });
-    assert_eq!(error, TlsError::UnexpectedMessage);
+    let error = |at: usize| {
+        refused_flight(|setup, s| {
+            let mut flight = Vec::new();
+            for i in 0..4 {
+                if i == at {
+                    flight.push(s.say(message(CERTIFICATE_REQUEST, &request)));
+                }
+                flight.push(match i {
+                    0 => s.encrypted_extensions(),
+                    1 => s.certificate(&setup.chain),
+                    2 => s.certificate_verify(&setup.key),
+                    _ => s.finished(),
+                });
+            }
+            flight
+        })
+    };
+    assert_eq!(error(1), TlsError::ClientCertificateRequested);
+    // Out of its place it is an unexpected message like any other.
+    for at in [0, 2, 3] {
+        assert_eq!(error(at), TlsError::UnexpectedMessage);
+    }
 }
 
 #[test]
@@ -450,14 +462,13 @@ fn scenario_record_in_clear_in_an_open_session() {
 
 #[test]
 fn scenario_unexpected_encrypted_message() {
-    let inside: [(&[u8], TlsError); 12] = [
-        // Empty, or with nothing but padding.
+    let inside: [(&[u8], TlsError); 11] = [
+        // Without a type: empty, or with nothing but padding.
         (&[], TlsError::DecodeError),
         (&[0], TlsError::DecodeError),
         (&[0; 64], TlsError::DecodeError),
         // No content before the type.
         (&[HANDSHAKE], TlsError::DecodeError),
-        (&[DATA], TlsError::DecodeError),
         (&[ALERT], TlsError::DecodeError),
         // An unknown type, a ChangeCipherSpec, alerts.
         (&[1, 99], TlsError::DecodeError),
@@ -480,6 +491,49 @@ fn scenario_unexpected_encrypted_message() {
         if inner != [8, 0, HANDSHAKE] {
             assert_eq!(after, expected, "{inner:?}");
         }
+    }
+}
+
+/// RFC 8446, section 5.1, allows them.
+#[test]
+fn empty_application_data() {
+    let setup = Setup::good();
+    let outcome = setup.run(|s| {
+        setup.answer(s);
+        s.seal(DATA, b"");
+        // Padding alone.
+        s.seal_inner(&[&[DATA][..], &[0; 30]].concat());
+        s.seal(HANDSHAKE, &message(TICKET, &[0; 30]));
+        s.seal(DATA, b"");
+        s.seal(DATA, b"hello");
+        s.seal(DATA, b"");
+    });
+    assert_eq!(outcome.read, Ok(b"hello".to_vec()));
+    // Not data for the reader, nor the end of the stream.
+    let outcome = setup.run(|s| {
+        setup.answer(s);
+        s.seal(DATA, b"");
+    });
+    assert_eq!(outcome.read, Err(TlsError::ConnectionCut));
+    // During the handshake it has no place, before any message.
+    for at in 0..4 {
+        let error = refused(|setup, s| {
+            s.server_hello();
+            for i in 0..4 {
+                if i == at {
+                    s.seal(DATA, b"");
+                }
+                let said = match i {
+                    0 => s.encrypted_extensions(),
+                    1 => s.certificate(&setup.chain),
+                    2 => s.certificate_verify(&setup.key),
+                    _ => s.finished(),
+                };
+                s.seal(HANDSHAKE, &said);
+            }
+            s.open();
+        });
+        assert_eq!(error, TlsError::UnexpectedMessage);
     }
 }
 

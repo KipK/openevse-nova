@@ -98,7 +98,7 @@ impl<'a> RecordReader<'a> {
         }
     }
 
-    /// The next encrypted record: handshake messages or application data, never empty.
+    /// The next encrypted record: handshake messages, or application data that may be empty.
     /// `change_cipher` allows one ChangeCipherSpec in clear before it.
     pub(crate) async fn read_encrypted(
         &mut self,
@@ -129,7 +129,7 @@ impl<'a> RecordReader<'a> {
         match (kind, data) {
             (ContentType::Alert, [_, 0]) => Err(TlsError::ConnectionClosed),
             (ContentType::Alert, [_, description]) => Err(TlsError::Alert(*description)),
-            (ContentType::Alert, _) | (_, []) => Err(TlsError::DecodeError),
+            (ContentType::Alert, _) | (ContentType::Handshake, []) => Err(TlsError::DecodeError),
             (ContentType::ChangeCipherSpec, _) => Err(TlsError::UnexpectedMessage),
             (ContentType::Handshake | ContentType::ApplicationData, _) => {
                 self.plaintext = 0..len;
@@ -145,8 +145,16 @@ impl<'a> RecordReader<'a> {
     ) -> Result<Message<'_>, TlsError> {
         let raw = self.buf.get(self.plaintext.clone()).unwrap_or_default();
         let mut buf = ParseBuffer::new(raw);
-        if buf.read_u8()? != expected as u8 {
-            return Err(TlsError::UnexpectedMessage);
+        let kind = buf.read_u8()?;
+        if kind != expected as u8 {
+            // The place of a certificate request is just before the certificate.
+            let asked = expected == HandshakeType::Certificate
+                && kind == HandshakeType::CertificateRequest as u8;
+            return Err(if asked {
+                TlsError::ClientCertificateRequested
+            } else {
+                TlsError::UnexpectedMessage
+            });
         }
         let len = buf.read_u24()?;
         let body = buf.slice(len)?;

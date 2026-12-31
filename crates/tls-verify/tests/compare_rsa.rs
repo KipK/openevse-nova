@@ -6,8 +6,8 @@ use rsa::rand_core::{CryptoRng, RngCore, SeedableRng};
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Signer, Verifier};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use rsa::{pkcs1v15, pss, BigUint, RsaPrivateKey, RsaPublicKey};
-use sha2::Sha256;
-use tls_verify::{rsa_pkcs1_sha256, rsa_pss_sha256};
+use sha2::{Sha256, Sha384, Sha512};
+use tls_verify::{rsa_pkcs1, rsa_pss_sha256, Hash};
 
 /// The generator `p384` also uses, seeded: a failure can be replayed.
 fn rng(seed: u64) -> impl CryptoRng + RngCore {
@@ -16,6 +16,10 @@ fn rng(seed: u64) -> impl CryptoRng + RngCore {
 
 fn public_der(key: &RsaPrivateKey) -> Vec<u8> {
     key.to_public_key().to_pkcs1_der().unwrap().into_vec()
+}
+
+fn rsa_pkcs1_sha256(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    rsa_pkcs1(Hash::Sha256, key, message, signature)
 }
 
 fn theirs_pkcs1(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
@@ -111,6 +115,39 @@ fn random_4096() {
 fn odd_sizes() {
     compare(2049, 1, 10);
     compare(2301, 1, 5);
+}
+
+/// A signature is valid with the hash it was made with, and no other.
+#[test]
+fn other_hashes() {
+    let mut rng = rng(3);
+    for bits in [2048, 2301] {
+        let key = RsaPrivateKey::new(&mut rng, bits).unwrap();
+        let der = public_der(&key);
+        for i in 0..5_u8 {
+            let message = [i; 100];
+            let signatures = [
+                pkcs1v15::SigningKey::<Sha256>::new(key.clone())
+                    .sign(&message)
+                    .to_vec(),
+                pkcs1v15::SigningKey::<Sha384>::new(key.clone())
+                    .sign(&message)
+                    .to_vec(),
+                pkcs1v15::SigningKey::<Sha512>::new(key.clone())
+                    .sign(&message)
+                    .to_vec(),
+            ];
+            let hashes = [Hash::Sha256, Hash::Sha384, Hash::Sha512];
+            for (signed, signature) in hashes.into_iter().zip(&signatures) {
+                for hash in hashes {
+                    let valid = rsa_pkcs1(hash, &der, &message, signature);
+                    assert_eq!(valid, hash == signed);
+                }
+                let damaged = flip(signature, &mut rng);
+                assert!(!rsa_pkcs1(signed, &der, &message, &damaged));
+            }
+        }
+    }
 }
 
 /// A modulus of 8k + 1 bits: the PSS encoded message is one byte shorter than the modulus, and

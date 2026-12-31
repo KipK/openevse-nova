@@ -5,8 +5,12 @@
 mod common;
 
 use common::certificates::Key;
-use common::Setup;
-use tls_client::{CertificateError, TlsError};
+use common::server::Wire;
+use common::{block_on, same_random, Setup};
+use sha2::{Digest, Sha256};
+use tls_client::{
+    authority, CertificateError, TlsConnection, TlsError, Trust, Verifier, LETS_ENCRYPT,
+};
 use tls_verify::der;
 
 /// 2026-12-31 14:09 UTC.
@@ -27,12 +31,26 @@ fn split(mut file: &[u8]) -> Vec<Vec<u8>> {
     certificates
 }
 
+/// Of the four authorities, in the order of [`LETS_ENCRYPT`]: the SHA-256 of the public key, taken
+/// from certificates that do not come from letsencrypt.org.
+const KEYS: [&str; 4] = [
+    // The root in the `ca-certificates` package of Debian, that is Mozilla's store.
+    "0b9fa5a59eed715c26c1020c711b4f6ec42d58b0015e14337a39dad301c5afc3",
+    // Signed by X1, sent by github.com; and Mozilla's store.
+    "762195c225586ee6c0237456e2107dc54f1efc21f61a792ebd515913cce68332",
+    // Signed by X1, sent by kipk.github.io.
+    "7e4e8838a8add6295de7ae3b047d3aba3488ab95db0a0aa56d897a00d8618bcf",
+    // Signed by X2, sent by github.com.
+    "b0292ae545978e0fbb98abbd94c861605e5b18bb32ed523f50d5b7b5c71d47bc",
+];
+
 fn replay(host: &str, chain: &[Vec<u8>], authorities: &[&[u8]], now_s: u64) -> (TlsError, u8) {
     let setup = Setup {
         host: host.into(),
         authorities: authorities.iter().map(|der| der.to_vec()).collect(),
         certificate: None,
         now_s: Some(now_s),
+        fill_random: same_random,
         chain: chain.to_vec(),
         key: Key::p256(666),
     };
@@ -94,4 +112,57 @@ fn github() {
     let wrong_name = refused(CertificateError::WrongName);
     let gist = replay("gist.github.com", &chain, &[ROOT_X2], FETCHED_S);
     assert_eq!(gist, (wrong_name, 0));
+}
+
+/// The constants against certificates from other sources, name and key.
+#[test]
+fn the_four_authorities() {
+    let (pages, github) = (split(PAGES), split(GITHUB));
+    let others = [ROOT_X1, ROOT_X2, &pages[2], &github[2]];
+    for ((known, other), key) in LETS_ENCRYPT.iter().zip(others).zip(KEYS) {
+        let other = other.into();
+        assert_eq!(*known, authority(&other).unwrap());
+        let info = known.subject_public_key_info.as_ref();
+        // The digest is made over the whole element, as everyone publishes it.
+        let len = (info.len() as u16).to_be_bytes();
+        let header: &[u8] = match len {
+            [0, len] => &[0x30, len],
+            [high, low] => &[0x30, 0x82, high, low],
+        };
+        let digest = Sha256::digest([header, info].concat());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, key);
+    }
+    let x2 = github[3][..].into();
+    assert_eq!(LETS_ENCRYPT[1], authority(&x2).unwrap());
+}
+
+/// Both sites with the constants alone.
+#[test]
+fn scenario_github_with_the_four_authorities() {
+    let run = |host, chain: &[Vec<u8>]| {
+        let trust = Trust {
+            authorities: &LETS_ENCRYPT,
+            certificate: None,
+        };
+        let mut verifier = Verifier::new(host, trust).unwrap();
+        let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
+        let wire = Wire::new(|s| {
+            s.server_hello();
+            s.flight(chain, &Key::p256(666));
+        });
+        let mut connection = TlsConnection::new(wire, &mut reception, &mut emission);
+        let opened = block_on(connection.open(&mut verifier, Some(FETCHED_S), same_random)).0;
+        (opened.unwrap_err(), verifier.signatures())
+    };
+    // Accepted: refused for the proof of the key only, see above.
+    let (pages, github) = (split(PAGES), split(GITHUB));
+    let (of_rsa, of_p256) = (TlsError::IllegalParameter, TlsError::InvalidSignature);
+    assert_eq!(run("kipk.github.io", &pages), (of_rsa, 2));
+    assert_eq!(run("github.com", &github), (of_p256, 2));
+    // Without the copies signed by the older roots.
+    assert_eq!(run("kipk.github.io", &pages[..2]), (of_rsa, 2));
+    assert_eq!(run("github.com", &github[..2]), (of_p256, 2));
+    let wrong_name = refused(CertificateError::WrongName);
+    assert_eq!(run("example.com", &pages).0, wrong_name);
 }

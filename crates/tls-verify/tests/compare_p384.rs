@@ -1,14 +1,14 @@
 //! Against the `p384` crate, and the cases that have to be built.
 
-use p384::ecdsa::signature::{Signer, Verifier};
+use p384::ecdsa::signature::{hazmat::PrehashSigner, Signer, Verifier};
 use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p384::elliptic_curve::{
     bigint::U384, ops::Reduce, sec1::FromEncodedPoint, sec1::ToEncodedPoint, PrimeField,
 };
 use p384::{AffinePoint, EncodedPoint, FieldBytes, ProjectivePoint, Scalar};
 use rand_chacha::rand_core::{RngCore, SeedableRng};
-use sha2::{Digest, Sha384};
-use tls_verify::ecdsa_p384_sha384 as ours;
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use tls_verify::{ecdsa_p384, Hash};
 
 const N: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
 const P: &str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
@@ -18,6 +18,10 @@ fn hex(text: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
         .collect()
+}
+
+fn ours(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    ecdsa_p384(Hash::Sha384, key, message, signature)
 }
 
 fn theirs(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
@@ -84,6 +88,31 @@ fn random() {
             ] {
                 assert!(!ours(&public, &message, &signature));
                 assert!(!theirs(&public, &message, &signature));
+            }
+        }
+    }
+}
+
+/// Digests shorter and longer than the order of the group.
+#[test]
+fn other_hashes() {
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(256);
+    let hashes = [Hash::Sha256, Hash::Sha384, Hash::Sha512];
+    for _ in 0..30 {
+        let key = SigningKey::random(&mut rng);
+        let public = point(&key);
+        let message = random_message(&mut rng);
+        let digests = [
+            Sha256::digest(&message).to_vec(),
+            Sha384::digest(&message).to_vec(),
+            Sha512::digest(&message).to_vec(),
+        ];
+        for (signed, digest) in hashes.into_iter().zip(digests) {
+            let signature: Signature = key.sign_prehash(&digest).unwrap();
+            let signature = signature.to_der();
+            for hash in hashes {
+                let valid = ecdsa_p384(hash, &public, &message, signature.as_bytes());
+                assert_eq!(valid, hash == signed);
             }
         }
     }

@@ -12,12 +12,15 @@ import sys
 
 SHA256 = {"sha": "SHA-256", "mgf": "MGF1", "mgfSha": "SHA-256", "sLen": 32}
 FILES = {
-    "rsa_signature_2048_sha256": {"sha": "SHA-256"},
-    "rsa_signature_3072_sha256": {"sha": "SHA-256"},
-    "rsa_signature_4096_sha256": {"sha": "SHA-256"},
+    **{
+        f"rsa_signature_{bits}_sha{sha}": {"sha": f"SHA-{sha}"}
+        for bits in (2048, 3072, 4096)
+        for sha in (256, 384, 512)
+    },
     "rsa_pss_2048_sha256_mgf1_32": SHA256,
     "rsa_pss_3072_sha256_mgf1_32": SHA256,
     "rsa_pss_4096_sha256_mgf1_32": SHA256,
+    "ecdsa_secp384r1_sha256": {"sha": "SHA-256"},
     "ecdsa_secp384r1_sha384": {"sha": "SHA-384"},
 }
 

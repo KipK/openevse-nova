@@ -26,12 +26,19 @@ pub fn block_on<F: Future>(future: F) -> (F::Output, u32) {
     panic!("the future never ends");
 }
 
+/// The same bytes each time, so that a session can be replayed.
+pub fn same_random(random: &mut [u8; 64]) -> bool {
+    random.fill(0x17);
+    true
+}
+
 /// A host to reach, who is trusted for it, and the server that answers.
 pub struct Setup {
     pub host: String,
     pub authorities: Vec<Vec<u8>>,
     pub certificate: Option<Vec<u8>>,
     pub now_s: Option<u64>,
+    pub fill_random: fn(&mut [u8; 64]) -> bool,
     pub chain: Vec<Vec<u8>>,
     pub key: Key,
 }
@@ -53,6 +60,7 @@ impl Setup {
             authorities: vec![root],
             certificate: None,
             now_s: Some(NOW),
+            fill_random: same_random,
             chain: vec![server.sign(&key, &root_key)],
             key,
         }
@@ -95,13 +103,12 @@ impl Setup {
         let trust = Trust {
             authorities: &authorities,
             certificate: self.certificate.as_deref(),
-            now_s: self.now_s,
         };
         let mut verifier = Verifier::new(&self.host, trust).unwrap();
         let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
         let mut connection = TlsConnection::new(&mut wire, &mut reception, &mut emission);
-        let (opened, turns) = block_on(connection.open(&mut verifier, &[0x17; 64]));
-        assert_eq!(opened.is_ok(), verifier.is_proven() && opened.is_ok());
+        let (opened, turns) =
+            block_on(connection.open(&mut verifier, self.now_s, self.fill_random));
         let mut buf = [0; 6144];
         let read = opened.and_then(|()| {
             block_on(async {

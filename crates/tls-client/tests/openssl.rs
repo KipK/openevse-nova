@@ -54,17 +54,17 @@ impl Directory {
         self.openssl(&format!("genpkey -algorithm {kind} -out {name}.key"));
     }
 
-    /// An authority and a server for `broker.test` and 127.0.0.1, valid for 30 days.
     fn certificates(&self, root: &str, server: &str) {
-        let digest = |kind| match kind {
-            "P-384" => "sha384",
-            _ => "sha256",
-        };
-        let digest = digest(root);
+        self.certificates_with(root, server, "-sha256");
+    }
+
+    /// An authority and a server for `broker.test` and 127.0.0.1, valid for 30 days. `digest` is
+    /// an option, or nothing for the default of OpenSSL.
+    fn certificates_with(&self, root: &str, server: &str, digest: &str) {
         self.key("root", root);
         self.key("server", server);
         self.openssl(&format!(
-            "req -x509 -new -key root.key -{digest} -days 3650 -subj /CN=Root -out root.pem \
+            "req -x509 -new -key root.key {digest} -days 3650 -subj /CN=Root -out root.pem \
              -addext keyUsage=critical,keyCertSign"
         ));
         self.openssl("req -new -key server.key -subj /CN=Server -out server.csr");
@@ -74,7 +74,7 @@ impl Directory {
         )
         .unwrap();
         self.openssl(&format!(
-            "x509 -req -in server.csr -CA root.pem -CAkey root.key -{digest} -days 30 \
+            "x509 -req -in server.csr -CA root.pem -CAkey root.key {digest} -days 30 \
              -set_serial 2 -extfile server.ext -out server.pem"
         ));
         self.openssl("x509 -in root.pem -outform DER -out root.der");
@@ -171,6 +171,12 @@ impl embedded_io_async::Write for Tcp {
     }
 }
 
+fn urandom(random: &mut [u8; 64]) -> bool {
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(random))
+        .is_ok()
+}
+
 /// Who asks, and what it trusts.
 struct Client {
     host: &'static str,
@@ -201,18 +207,12 @@ impl Client {
         let trust = Trust {
             authorities: &authorities,
             certificate: self.certificate.as_deref(),
-            now_s: self.now_s,
         };
-        let mut random = [0; 64];
-        std::fs::File::open("/dev/urandom")
-            .unwrap()
-            .read_exact(&mut random)
-            .unwrap();
         block_on(async {
             let mut verifier = Verifier::new(self.host, trust)?;
             let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
             let mut connection = TlsConnection::new(Tcp(socket), &mut reception, &mut emission);
-            connection.open(&mut verifier, &random).await?;
+            connection.open(&mut verifier, self.now_s, urandom).await?;
             for len in [1, 5, 1002, 1003, 3000] {
                 let line: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
                 let mut left = &[&line[..], b"\n"].concat()[..];
@@ -247,21 +247,32 @@ fn sessions() {
     if openssl_is_missing() {
         return;
     }
-    for (root, server) in [
-        ("P-256", "P-256"),
-        ("P-256", "RSA-2048"),
-        ("RSA-4096", "P-256"),
-        ("RSA-4096", "RSA-2048"),
-        ("P-384", "P-256"),
-        ("P-384", "P-384"),
+    for (root, server, digest) in [
+        ("P-256", "P-256", "-sha256"),
+        ("P-256", "P-256", "-sha384"),
+        ("P-256", "RSA-2048", "-sha256"),
+        ("RSA-4096", "P-256", "-sha256"),
+        ("RSA-4096", "RSA-2048", "-sha384"),
+        ("RSA-4096", "P-256", "-sha512"),
+        ("P-384", "P-256", "-sha384"),
+        ("P-384", "P-384", "-sha384"),
+        // The default options, that is SHA-256 whatever the key.
+        ("P-384", "P-256", ""),
+        ("P-384", "P-384", ""),
+        (
+            "RSA-2048",
+            "RSA-2048",
+            "-sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32",
+        ),
     ] {
-        let directory = Directory::new(&format!("{root}-{server}"));
-        directory.certificates(root, server);
+        let name = format!("{root}-{server}{}", digest.split(' ').next().unwrap());
+        let directory = Directory::new(&name.replace("RSA-2048-RSA-2048-sha256", "pss"));
+        directory.certificates_with(root, server, digest);
         let running = directory.serve("-tls1_3");
         let mut client = Client::of(&directory);
-        assert_eq!(client.talk(&running), Ok(()), "{root} {server}");
+        assert_eq!(client.talk(&running), Ok(()), "{root} {server} {digest}");
         client.host = "127.0.0.1";
-        assert_eq!(client.talk(&running), Ok(()), "{root} {server}");
+        assert_eq!(client.talk(&running), Ok(()), "{root} {server} {digest}");
     }
 }
 
@@ -322,12 +333,30 @@ fn the_exact_certificate() {
     client.now_s = None;
     assert_eq!(client.talk(&server), Ok(()));
     client.certificate = Some(directory.der("root.der"));
-    assert_eq!(client.talk(&server), Err(TlsError::ClockNotSet));
+    let other = refused(CertificateError::NotTheStoredCertificate);
+    assert_eq!(client.talk(&server), other);
     client.now_s = Client::of(&directory).now_s;
-    assert!(matches!(
-        client.talk(&server),
-        Err(TlsError::Certificate(_))
-    ));
+    assert_eq!(client.talk(&server), other);
+}
+
+/// The signature of an exact certificate may be one that Nova cannot check: OpenSSL would refuse
+/// to send it if the ClientHello left it out of the ones accepted in certificates.
+#[test]
+fn the_exact_certificate_with_another_signature() {
+    if openssl_is_missing() {
+        return;
+    }
+    let directory = Directory::new("exact-sha512");
+    directory.certificates_with("P-256", "P-256", "-sha512");
+    let server = directory.serve("-tls1_3");
+    let mut client = Client::of(&directory);
+    // As the certificate of an authority, that is the only answer.
+    assert_eq!(client.talk(&server), Err(TlsError::Alert(40)));
+    client.certificate = Some(directory.der("server.der"));
+    assert_eq!(client.talk(&server), Ok(()));
+    client.root = None;
+    client.now_s = None;
+    assert_eq!(client.talk(&server), Ok(()));
 }
 
 /// Servers that Nova cannot talk to give an error, and never a wait.
@@ -348,8 +377,11 @@ fn unsupported_servers() {
         Err(TlsError::Alert(40))
     );
     assert_eq!(talk("-tls1_3 -groups X25519"), Err(TlsError::Alert(40)));
-    // A certificate request.
-    assert_eq!(talk("-tls1_3 -Verify 1"), Err(TlsError::UnexpectedMessage));
+    // Client certificates, required or as an option.
+    for option in ["-Verify 1", "-verify 1"] {
+        let answer = talk(&format!("-tls1_3 {option}"));
+        assert_eq!(answer, Err(TlsError::ClientCertificateRequested));
+    }
     assert_eq!(talk("-tls1_3 -num_tickets 0"), Ok(()));
     assert_eq!(talk("-tls1_3 -record_padding 512"), Ok(()));
     // Data in small records is fine. A message split over two records is not (fact A8): the

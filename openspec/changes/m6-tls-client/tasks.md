@@ -11,15 +11,15 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 
 ## 1. `crates/tls-verify`
 
-- [ ] 1.1 [L1] RSA verification, PKCS#1 v1.5 and PSS. Check: Wycheproof vectors for 2048, 3072 and 4096 bits; a comparison with the `rsa` crate on random keys and damaged signatures; no panic on any key or signature bytes
-- [ ] 1.1b [L1] ECDSA P-384 verification on the same multiplication. Check: Wycheproof vectors for P-384 with SHA-384; a comparison with the `p384` crate on random keys and damaged signatures; points outside of the curve, zero and too large values; no panic on any bytes
-- [ ] 1.2 [L1] Algorithms for `rustls-webpki` (RSA, P-256, P-384) and the chain check: anchors, dates, usage, name or address. Check: each scenario of "The server is always verified" with a generated chain, and the real chains of GitHub Pages and `github.com` recorded as fixtures with a fixed clock
-- [ ] 1.2b [L1] D1b: one signature at a time, 5 at most. Check: forged chain of 4 names, a count of the signatures, a pause between two
-- [ ] 1.3 [L1] `crates/tls-client`, the reduced copy: order of the messages, records in clear, no panic, offered signatures, no name for an address. Check: each point against a hostile server, and a normal session with OpenSSL
-- [ ] 1.3b [L1] The verifier on it: borrowed chain, server key of at most 540 B, signature of the handshake. Check: copied certificate, wrong signature scheme, empty list, more than 4 intermediates
-- [ ] 1.4 [L1] The four authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
-- [ ] 1.5 [L1] A hostile server that encrypts correctly: random, truncated, empty, repeated and reordered messages at each step, and random bytes, against the whole client. Check: no panic, one default-size run
-- [ ] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code and the changes to the protocol line by line. Check: no open finding. First round 2026-12-31: no high finding, two medium (random bytes repeated by a caller, signatures refused), six low; being fixed
+- [x] 1.1 [L1] RSA verification, PKCS#1 v1.5 and PSS. Check: Wycheproof vectors for 2048, 3072 and 4096 bits; a comparison with the `rsa` crate on random keys and damaged signatures; no panic on any key or signature bytes
+- [x] 1.1b [L1] ECDSA P-384 verification on the same multiplication. Check: Wycheproof vectors for P-384 with SHA-384; a comparison with the `p384` crate on random keys and damaged signatures; points outside of the curve, zero and too large values; no panic on any bytes
+- [x] 1.2 [L1] Algorithms for `rustls-webpki` (RSA, P-256, P-384) and the chain check: anchors, dates, usage, name or address. Check: each scenario of "The server is always verified" with a generated chain, and the real chains of GitHub Pages and `github.com` recorded as fixtures with a fixed clock
+- [x] 1.2b [L1] D1b: one signature at a time, 5 at most. Check: forged chain of 4 names, a count of the signatures, a pause between two
+- [x] 1.3 [L1] `crates/tls-client`, the reduced copy: order of the messages, records in clear, no panic, offered signatures, no name for an address. Check: each point against a hostile server, and a normal session with OpenSSL
+- [x] 1.3b [L1] The verifier on it: borrowed chain, server key of at most 540 B, signature of the handshake. Check: copied certificate, wrong signature scheme, empty list, more than 4 intermediates
+- [x] 1.4 [L1] The four authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
+- [x] 1.5 [L1] A hostile server that encrypts correctly: random, truncated, empty, repeated and reordered messages at each step, and random bytes, against the whole client. Check: no panic, one default-size run
+- [x] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code and the changes to the protocol line by line. Check: no open finding. First round 2026-12-31: no high finding, two medium (random bytes repeated by a caller, signatures refused), six low; all fixed the same day with tests (client 84, signatures 35)
 
 ## 2. Firmware
 
