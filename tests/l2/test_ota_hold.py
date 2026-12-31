@@ -447,9 +447,10 @@ def test_scenario_hold_proven_with_the_controller_already_paused_by_nova(unit, i
 
 
 def test_scenario_held_upload_keeps_its_reserve_at_its_first_sector(unit, images):
-    """3 streams, nothing else in flight, the hold proven: the free heap sits between the held need (49,768 B) and the
-    full need (62,056 B), so the upload passes `Block::take` with the held reserve and must pass `ota::start` with the
-    same one: it writes its first sector and runs to its end (422 `sha256`), never 503 `busy` (design D7, I11)."""
+    """3 streams, nothing else in flight, the hold proven, and heap taken on purpose (`/debug/heap-leave`): the free
+    heap sits between the held need and the full need, so the upload passes `Block::take` with the held reserve and must
+    pass `ota::start` with the same one: it writes its first sector and runs to its end (422 `sha256`), never 503 `busy`
+    (design D7, I11)."""
     from test_stream_heap import FULL_NEED, HELD_NEED, _connect, _stats
     from ota_chain import STATION_HOST
     _ready(unit, plugged=False)
@@ -457,6 +458,7 @@ def test_scenario_held_upload_keeps_its_reserve_at_its_first_sector(unit, images
     try:
         token = login_token(unit)  # before the settle: a login just closed still holds its request buffer at the admission
         time.sleep(7)
+        post_json(unit, "/debug/heap-leave", {"bytes": FULL_NEED - 4096})
         heap = _stats(unit.port, STATION_HOST)["heap"]
         print(f"6.5 3 streams, held upload: free {heap['free']} B, min_free {heap['min_free']} B")
         assert HELD_NEED <= heap["free"] < FULL_NEED, f"free heap {heap['free']} B is not between the two figures"
@@ -472,6 +474,7 @@ def test_scenario_held_upload_keeps_its_reserve_at_its_first_sector(unit, images
         print(f"6.5 min_free after the upload {low} B")
         assert low >= 32_768, low
     finally:
+        post_json(unit, "/debug/heap-leave", {"bytes": 0})
         for s in streams:
             s.close()
     _check_release(unit, start, "3 streams")

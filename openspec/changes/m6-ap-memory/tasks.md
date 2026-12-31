@@ -18,7 +18,7 @@ Branch `m6-tls`, before `m6-tls-client`.
 ## 2. Emulator
 
 - [x] 2.1 [L2] Test hooks: bytes held by the services; heap taken on purpose and given back after a time (an HTTP request is refused at that level). Check: 404 on a release image. Done 2026-12-31
-- [x] 2.2 [L2] Each scenario of the requirements, on two cores (the name server through the access point cannot be reached there: L1 and 3.1); the existing access point, join and upload tests unchanged. Check: heap figures noted here. Done 2026-12-31: 94 passed, 5 skipped (manual comparison with an older `main`). Free heap at rest, access point off: 78,552 to 95,228 B; on: 73,224 to 71,516 B. With MQTT and at rest: 88,252 B
+- [x] 2.2 [L2] Each scenario of the requirements, on two cores (the name server through the access point cannot be reached there: L1 and 3.1); the existing access point, join and upload tests unchanged. Check: heap figures noted here. Done 2026-12-31: 200 passed, updates included, 5 skipped (manual comparison with an older `main`); `test_ota_hold.py` now takes heap on purpose to reach the low-memory case. Free heap at rest, access point off: 78,552 to 95,228 B; on: 73,224 to 71,516 B. With MQTT and at rest: 88,252 B
 
 ## 3. Hardware, owner
 
