@@ -72,7 +72,7 @@
   placed: boolean, disabled: boolean, description?: string, name?: string)}
   {#if settings.readError}<p role="status">{t('system.read_failed')}</p>{/if}
   {#if settings.saveError?.code === 'image_not_confirmed'}
-    <p data-error role="status">{t('shedding.not_confirmed')}</p>
+    <p data-error role="status">{t('installer.image_not_confirmed')}</p>
   {:else if settings.saveError && !placed && !['limits_not_set', 'solar_mode_active', 'schedule_mode_active'].includes(settings.saveError.code)}
     <p data-error role="status">{t(installerWriteError(settings.saveError))}</p>
   {/if}

@@ -202,7 +202,7 @@ describe('Load shedding section', () => {
   });
 
   it.each([
-    [409, 'image_not_confirmed', 'Cannot save yet: Nova was just updated and is still checking its new firmware. Try again in a few minutes.'],
+    [409, 'image_not_confirmed', 'Not possible until this firmware is confirmed. Try again in a few minutes. If it is still refused, restart Nova.'],
     [503, 'storage_error', 'Could not save. The old settings still apply.'],
     [503, 'busy', 'Nova is busy. Try saving again in a moment.'],
   ])('keeps the edits after %i %s', async (status, code, message) => {
@@ -364,7 +364,7 @@ describe('Charge screen', () => {
 
   it('scenario_paused_in_the_6_a_fallback', async () => {
     await open('#charge', paused(4000, { fallback: 'min' }));
-    expect(banner()).toContain('Paused: the last meter values show the house using too much. Resumes when new ones show room.');
+    expect(banner()).toContain('Paused: the last meter values left no room for the car. Waiting for new ones.');
   });
 
   it('scenario_paused_by_the_fallback', async () => {

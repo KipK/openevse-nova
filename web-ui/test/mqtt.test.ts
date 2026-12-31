@@ -152,7 +152,7 @@ it('shows yielded as a pause for a firmware update, the counters and the last er
   })));
   expect(screen.getByText('Paused for a firmware update')).toBeTruthy();
   expect(screen.getByText(/The broker’s answer could not be read\./)).toBeTruthy();
-  expect(screen.getByText(/Try the protocol MQTT 3\.1\.1/)).toBeTruthy();
+  expect(screen.getByText(/try that protocol/)).toBeTruthy();
   expect(screen.getByText('2 retained, 3 unknown topic, 1 too large')).toBeTruthy();
 });
 
@@ -371,7 +371,7 @@ it('gives the reason of a refused base topic', async () => {
   await start();
   await fireEvent.input(field(/Base topic/), { target: { value: 'homeassistant' } });
   await save();
-  expect(screen.getByText(/not “homeassistant” as first part nor “set” as last part/)).toBeTruthy();
+  expect(screen.getByText(/no “homeassistant” first nor “set” last/)).toBeTruthy();
 });
 
 it('shows the two options and the broker text in French', async () => {

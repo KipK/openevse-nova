@@ -19,9 +19,9 @@
     if (paused && (held || snapshot.closed_gates.includes('manual_start')) && !needsInstaller.includes(shedding.reason ?? '')) {
       return held ? 'shedding.held' : null;
     }
-    if (shedding.state === 'active') return paused ? 'shedding.paused_house' : null;
+    if (shedding.state === 'active') return paused ? 'shedding.banner.paused_house' : null;
     if (shedding.fallback !== 'min') return `shedding.stop.${reasonName(shedding.reason)}`;
-    return paused ? 'shedding.min_paused' : 'shedding.min_slowed';
+    return paused ? 'shedding.banner.paused_min' : 'shedding.min_slowed';
   });
 </script>
 

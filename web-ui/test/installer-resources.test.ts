@@ -275,7 +275,7 @@ it('validates D9 extra names and writes them alone on their own route', async ()
   await advance(0);
   await save(names);
   expect(names.getAttribute('aria-invalid')).toBe('true');
-  expect(document.getElementById(names.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toMatch(/up to four/);
+  expect(document.getElementById(names.getAttribute('aria-describedby')!.split(' ').at(-1)!)!.textContent).toMatch(/Up to four/);
   expect(JSON.parse(writes('PUT', hostNames)[0]!.body!)).toEqual({ extra_host_names: valid });
   await save(names);
   expect(screen.getByText('Saved. Changes apply at the next restart.')).toBeTruthy();
@@ -305,7 +305,7 @@ it('requires a successful queued state read after a 504 before a factory reset c
   const read = () => writes('GET', '/api/v1/state').length;
   expect(written()).toBe(1);
   expect(read()).toBe(2);
-  expect(screen.getByText(/Could not check charger state/)).toBeTruthy();
+  expect(screen.getByText(/Could not check the charger/)).toBeTruthy();
   await fireEvent.submit(phrase.form!);
   expect(written()).toBe(1);
 
@@ -366,7 +366,7 @@ it('scenario_factory_reset_without_an_answer_requires_a_state_read', async () =>
   await advance(1);
   expect(writes('POST', reset)).toHaveLength(1);
   expect(writes('GET', '/api/v1/state')).toHaveLength(2);
-  expect(screen.getByText(/Could not check charger state/)).toBeTruthy();
+  expect(screen.getByText(/Could not check the charger/)).toBeTruthy();
   expect(phrase.disabled).toBe(true);
   expect(button('Erase settings and restart').disabled).toBe(true);
   await fireEvent.submit(phrase.form!);
@@ -486,7 +486,7 @@ it('explains a refusal before the image mark and an invalid phase count', async 
   await start();
   await fireEvent.click(screen.getByRole('radio', { name: 'Three-phase' }));
   await save(maximum());
-  expect(screen.getByText(/^Cannot save until this firmware is confirmed/)).toBeTruthy();
+  expect(screen.getByText(/^Not possible until this firmware is confirmed/)).toBeTruthy();
   await save(maximum());
   expect(screen.getByText('The phase count must be single-phase or three-phase.')).toBeTruthy();
 });
@@ -551,13 +551,12 @@ it.each([['session_changing', 409, /vehicle connection is changing/], ['busy', 5
     expect(within(screen.getByRole('main')).getByText('Meter updated.')).toBeTruthy();
   });
 
-it('image_not_confirmed on the energy page says the meter is not available yet, not that a setting cannot be saved', async () => {
+it('image_not_confirmed on the energy page says once that it is not possible yet', async () => {
   fake.http.on('POST', energy + '/reset', apiError(409, 'image_not_confirmed'));
   await openEnergy([json(200, meter), json(200, meter)]);
   await open('Reset the meter');
   await open('Confirm: set the total to 0');
-  expect(within(screen.getByRole('main')).getByText(/Not available until this firmware is confirmed/)).toBeTruthy();
-  expect(screen.queryByText(/Cannot save until this firmware/)).toBeNull();
+  expect(within(screen.getByRole('main')).getByText(/Not possible until this firmware is confirmed/)).toBeTruthy();
 });
 
 it('re-reads the energy resource when the import confirmation opens, and moves focus into the panel', async () => {

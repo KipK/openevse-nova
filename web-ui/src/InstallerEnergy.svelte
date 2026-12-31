@@ -55,7 +55,7 @@
         failure = code === 'busy' ? 'energy.busy' : 'energy.session_changing';
       } else {
         confirming = undefined;
-        failure = code === 'image_not_confirmed' ? 'energy.image_not_confirmed' : code === 'import_not_allowed' ? 'energy.import_done' : code === 'link_not_ready' ? 'energy.link_not_ready'
+        failure = code === 'image_not_confirmed' ? 'installer.image_not_confirmed' : code === 'import_not_allowed' ? 'energy.import_done' : code === 'link_not_ready' ? 'energy.link_not_ready'
           : code === 'save_pending' ? 'energy.save_pending' : installerWriteError(installerError(error));
       }
     }
