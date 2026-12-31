@@ -77,11 +77,13 @@ The other tasks run between two records of the server, never inside one. The con
 | 3 P-384 signatures | 0.83 s |
 | The same, with a P-384 key, all in one record | 1.1 s |
 
-Each pause gives a task one turn only, not a whole store. An Off that arrives at the start of an opening may therefore wait for the whole of it: key 88 + exchange 89 + three P-384 signatures 828 + P-384 proof 276 = about 1.28 s, then its store of 658 to 720 ms (A31), so **1.94 to 2.00 s, without margin**. If 3.2 or 4.1 finds more than 2000 ms, the way out is to count the server's proof among the 3 signatures.
+Each pause gives a task one turn only, not a whole store. Measured on the 4 MB board on 2026-12-31 (task 4.1, commit 7bbfe66), three P-384 signatures and a store that collects: an Off given at the start of the opening is stored in **2150 to 2277 ms, over the bound each time (10 of 10)**. The store alone takes 852 to 884 ms, not the 658 to 720 of A31. Counting the server's proof among the 3 signatures would not be enough: with two signatures, 1814 to 2050 ms.
+
+So **the handshake waits for a store of the user**: when bytes of the server have arrived, and before anything is computed on them, it waits until no change of the user is due and no store runs, 2000 ms in all for one handshake. An Off given at the start is then stored before the certificates are verified. One given during a computation still waits for its end, 895 ms at worst on the board, then has the core for its store: about 1.75 s, computed; to be measured again in 4.1.
 
 So 1000 ms for the Off does not hold with P-384. **Owner, 2026-12-31**: while an encrypted connection opens, an Off is stored within 2000 ms, and core 0 is kept at most 1200 ms in one go. Exposed: a power cut within these 2 s, after which the former mode comes back. The controller gets the Off about 1.3 s late at worst. During the download of an update the bound is that of a held update, 5000 ms, since the store may run without its hot cache lines; the controller is already held paused (`m6-github-update`, B17).
 
-*Rejected*: two signatures at most (the Off still takes about 1.55 s, and the reserve for a new root is lost); a handshake that waits while a setting is stored (more code, and an Off that arrives during a computation waits all the same).
+*Rejected*: two signatures at most (the Off still takes about 1.55 s, and the reserve for a new root is lost).
 
 A verifier that can wait between two signatures needs a change of the library (#194).
 
