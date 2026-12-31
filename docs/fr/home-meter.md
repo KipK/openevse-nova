@@ -306,17 +306,17 @@ Les règles :
 - **Sans message retenu.** Nova ignore un signal retenu.
 - **Un seul émetteur.** Avec deux, le dernier message l’emporte.
 
-Avec Home Assistant, ajoutez ceci à la fin des `actions` de l’[automatisation du compteur](#automatisation-home-assistant). Remplacez `over_limit` par le nom de la valeur que votre compteur envoie pour « dépassement » ; elle doit être dans chaque message :
+Avec Home Assistant, ajoutez ceci à la fin des `actions` de l’[automatisation du compteur](#automatisation-home-assistant). L’exemple convient à un Linky en mode standard lu par un ZLinky (`status_register_breakout`, `depassement_ref_pow`). Pour un autre compteur, remplacez `(trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow')` par `trigger.payload_json.get('nom')`, où `nom` est la valeur que votre compteur envoie pour « dépassement ». Elle doit être dans chaque message :
 
 ```yaml
   - if:
       - condition: template
-        value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+        value_template: "{{ (trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') is not none }}"
     then:
       - action: mqtt.publish
         data:
           topic: nova/meter/grid_overrun
-          payload: "{{ trigger.payload_json.over_limit }}"
+          payload: "{{ (trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') }}"
           qos: 0
           retain: false
 ```
@@ -345,13 +345,13 @@ triggers:
     topic: zigbee2mqtt/zlinky
 conditions:
   - condition: template
-    value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+    value_template: "{{ (trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') is not none }}"
 actions:
   - action: rest_command.nova_grid_overrun
     data:
       value: >-
         {{ {'on': 'true', 'true': 'true', '1': 'true', 'off': 'false', 'false': 'false', '0': 'false'}
-           .get(trigger.payload_json.over_limit | string | lower, 'null') }}
+           .get((trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') | string | lower, 'null') }}
 ```
 
 ## Tension

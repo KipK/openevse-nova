@@ -306,17 +306,17 @@ Rules:
 - **Not retained.** Nova ignores a retained signal.
 - **One sender only.** With two, the last message wins.
 
-With Home Assistant, add this at the end of the `actions` of the [meter automation](#home-assistant-automation). Replace `over_limit` with the name of the value your meter sends for "limit exceeded"; it must be in every message:
+With Home Assistant, add this at the end of the `actions` of the [meter automation](#home-assistant-automation). It suits a Linky in standard mode read by a ZLinky (`status_register_breakout`, `depassement_ref_pow`). For another meter, replace `(trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow')` with `trigger.payload_json.get('name')`, where `name` is the value your meter sends for "limit exceeded". It must be in every message:
 
 ```yaml
   - if:
       - condition: template
-        value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+        value_template: "{{ (trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') is not none }}"
     then:
       - action: mqtt.publish
         data:
           topic: nova/meter/grid_overrun
-          payload: "{{ trigger.payload_json.over_limit }}"
+          payload: "{{ (trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') }}"
           qos: 0
           retain: false
 ```
@@ -345,13 +345,13 @@ triggers:
     topic: zigbee2mqtt/zlinky
 conditions:
   - condition: template
-    value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+    value_template: "{{ (trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') is not none }}"
 actions:
   - action: rest_command.nova_grid_overrun
     data:
       value: >-
         {{ {'on': 'true', 'true': 'true', '1': 'true', 'off': 'false', 'false': 'false', '0': 'false'}
-           .get(trigger.payload_json.over_limit | string | lower, 'null') }}
+           .get((trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow') | string | lower, 'null') }}
 ```
 
 ## Voltage
