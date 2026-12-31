@@ -216,49 +216,65 @@ The Measurements row shows on or off with its age, which is how a stuck source i
 
 ### D9. Room in the web UI
 
-This change is merged after `m5-round-figures` and `m5-manual-start`. By its D9, the second leaves about 43 B free. It has then already cut the last sentence of `installer.light_hint` (the requirement "Light settings" is changed in its own delta) and merged nine duplicated texts. It holds `setup.follow_late` (about 43 B) in reserve. `setup.finish_explain` is no reserve: the `web-ui` spec asks for what it says. None of the texts below is among those of `m5-manual-start`, so each cut is counted once.
+This change is merged after `m5-round-figures` and `m5-manual-start`. Probe 0.1 (2026-12-31, on `a04e1d09`) built the prototype and measured it with `tools/ui-size.sh origin/main`:
 
-The bounds of the slider do not change the count, and the help is not in the image. Additions here are about 472 B: the row, the slider, on and off, the reason in the section and in the banner. The cuts below give back about 450 B. About 21 B stay free, 64 B with the reserve (F31). The margin of error is ±150 B, so probe 0.1 also prepares further cuts. It replaces these estimates before any product code. The limit does not change.
+| | Gzipped |
+|---|---|
+| Free on `main` (130,955 of 131,072 B) | 117 B |
+| Additions: the row, the hint per source, on or off, the delay slider, the reason in the section and in the banner, the help topic | +453 B |
+| The cuts below | -451 B |
+| Free with the change (130,957 B) | 115 B |
+
+The limit does not change. No further cut is needed and none is held in reserve: `setup.follow_late` and `installer.light_hint` are already shortened on `main`. None of the cuts below was made by `m5-manual-start`, so each is counted once. The gains were measured one after the other, in the order of the tables; alone, a cut can give another figure.
 
 Removed, an existing text is used instead:
 
-| Key | Text used instead |
-|---|---|
-| `shedding.not_confirmed` | `installer.image_not_confirmed` |
-| `energy.image_not_confirmed` | `installer.image_not_confirmed` |
-| `shedding.min_paused` | `shedding.banner.paused_min` |
-| `shedding.paused_house` | `shedding.banner.paused_house` |
+| Key | Text used instead | Gain |
+|---|---|---|
+| `shedding.not_confirmed` | `installer.image_not_confirmed` | 58 B |
+| `energy.image_not_confirmed` | `installer.image_not_confirmed` | 39 B |
+| `shedding.min_paused` | `shedding.banner.paused_min` | 85 B |
+| `shedding.paused_house` | `shedding.banner.paused_house` | 22 B |
 
 Shortened:
 
-| Key | English | French |
-|---|---|---|
-| `installer.image_not_confirmed` | Not possible until this firmware is confirmed. Try again in a few minutes. If it is still refused, restart Nova. | Impossible tant que ce firmware n’est pas confirmé. Réessayez dans quelques minutes. En cas de nouveau refus, redémarrez Nova. |
-| `shedding.banner.paused_min` | Paused: the last meter values left no room for the car. Waiting for new ones. | En pause : les dernières valeurs du compteur ne laissaient pas de place à la voiture. Nova en attend de nouvelles. |
-| `shedding.held` | Charging is also off or paused, so it will not restart by itself. Press Resume, or Switch back to Normal if the mode is Off. | La charge est aussi arrêtée ou en pause : elle ne reprendra pas toute seule. Appuyez sur Reprendre, ou sur Repasser en mode Normal si le mode est Arrêt. |
-| `mqtt.invalid_base_topic` | Refused: 1 to 32 characters, no + or #, no / at either end, no leading $, no “homeassistant” first nor “set” last. Measurement topics must not be under it. | Refusé : 1 à 32 caractères, sans + ni #, sans / au début ni à la fin, sans $ au début, ni « homeassistant » en premier, ni « set » en dernier. Les topics de mesure ne doivent pas être dessous. |
-| `mqtt.try_311` | Some brokers only speak MQTT 3.1.1: try that protocol. | Certains brokers ne parlent que MQTT 3.1.1 : essayez ce protocole. |
-| `installer.reset_check_failed` | Could not check the charger. Close this window and try again. | Impossible de vérifier la borne. Fermez cette fenêtre et réessayez. |
-| `installer.invalid_extra_host_names` | Up to four lowercase names of up to 64 characters. No IP address, loopback name or .local name. | Quatre noms au plus, en minuscules, de 64 caractères maximum. Ni adresse IP, ni nom de bouclage, ni nom en .local. |
-| `installer.invalid_hostname` | Up to 32 characters: lowercase letters, digits, or hyphens inside the name. Not localhost. | 32 caractères maximum : lettres minuscules, chiffres, ou tirets à l’intérieur du nom. Pas localhost. |
-| `installer.router_hint` | If your router gives Nova a name such as nova-garage.lan, enter it here to use it. | Si votre routeur donne à Nova un nom tel que nova-garage.lan, saisissez-le ici pour l’utiliser. |
-| `developer.refusal.above_installer_max` | The current exceeds the installer maximum, the cable rating or, while paused, the current Nova applied. | Le courant dépasse le maximum installateur, la capacité du câble ou, en pause, le courant appliqué par Nova. |
+| Key | English | French | Gain |
+|---|---|---|---|
+| `installer.image_not_confirmed` | Not possible until this firmware is confirmed. Try again in a few minutes. If it is still refused, restart Nova. | Impossible tant que ce firmware n’est pas confirmé. Réessayez dans quelques minutes. En cas de nouveau refus, redémarrez Nova. | 19 B |
+| `shedding.banner.paused_min` | Paused: the last meter values left no room for the car. Waiting for new ones. | En pause : les dernières valeurs du compteur ne laissaient pas de place à la voiture. Nova en attend de nouvelles. | 6 B |
+| `shedding.held` | Charging is also off or paused, so it will not restart by itself. Press Resume, or Switch back to Normal if the mode is Off. | La charge est aussi arrêtée ou en pause : elle ne reprendra pas toute seule. Appuyez sur Reprendre, ou sur Repasser en mode Normal si le mode est Arrêt. | 49 B |
+| `mqtt.invalid_base_topic` | Refused: 1 to 32 characters, no + or #, no / at either end, no leading $, no “homeassistant” first nor “set” last. Measurement topics must not be under it. | Refusé : 1 à 32 caractères, sans + ni #, sans / au début ni à la fin, sans $ au début, ni « homeassistant » en premier, ni « set » en dernier. Les topics de mesure ne doivent pas être dessous. | 14 B |
+| `mqtt.try_311` | Some brokers only speak MQTT 3.1.1: try that protocol. | Certains brokers ne parlent que MQTT 3.1.1 : essayez ce protocole. | 17 B |
+| `installer.reset_check_failed` | Could not check the charger. Close this window and try again. | Impossible de vérifier la borne. Fermez cette fenêtre et réessayez. | 55 B |
+| `installer.invalid_extra_host_names` | Up to four lowercase names of up to 64 characters. No IP address, loopback name or .local name. | Quatre noms au plus, en minuscules, de 64 caractères maximum. Ni adresse IP, ni nom de bouclage, ni nom en .local. | 11 B |
+| `installer.invalid_hostname` | Up to 32 characters: lowercase letters, digits, or hyphens inside the name. Not localhost. | 32 caractères maximum : lettres minuscules, chiffres, ou tirets à l’intérieur du nom. Pas localhost. | 19 B |
+| `installer.router_hint` | If your router gives Nova a name such as nova-garage.lan, enter it here to use it. | Si votre routeur donne à Nova un nom tel que nova-garage.lan, saisissez-le ici pour l’utiliser. | 15 B |
+| `developer.refusal.above_installer_max` | The current exceeds the installer maximum, the cable rating or, while paused, the current Nova applied. | Le courant dépasse le maximum installateur, la capacité du câble ou, en pause, le courant appliqué par Nova. | 42 B |
 
 Two of them are bound by the `web-ui` spec and still satisfy it: `mqtt.invalid_base_topic` says that measurement topics must not be under it (scenario "Base topic refused"), and `shedding.banner.paused_min` says that the last meter values left no room for the car and that charging waits for new ones (scenario "Paused in the 6 A fallback"). This change does not touch `installer.light_hint`, nor `update.error_charge_in_progress`, which the spec wants to say that the upload is refused.
 
 New:
 
-| | English | French |
+| Key | English | French |
 |---|---|---|
-| Row | Limit exceeded signal | Signal de dépassement |
-| Hint, MQTT | Optional. ON or OFF. It can only lower the current. | Facultatif. ON ou OFF. Ne peut que baisser le courant. |
-| Hint, HTTP | Optional. It can only lower the current. | Facultatif. Ne peut que baisser le courant. |
-| Line of the field, HTTP (existing text) | Field grid_overrun, in true/false/null. | Champ grid_overrun, en true/false/null. |
-| Delay | Wait for the meter | Attente du compteur |
-| Delay hint | Then 6 A, and a pause without recent meter values. | Puis 6 A, et une pause sans valeur récente du compteur. |
-| Reason | the limit exceeded signal | signal de dépassement |
+| `mqtt.grid_overrun` (row, and headline of the section) | Limit exceeded signal | Signal de dépassement |
+| `measurements.hint.grid_overrun` | Optional. ON or OFF. It can only lower the current. | Facultatif. ON ou OFF. Ne peut que baisser le courant. |
+| `source.hint_overrun` | Optional. It can only lower the current. | Facultatif. Ne peut que baisser le courant. |
+| `measurements.overrun_delay` | Wait for the meter | Attente du compteur |
+| `measurements.overrun_delay_hint` | Then 6 A, and a pause without recent meter values. | Puis 6 A, et une pause sans valeur récente du compteur. |
+| `shedding.why.overrun_signal` | the limit exceeded signal | signal de dépassement |
 
-Help files and guides are not in the image.
+Existing texts carry the rest:
+
+| Where | Key | English | French |
+|---|---|---|---|
+| Value on, off | `details.yes`, `details.no` | Yes, No | Oui, Non |
+| Value that cannot be read | `shedding.input.error` | Unreadable | Illisible |
+| Line of the HTTP field | `source.field` | Field grid_overrun, in true/false/null. | Champ grid_overrun, en true/false/null. |
+| Banner and section, charge paused | `shedding.banner.paused` | Paused: the limit exceeded signal. Resumes by itself. | Charge en pause : signal de dépassement. Reprise automatique. |
+| Banner, charge at 6 A | `shedding.banner.slowed` | Charging at 6 A: the limit exceeded signal. | Charge à 6 A : signal de dépassement. |
+
+In the Load shedding section, the row name takes the place of the state of the meter values and of its cause. The delay is a child of `Source`, so that it shows as soon as a source is chosen, before a topic is typed. Help files and guides are not in the image.
 
 ## Failure modes
 
