@@ -45,7 +45,7 @@ Restarting the delay is still right: in the five measured overruns the cut made 
 
 ## Facts
 
-Paths are relative to the repository. Lines are those of `7fb017c6`.
+Paths are relative to the repository. Lines are those of `a04e1d09`.
 
 | # | Fact | Evidence |
 |---|---|---|
@@ -58,9 +58,9 @@ Paths are relative to the repository. Lines are those of `7fb017c6`.
 | F7 | A reading over its limit lowers the cap in the turn that reads it, for a live or a waiting input | `shedding/shedder.rs:298–316, 353–358` |
 | F8 | The cap rises in two places only: restart after a stop, and the rise filter | `shedding/shedder.rs:338–351` |
 | F9 | `stopped` is derived from the output, and restarts the rise filter | `shedding/shedder.rs:366–386` |
-| F10 | The shedding cap is always in the minimum of the caps, whatever the mode | `crates/evse-core/src/charger/mod.rs:1701–1721` |
-| F11 | The control loop evaluates at least once per 1000 ms | `charger/mod.rs:124` |
-| F12 | A cap below 6000 mA closes the gate "below minimum"; a wake needs no closed gate | `crates/evse-core/src/constraints.rs:182`, `charger/mod.rs:1531` |
+| F10 | The shedding cap is always in the minimum of the caps, whatever the mode | `crates/evse-core/src/charger/mod.rs:1777–1797` |
+| F11 | The control loop evaluates at least once per 1000 ms | `charger/mod.rs:129` |
+| F12 | A cap below 6000 mA closes the gate "below minimum"; a wake needs no closed gate | `crates/evse-core/src/constraints.rs:392`, `charger/mod.rs:1606` |
 | F13 | Resume dwell and minimum off time are 30 s each | `crates/evse-core/src/charger/types.rs:36, 41` |
 | F14 | Only the hand-off builds readings; a structural test holds it | `crates/api/tests/grid_readings_built_by_dispatch.rs` |
 | F15 | A retained message is tested for permission before it is parsed | `mqtt/dispatch.rs:395–402` |
@@ -70,21 +70,21 @@ Paths are relative to the repository. Lines are those of `7fb017c6`.
 | F19 | The mask of HTTP inputs in the record is a `u8`, all 8 bits used | `crates/config/src/schema.rs` (`WithHttpInputs`) |
 | F20 | An optional entry of a record may never carry an input of load shedding | `openspec/specs/config/spec.md`, "Safety settings are never optional entries"; `schema.rs:35–37` |
 | F21 | Shedding cannot be enabled without a limit | `crates/config/src/validate.rs:128–132, 235` |
-| F22 | No measurement is stored before the image is marked valid | `crates/config/src/manager.rs:2010, 2028, 2036` |
-| F23 | The state document has 2 bytes free in the worst case on `m5-round-figures` (3,434 of 3,436); a longer buffer raises the OTA heap reserve | `crates/api/src/render.rs:45`, `firmware/esp32/src/ota.rs:101–115` |
-| F24 | The widest measurements document is 2,828 B; the longest PUT is 658 B of 1,024 | `crates/api/tests/handlers/installer_measurements.rs` (about l. 592), `crates/api/src/guard.rs:10` |
+| F22 | No measurement is stored before the image is marked valid | `crates/config/src/manager.rs:2039, 2057, 2069` |
+| F23 | The state document has 2 bytes free in the worst case (3,434 of 3,436); a longer buffer raises the OTA heap reserve, 45,208 B | `crates/api/src/render.rs:46`, `firmware/esp32/src/ota.rs:101–115` |
+| F24 | The widest measurements document is 2,828 B; the longest PUT is 658 B of 1,024 | `crates/api/tests/handlers/installer_measurements.rs:592`; the PUT: measured by task 0.2 of `m3-http-inputs` (its archived `design.md:20`), no test holds it; `crates/api/src/guard.rs:10` |
 | F25 | A measurement topic refused by the broker ends the session; the topics of the car are optional, asked one at a time after the connection, and a refusal only records the last error | `firmware/esp32/src/mqtt.rs:863–890, 898–906, 232–243, 1001–1023` |
 | F26 | The page shows the shedding reason only in a fallback | `web-ui/src/SheddingStatus.svelte` |
-| F27 | The web UI has about 51 B left of 131,072 B on `m5-round-figures` | figure given by the coordinator; limit in `firmware/esp32/ui_pack.rs` |
+| F27 | The web UI has 117 B left of 131,072 B on `main` | probe 0.1; limit in `firmware/esp32/ui_pack.rs` |
 | F28 | Lag of the readings behind the signal: 12 s once, 0 to 0.7 s four times | history of the owner's Home Assistant, five overruns, 2026-12-30 |
 | F29 | The owner's car settles about 5 to 7 s after a cut | same source |
-| F30 | The release image has about 23,840 B left; this change takes 1.5 to 2.5 KB | the first figure from the coordinator; the second an unverified estimate, measured in 4.2 |
-| F31 | Room in the web UI with the cuts of D9: about 21 B free, 64 B with the reserve of `m5-manual-start` | estimate by zlib with a hand-written code sample, not zopfli, ±150 B; probe 0.1 |
+| F30 | The release image is 1,402,736 B, 20,128 B left; this change takes 1.5 to 2.5 KB | the first figures from the coordinator; the second an unverified estimate, measured in 4.2 |
+| F31 | Room in the web UI with this change and the cuts of D9: 115 B free | probe 0.1, 2026-12-31, before the two texts of the delay were changed |
 | F32 | The signal ends 7 s after the cut four times, 12 s once | same source as F28 |
 | F33 | The current of the vehicle that goes with a reading is the highest of the 7 to 8 s before its receipt, never above the current it was told | `crates/evse-core/src/shedding/ev_current.rs:11–13, 59–95, 115–131` |
 | F34 | The guide forbids a timer that sends the last value again | `docs/en/home-meter.md:52` |
 | F35 | One invalid field refuses the whole HTTP report | `openspec/specs/http-inputs/spec.md`, "Partial reports" |
-| F36 | The Charge banner says that the last meter values left no room, whenever the fallback `min` pauses | `web-ui/src/lib/shedding.ts` (`sheddingBanner`), `SheddingStatus.svelte` |
+| F36 | The Charge banner says that the last meter values left no room, whenever the fallback `min` pauses, unless the user, Off or a wait for Start holds it | `web-ui/src/lib/shedding.ts` (`sheddingBanner`), `SheddingStatus.svelte` |
 
 ## Goals / Non-goals
 
@@ -160,12 +160,12 @@ In a new small file `shedding/overrun.rs`, owned by the `Shedder`: `heard`, `sta
 
 - While on, and during the wait after a pause by the signal, `move_cap` skips both rises (F8), the restart after a stop included, and restarts the rise filter each turn. Falls go on. Nothing is thus gathered behind the ceiling, and a whole filter time runs after the end.
 - Step 1 lowers `cap_ma` itself, so the 6000 mA stay after the end of the signal and rise by the filter.
-- Step 2 reads the same `live` flag as the fallback. With the fallback `stop` the charge is then paused already; with `min` it goes from 6 A to 0.
+- Step 2 reads the same `live` flag as the fallback. With the fallback `stop` the charge is then paused already; with `min` it goes from 6 A to 0. With `stop` it is recorded as a pause by the signal all the same, so the wait follows.
 - "No rise" and the pause act on the result of `Shedder::cap`, retained readings and fallbacks included: a ceiling that is the minimum of its previous value and the present one, and 0 in the pause. In the first turn that sees the signal it starts from the cap of the turn before, so that a reading of the same turn cannot raise it. If shedding was off in the turn before, there is none.
 - The ceiling is dropped when the signal ends. After a pause by the signal it is kept at 0 until the rise filter time has passed (7 s at least, as for a rise), with or without live readings. The cap is then at most 6000 mA, whatever `stopped` says, and rises by the filter from there.
-- A new `ON` during the wait holds 0 while it lasts. It starts the wait again only if it was on for D. A shorter one leaves the end of the wait where it was, or ends the wait at its own `OFF` if that is later. A signal that flickers can thus not hold the pause for ever.
+- A new `ON` during the wait holds 0 while it lasts. It starts the wait again only if it was on for D, counted from its receipt, and a needed input was not live in a turn from D on. Any other one leaves the end of the wait where it was, or ends the wait at its own `OFF` if that is later. A signal that flickers, or that comes back again and again while the meter is live, can thus not hold the pause for ever.
 - `stopped` (F9) is computed before that ceiling, so a pause by the signal is not a stop by the readings. A stop during which the signal was on, whether it had acted or not, restarts at min(computed cap, 6000 mA), then the filter. One bit remembers it for the present stop and is cleared when the stop ends. A stop without the signal ends as today, at the computed cap.
-- If the meter came back from the fallback `stop` while the signal was on, that stop is over: 6 A, then the filter.
+- If the meter came back from the fallback `stop` while the signal was on and before step 2, that stop is over: 6 A, then the filter.
 - Shedding disabled: the signal is ignored and its state is reset.
 
 Rejected: a separate cap source beside load shedding. It would need its own opt-in, status, reason and restart rule, and the "no rise" rule would have to reach into the shedder anyway.
@@ -191,11 +191,11 @@ Rejected: the installer record (a second record to version); a refactoring of th
 - while `shedding.state` is `active` and the signal is on, or its pause still waits;
 - in a fallback, while the signal puts the cap below the one of the fallback: its pause with the fallback `min`, and the wait after it. Otherwise the reason of the fallback is shown.
 
-The page would else explain that pause by old meter values (F36). The Charge banner and the Load shedding section name the signal instead, by the sentences that exist for the other reasons: "Paused: the limit exceeded signal. Resumes by itself."
+The page would else explain that pause by old meter values (F36). The Charge banner and the Load shedding section name the signal instead, by the sentences that exist for the other reasons: "Paused: the limit exceeded signal. Resumes by itself." If the user, Off or a wait for Start also holds the charge, the banner names the signal and promises no resume.
 
 The worst-case state document is a fallback with the longest reason, `settings_unreadable`, which is longer than `overrun_signal`. So `STATE_BUF` and the OTA reserve do not move (F23). The MQTT topic `shedding_reason` and its Home Assistant sensor get the new value at no cost.
 
-The Measurements row shows on or off with its age, which is how a stuck source is found. The measurements document grows to about 2,990 B and still fits (F24, checked in 3.4).
+The Measurements row shows Yes or No with its age, which is how a stuck source is found. The measurements document grows to about 2,990 B and still fits (F24, checked in 3.4).
 
 ### D8. Interactions
 
@@ -210,18 +210,18 @@ The Measurements row shows on or off with its age, which is how a stuck source i
 | Session, energy, history | the session goes on, as for any shedding pause |
 | Start of `m5-manual-start` during a pause by the signal or its wait | accepted, changes no cap, and waits for it; without a car seen it ends after 60 s, by the rules of that change |
 | Badge during the same | accepted as today, changes no cap, and waits; the permission ends after 60 s without a car seen |
-| Resume command during the same, without `manual-start` | refused, as behind any closed gate |
+| Resume during the same, without `manual-start`, once the start is given, or in place of a badge | refused, as behind any closed gate |
 | Charge started while the signal is on | starts at the cap in force, or waits if the signal has paused |
 | Firmware update, factory reset | no new rule |
 
 ### D9. Room in the web UI
 
-This change is merged after `m5-round-figures` and `m5-manual-start`. Probe 0.1 (2026-12-31, on `a04e1d09`) built the prototype and measured it with `tools/ui-size.sh origin/main`:
+This change comes after `m5-round-figures` and `m5-manual-start`, both on `main`. Probe 0.1 (2026-12-31, on `a04e1d09`) built the prototype and measured it with `tools/ui-size.sh origin/main`:
 
 | | Gzipped |
 |---|---|
 | Free on `main` (130,955 of 131,072 B) | 117 B |
-| Additions: the row, the hint per source, on or off, the delay slider, the reason in the section and in the banner, the help topic | +453 B |
+| Additions: the row, the hint per source, Yes or No, the delay slider, the reason in the section and in the banner, the help topic | +453 B |
 | The cuts below | -451 B |
 | Free with the change (130,957 B) | 115 B |
 
@@ -260,11 +260,11 @@ New:
 | `mqtt.grid_overrun` (row, and headline of the section) | Limit exceeded signal | Signal de dépassement |
 | `measurements.hint.grid_overrun` | Optional. ON or OFF. It can only lower the current. | Facultatif. ON ou OFF. Ne peut que baisser le courant. |
 | `source.hint_overrun` | Optional. It can only lower the current. | Facultatif. Ne peut que baisser le courant. |
-| `measurements.overrun_delay` | Wait for the meter | Attente du compteur |
-| `measurements.overrun_delay_hint` | Then 6 A, and a pause without recent meter values. | Puis 6 A, et une pause sans valeur récente du compteur. |
+| `measurements.overrun_delay` | Delay before 6 A | Délai avant 6 A |
+| `measurements.overrun_delay_hint` | Then a pause, without recent meter values. | Puis une pause, sans valeur récente du compteur. |
 | `shedding.why.overrun_signal` | the limit exceeded signal | signal de dépassement |
 
-Existing texts carry the rest:
+The two texts of the delay were changed after the probe, for a clearer reading; they are not longer, and 5.4 measures the package again. Existing texts carry the rest:
 
 | Where | Key | English | French |
 |---|---|---|---|
@@ -285,7 +285,7 @@ The steps that act: the message that sets the signal, step 1, step 2, the end of
 | Message received | unreadable: not on, readings still act | signal lost, off until the next live message | same | last message wins; a settings store clears it by revision | an accepted report stays, a report cut before its end changes nothing | retained: dropped. An `OFF` before a late `ON`: on for 900 s at most |
 | Step 1, 6 A | `$SC` refused or lost: retried as for any cap | the boot fallback applies, then the readings | the present restart rules; the signal is off until its next live message | user limit or Boost: minimum of the caps | no client involved | a late reading within the limit does not stop it; the first one over the limit cuts and restarts the delay once |
 | Step 2, pause without live readings | pause command retried as for any closed gate; an input in error is not live, so it pauses | relay state after a boot by the present rules; signal off | same | a user pause stays after the signal | no client involved; an HTTP meter that stops sending becomes stale, so it pauses | a reading measured before the overrun only delays the pause until it is stale; one over the limit measured before step 1 can pause a charge that 6 A would have kept (D3); none raises the cap |
-| End of the signal | an `OFF` lost (QoS 0): the next one, or 900 s | nothing stored | nothing stored | a user pause or another cap still holds; a new `ON` during the wait keeps the pause while it lasts, and starts the wait again only after D | no client involved | an early `OFF`: 6 A at most if step 1 has passed, then the rise filter, and readings over the limit cut at once |
+| End of the signal | an `OFF` lost (QoS 0): the next one, or 900 s | nothing stored | nothing stored | a user pause or another cap still holds; a new `ON` during the wait keeps the pause while it lasts, and starts the wait again only after D without live readings | no client involved | an early `OFF`: 6 A at most if step 1 has passed, then the rise filter, and readings over the limit cut at once |
 | Store of the settings | 409 or 422, nothing stored | old or new record, whole | waits for the write, as today | two installers: the revision rule of the resource | the store goes on or is not started, as today | a store clears the signal and the readings of the old settings; a pause by the signal ends at 6 A after the rise filter time |
 
 Three sources of harm remain:
@@ -300,14 +300,14 @@ Each has a test task.
 
 - **S1** While the signal is on, the shedding cap never rises from one turn to the next.
 - **S2** On for D since `start`, the shedding cap is at most 6000 mA within 1000 ms. That is at most 2 × D after the signal came on.
-- **S3** From D after step 1 on: in a turn in which a needed input is not live, the shedding cap is 0 within 1000 ms, and it stays 0 while the signal is on. As long as every needed input has been live since then, the cap is below 6000 mA only if the readings alone put it there.
+- **S3** From D after step 1 on: in a turn in which a needed input is not live, the shedding cap is 0 within 1000 ms, and it stays 0 while the signal is on. If every needed input has been live since then, the cap is below 6000 mA only if a reading, a retained reading or a fallback had put it there, before or while the signal was on.
 - **S4** At every control turn, for the same live and retained readings, `$GG` readings, commanded currents, voltage and settings, the shedding cap with the signal is at most the cap with the signal treated as absent.
 - **S5** If the signal is never on, every cap, status and command is identical to the run without this input.
 - **S6** A retained message, an error, null, a message older than 900 s or one of an older settings revision is never "on".
 - **S7** The signal writes no flash, sends no RAPI command itself, and does not survive a restart.
 - **S8** Silence or absence of the signal never gives a fallback, and a refused subscription to it never ends the session.
-- **S9** After a pause by the signal, the cap stays 0 for the rise filter time after the end of the signal, and 7 s at least, whatever the readings. It is then at most 6000 mA for one more rise filter time. An `ON` shorter than D during that wait does not move its end beyond its own `OFF`.
-- **S10** With loads that stay constant from the moment the signal comes on, a meter interval below the refresh delay, and a meter lag and a slowing time of the car of at most 7 s together, moving the phase of the meter within its interval does not change whether the charge ends paused or at 6 A.
+- **S9** After a pause by the signal, the cap stays 0 for the rise filter time after the end of the signal, and 7 s at least, whatever the readings. It is then at most 6000 mA for one more rise filter time. An `ON` during that wait that is shorter than D, or with every needed input live from D on, does not move its end beyond its own `OFF`.
+- **S10** With every needed input live when the signal comes on, loads that stay constant from that moment, a meter interval below the refresh delay, and a meter lag and a slowing time of the car of at most 7 s together, moving the phase of the meter within its interval does not change whether the charge ends paused or at 6 A.
 
 S4 compares two computations on the same recorded inputs, like the invariant on retained readings. It says nothing about two houses that evolve differently, so the plant does not check it.
 
@@ -321,8 +321,7 @@ S4 compares two computations on the same recorded inputs, like the invariant on 
 - [A source that sends on change only, with an overrun longer than 15 min] The signal ends. The guide asks for the signal with every meter message.
 - [Two senders of the signal] The last message wins, as for the readings. The guide says so.
 - [HTTP: an invalid field refuses the whole report, F35] The guide sends the signal in a request of its own, so that a signal that cannot be read does not cost the power reading.
-- [The web UI does not fit] Probe first, texts in D9.
-- [`m5-round-figures` and `m5-manual-start` change the same files] This change starts after both. F23, F24 and F27 are then read again.
+- [The web UI does not fit] Probe 0.1 done: 115 B free. Measured again in 5.4.
 
 ## Migration
 

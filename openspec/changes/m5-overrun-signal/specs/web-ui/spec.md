@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Measurements page sets the overrun signal
-The Measurements section SHALL offer a row "Limit exceeded signal" with its source, its latest value as on or off with its age, that it is optional and can only lower the current, and what the chosen source must send: ON or OFF over MQTT, true, false or null over HTTP. While the row has a source, it SHALL offer the overrun delay from 10 to 60 s with a slider, and say that charging drops to 6 A after it, and pauses without recent meter values.
+The Measurements section SHALL offer a row "Limit exceeded signal" with its source, its latest value as Yes or No with its age, that it is optional and can only lower the current, and what the chosen source must send: ON or OFF over MQTT, true, false or null over HTTP. While the row has a source, it SHALL offer the overrun delay from 10 to 60 s with a slider, and say that charging drops to 6 A after it, and pauses without recent meter values.
 
 #### Scenario: No signal
 - **WHEN** no signal source is stored
@@ -19,7 +19,7 @@ The Measurements section SHALL offer a row "Limit exceeded signal" with its sour
 
 #### Scenario: Signal stuck
 - **WHEN** the last message said on 14 minutes ago
-- **THEN** the row says on, 14 minutes ago
+- **THEN** the row says Yes (Oui in French), 14 minutes ago
 
 #### Scenario: Payload not understood
 - **WHEN** the latest reading of the signal is the error `not_a_number`
@@ -49,7 +49,7 @@ While the state gives the reason `overrun_signal`, the Load shedding section SHA
 When load shedding binds or pauses the charge, the banner SHALL name load shedding and, in fallback or for the overrun signal, the reason in plain words, instead of "below minimum current", and the details view SHALL list the load shedding cap.
 
 #### Scenario: Limited by shedding
-- **WHEN** `binding` is `load_shedding` at 11000 mA
+- **WHEN** `binding` is `load_shedding` at 11000 mA and `shedding.reason` is null
 - **THEN** the banner says the current is reduced to protect the house supply, and the details list load shedding 11 A
 
 #### Scenario: Paused for lack of room
@@ -65,5 +65,9 @@ When load shedding binds or pauses the charge, the banner SHALL name load sheddi
 - **THEN** the banner says charging is paused because the meter has not sent a recent value
 
 #### Scenario: Reduced or paused by the overrun signal
-- **WHEN** `binding` is `load_shedding`, `shedding.reason` is `overrun_signal`, and the cap is 6000 mA, then 0 mA, in `active` or in the fallback `min`
+- **WHEN** `binding` is `load_shedding`, `shedding.reason` is `overrun_signal`, and the cap is 6000 mA, then 0 mA, in `active` or in the fallback `min`, and nothing else holds the charge
 - **THEN** the banner names the limit exceeded signal, with the current for the first, and says for the second that charging is paused and resumes by itself
+
+#### Scenario: Paused by the overrun signal before a start
+- **WHEN** the overrun signal pauses the charge and `closed_gates` holds `manual_start`
+- **THEN** the banner names the limit exceeded signal and promises no resume, and Start is offered
