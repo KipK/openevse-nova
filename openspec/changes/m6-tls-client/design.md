@@ -32,40 +32,35 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 | A20 | `embedded-tls` 0.19.0 accepts a server that sends no certificate: the verifier is never called, and a test server received the password | hostile server, host; `connection.rs`, `process_server_verify` |
 | A21 | Two of its `panic` paths can be reached from the network, one before any authentication, the other by a record in clear injected into an open session. A panic resets the charger. A `close_notify` in clear is taken as a proper close | same; `connection.rs:62`, `decrypted_read_handler.rs:60` |
 | A22 | A forged chain of 4 intermediates made `rustls-webpki` check 65 signatures in one call | same; `verify_cert.rs`, `Budget` |
-| A16 | Time of each cryptographic step on the ESP32 | **unverified**, probe 0.2 |
-| A17 | Real stack and heap peak on the board | **unverified**, probe 0.2 |
+| A16 | On the 4 MB board (v1.0, one core), three rounds: RSA 2048 35 ms, RSA 4096 136 ms, P-384 268 to 276 ms, P-256 94 ms, P-256 key 88 ms, P-256 exchange 89 ms. Certificates of `github.com`, 3 signatures: 821 to 837 ms in one go; of GitHub Pages, 3 signatures: 308 to 319 ms | board, 2026-12-31, `.local/probes/m6-board-2026-12-31/` |
+| A23 | Whole opening on that board, development version `b976b3c` of `embedded-tls` with our signatures: GitHub Pages 0.61 to 0.65 s, `github.com` 1.18 to 1.21 s, no failure in the 31 readings kept by the log. `test.mosquitto.org:8886` gave no answer in 20 s, so no P-256 broker was timed | same |
+| A24 | RAPI frames left every 5,002 ms during these openings, as at rest: the control thread runs before the verification, even with one core | same; no controller was connected |
+| A25 | On its `main` (`b976b3c`), `embedded-tls` refuses a server without certificate (#215) and resumes dropped calls (#220). The empty record still panics (#243, open; #228 fixed it and was closed). Nothing of this is published: 0.19.0 is the last version, and the next one waits for `embassy-crypto` (#237) | repository, 2026-12-31 |
+| A26 | That `main` links the `rsa` crate as soon as RSA is offered, for client certificates that Nova never sends: the test image grew by about 206,000 B, bench included, against 120,928 B for 0.19.0 | link; #225 proposed the way out and was closed |
+| A17 | One connection takes 15,300 B of heap, buffers included. The main stack stays at its earlier peak, 18,220 B | board, same probe |
 
 ## Decisions
 
-### D1. Our verifier on `rustls-webpki`, and our own copy of the protocol
+### D1. Our verifier on `rustls-webpki`, on `embedded-tls` as published
 
 The certificates are ours to check. `rustls-webpki` is the validator of rustls: paths, constraints, critical extensions, usage, names. It borrows the certificates where they were received, so the chain is never copied. Only the server's public key (at most 540 B) is kept until the signature of the handshake is checked.
 
-**`embedded-tls` cannot be used as published** (A20 to A22). `crates/tls-client` is a reduced copy of version 0.19.0 (Apache-2.0, origin and changes stated in the crate): client, TLS 1.3, asynchronous, our one cipher and curve. What Nova does not use is removed: blocking API, early data and shared keys, client certificates, its own verifiers. What changes:
+The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-31): its defects are corrected in the library itself, and Nova takes the next published version. This replaces the reduced copy of our own made the same day (commits `2ad2f163` and `8c022a3c`), which would have been ours to maintain. Its state meanwhile:
 
-- the messages come in one order only: EncryptedExtensions, Certificate, CertificateVerify, Finished. Anything missing, repeated or out of order ends the connection, and so does a certificate request;
-- after ServerHello, a record in clear is refused, except ChangeCipherSpec during the handshake;
-- no input can panic: an empty record and an unexpected message are errors;
-- the verifier is asynchronous (D1b), and the connection opens only if it says that the server is proven;
-- each opening draws its own random bytes, and fails if the generator is not ready: the same bytes used twice would let a recorded server be replayed;
-- no call loses or repeats a byte when it is dropped (A15 no longer holds in this copy);
-- Nova offers only the signatures it can check, and sends no server name when the host is an address.
+| Defect of 0.19.0 | Until the next version |
+|---|---|
+| A server without certificate is accepted (A20) | **Closed by Nova.** Our verifier notes that the server has proven its key, and nothing is sent before that note is read, whatever `open` answers |
+| Two panics can be reached from the network (A21) | Accepted for now: someone on the path can restart the Wi-Fi board. The controller goes on by itself |
+| A close notice in clear is believed (A21) | Accepted: it only ends the connection. A file is checked by its length and its SHA-256 |
+| A dropped read loses bytes (A15) | An update never drops a read. `m6-mqtt-tls` needs the next version, or a session that ends when it happens |
 
-A server that asks for a client certificate is refused, even when it would do without: brokers do not ask by default.
+*Rejected*: `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password; depending on the development version of the library: not published, and larger (A26).
 
-*Rejected*: the published crate with checks around it (a panic cannot be caught); the verifier of `embedded-tls` (A4); `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password.
+### D1b. Three signatures at most
 
-### D1b. One signature at a time
+`rustls-webpki` may check up to 100 signatures in one call (A22), and that call cannot be interrupted. Our algorithms count them: after 3 signatures of certificates they answer "invalid" without computing, and the connection is refused. GitHub Pages and `github.com` need 3 at most.
 
-`rustls-webpki` checks a whole chain in one call, up to 100 signatures (A22), and gives no way to stop in between. Our signature algorithms therefore do not compute inside that call:
-
-1. The path is walked. At the first signature not yet checked, the algorithm notes the work (key, hash of the message, signature) and answers "invalid", so the walk ends.
-2. The verifier computes that one signature outside of the walk, keeps its result, and lets the other tasks run.
-3. The walk starts again, and finds the kept results.
-
-After 5 signatures of certificates (4 intermediates and the server) the connection is refused. The proof of the server's key is one more. The walk without signatures is short, so the longest step is one signature. The work noted is the addresses of the bytes, which do not move meanwhile: about 200 B with the results kept.
-
-*Rejected*: a separate low-priority thread. It needs a stack of about 12 KB from the heap during the handshake.
+Three P-384 signatures take 0.83 s (A16). Meanwhile the control thread runs (A24); the page, MQTT and the settings wait. This is within the 1000 ms allowed to store an Off. The former design, one signature at a time with a pause between two, needs a verifier that can wait, which the library does not have (#194).
 
 ### D2. RSA and P-384: verification only, in `tls-verify`
 
@@ -97,7 +92,7 @@ Memory is taken when a connection opens, each allocation refused rather than goi
 
 ### D5. Stack
 
-The handshake is always polled through `Pin<Box<dyn Future>>` (A11). Static analysis then gives, for the deepest path: 2,768 (executor) + 2,160 + 992 + 4,000 (verifier) + 2,160 (chain of three) + 304 + 4,384 (RSA) = 16,768 B, without the executor's own caller and the interrupts. P-384 needs about 6,000 B instead of 4,384, so about 18,400 B; D1b takes the signature out from under the walk, so less in fact. Measured again on the final code. The limit stays 24,576 B used. `verify_certificate` alone can be made smaller if the board says so.
+The handshake is always polled through `Pin<Box<dyn Future>>` (A11). Static analysis then gives, for the deepest path: 2,768 (executor) + 2,160 + 992 + 4,000 (verifier) + 2,160 (chain of three) + 304 + 4,384 (RSA) = 16,768 B, without the executor's own caller and the interrupts. P-384 needs about 6,000 B instead of 4,384, so about 18,400 B. The board stayed under 18,220 B (A17). Measured again on the final code. The limit stays 24,576 B used. `verify_certificate` alone can be made smaller if the board says so.
 
 ### D6. Known authorities
 
@@ -143,8 +138,9 @@ The release image includes TLS from now on, with the limit already set for it, 1
 | | Another connection is open | Refused at once, or waits for MQTT to give up its own |
 | Handshake | Wrong name, date, authority or signature | `tls_certificate`, closed before any application data |
 | | Chain too long or split | `tls_certificate` or `tls_handshake`, closed |
-| | No certificate, messages missing or out of order, record in clear, empty record | `tls_handshake`, closed before any application data |
-| | More than 5 signatures to check | `tls_certificate`, closed |
+| | No certificate, or no proof of its key | `tls_handshake`, closed before any application data |
+| | Empty record, handshake message in an open session | **Restart of the Wi-Fi board** with 0.19.0 (D1), an error with the next version |
+| | More than 3 signatures to check | `tls_certificate`, closed |
 | | Server silent | Ended after 15 s |
 | | Station lost, factory reset, update | Future dropped, socket aborted, memory freed |
 | Exchange | Record larger than the buffer, key update | Connection ended with an error |
@@ -154,6 +150,6 @@ The release image includes TLS from now on, with the limit already set for it, 1
 
 ## Risks
 
-- **Time on the processor (A16, A18).** Core 0 also stores settings. With D1b the longest step is one signature, about 0.2 s for P-384 by estimate. The key exchange on P-256 is another. If one step keeps it more than 500 ms on the board, that computation is cut in parts.
-- **The protocol copy is ours to maintain.** It is small, and has a hostile server among its tests (1.5), one that encrypts correctly: random bytes alone never pass the decryption. Fixes published by `embedded-tls` are read at each release of Nova.
+- **Time on the processor.** Known now (A16): up to 0.83 s without the page, MQTT or a write of the settings, at each opening with P-384.
+- **The next version of `embedded-tls`.** Its date is not known, its interface changes, and it is larger as it stands (A26). Nova is not published with TLS before the two panics are gone, unless the owner decides otherwise.
 - **Two versions of SHA-256** in the image, as `embedded-tls` uses the older one. Accepted; included in A1.

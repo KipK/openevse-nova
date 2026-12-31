@@ -5,9 +5,9 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 ## 0. Probes and reviews
 
 - [x] 0.1 Host and link probes: chains of GitHub, buffer sizes, split messages, private authorities, image size, frames of the stack. Done 2026-12-31: facts A1 to A15, sources in `.local/probes/m6-tls-2026-12-31/`
-- [ ] 0.2 [L3] Owner, 4 MB dev board (v1.0, one core) and 16 MB dev board (v3.0): a throwaway image that opens 20 connections to GitHub Pages and 20 to a P-256 broker, and times one P-384 verification. Read the time of each cryptographic step, the painted stack, the lowest heap, the largest gap between two RAPI frames. Check: A16 and A17 filled in; a step over 500 ms opens the choice of the separate thread (Risks) before group 2
+- [x] 0.2 [L3] 4 MB dev board (v1.0, one core), throwaway image, 2026-12-31: each step timed, connections to GitHub Pages and `github.com`. A16, A17 and A23 to A26 filled in. Not done: a P-256 broker (no answer), the 16 MB board, a controller on the line; all three are in 4.1
 - [x] 0.3 Design review by a fresh `architect`. Done 2026-12-31: four high findings (A20 to A22, length of one step), all folded into D1 and D1b
-- [ ] 0.3b Second review before group 2, with the results of 0.2, D1b as built and `crates/tls-client`. Check: no open high finding
+- [ ] 0.3b Second review before group 2, with the results of 0.2 and `crates/tls-client` on the published library (1.7). Check: no open high finding
 
 ## 1. `crates/tls-verify`
 
@@ -20,6 +20,9 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 - [x] 1.4 [L1] The four authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
 - [x] 1.5 [L1] A hostile server that encrypts correctly: random, truncated, empty, repeated and reordered messages at each step, and random bytes, against the whole client. Check: no panic, one default-size run
 - [x] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code and the changes to the protocol line by line. Check: no open finding. First round 2026-12-31: no high finding, two medium (random bytes repeated by a caller, signatures refused), six low; all fixed the same day with tests (client 84, signatures 35)
+- [ ] 1.7 [L1] D1: `crates/tls-client` on `embedded-tls` 0.19.0, without the protocol copy. Kept: the verifier, the authorities, the named errors, the tests that still apply. Added: nothing sent before the proof of the key, 3 signatures at most. Check: the hostile server without certificate receives nothing; forged chain; OpenSSL; the two panics have a test marked as expected until 1.8
+- [ ] 1.8 Next published version of `embedded-tls` with #215, #220 and #243 corrected. Check: the tests of 1.7 without any expected panic; image size (A26). Needed before Nova is published with TLS
+- [ ] 1.9 Review of 1.7 by a read-only `senior-dev`. Check: no open finding
 
 ## 2. Firmware
 

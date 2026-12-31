@@ -6,7 +6,7 @@ Nova cannot open an encrypted connection. It needs one to fetch its updates from
 
 ## What Changes
 
-- One outgoing TLS 1.3 client for the whole firmware, built on a reduced and corrected copy of `embedded-tls`, with a certificate check of our own on `rustls-webpki` and small RSA and P-384 verifications.
+- One outgoing TLS 1.3 client for the whole firmware, built on the published `embedded-tls`, with a certificate check of our own on `rustls-webpki` and small RSA and P-384 verifications.
 - The server is always checked: chain, dates, name. There is no option to skip it.
 - 6 KB of reception instead of 16 KB, one connection at a time, and no TLS memory held while no connection is open.
 - The size limits of the images follow: the release image now includes TLS.

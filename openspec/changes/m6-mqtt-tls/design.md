@@ -11,7 +11,7 @@ Crates touched: `config` (option, validation), `nvs-map` (certificate sectors), 
 | C1 | A record holds at most 560 B, and the MQTT record can already be near it. A certificate does not fit | `m5-overrun-signal` task 0.2; `session-history` design |
 | C2 | The history uses the first 8 KiB of the 128 KiB data partition; the rest is free | `nvs-map/src/history.rs` |
 | C3 | The session runs `poll()` in a `select` and drops it when a publish is due | `firmware/esp32/src/mqtt.rs:886, 961` |
-| C4 | Dropping a TLS read loses nothing in our copy. Dropping `poll()` of `minimq` is not known to be safe | `crates/tls-client`, tests; `minimq` **unverified** |
+| C4 | Dropping a TLS read loses bytes with `embedded-tls` 0.19.0, and nothing with its next version (`m6-tls-client` A15, A25). Dropping `poll()` of `minimq` is not known to be safe | `crates/tls-client`, tests; `minimq` **unverified** |
 | C5 | `minimq` costs 28,896 B; built twice, for a clear and an encrypted connection, it could cost that twice | `firmware/esp32/Cargo.toml` |
 | C6 | `rustls-webpki` refuses a self-signed certificate used by the broker itself (`CaUsedAsEndEntity`). This is what one `openssl req -x509` command makes | host probe |
 | C7 | Private authorities with P-256, RSA 2048 and RSA 4096 keys are accepted, by name or by address | host probe, A10 |
