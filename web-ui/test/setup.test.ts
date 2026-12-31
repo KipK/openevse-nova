@@ -145,7 +145,7 @@ it('scenario_fresh_unit', async () => {
   expect(screen.getByText(`http://${info.hostname}.local`)).toBeTruthy();
   expect(sent('POST', restart)).toHaveLength(0);
   expect(screen.queryByRole('link', { name: 'Open in browser' })).toBeNull();
-  expect(screen.getByText(/The Wi-Fi change is already done.*within 5 minutes/)).toBeTruthy();
+  expect(screen.getByText(/The Wi-Fi change is already done.*setup network/)).toBeTruthy();
   await click(finishLabel);
   expect(sent('POST', restart)).toHaveLength(1);
   expect(screen.getByText('Restarting…')).toBeTruthy();

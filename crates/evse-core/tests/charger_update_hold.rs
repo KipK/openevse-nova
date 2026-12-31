@@ -282,11 +282,7 @@ fn scenario_sleeping_controller_after_an_update_hand_over() {
         "{:?}",
         h.status()
     );
-    assert_eq!(
-        h.ch.state(h.now).vehicle_connected,
-        Some(false),
-        "fake keeps no flag"
-    );
+    assert_eq!(h.ch.state(h.now).vehicle_connected, Some(true));
     // Every gate is open from the new run's start: the dwell runs from there.
     assert!(h.ch.state(h.now).closed.is_empty());
     h.advance(MIN_OFF_MS - 1);

@@ -353,7 +353,7 @@ impl FakeController {
             relay_opens_at: None,
             delay_timer_valid: false,
             delay_timer_window: false,
-            ev_flag: false,
+            ev_flag: true,
             frozen_pilot: 0,
             frozen_connected: false,
             extra_vflags: 0,

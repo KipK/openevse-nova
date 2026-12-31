@@ -107,6 +107,24 @@ describe('6.1 Charge layout', () => {
     expect(document.querySelector('.banner')?.classList.contains('success')).toBe(true);
   });
 
+  it('scenario_vehicle_shown_in_every_state', async () => {
+    await start('paused_user_pause');
+    const badge = () => document.querySelector('.status-card .plug')?.textContent ?? null;
+    for (const [name, change, expected] of [
+      ['paused_user_pause', { vehicle_connected: true }, 'Plugged in'],
+      ['paused_user_pause', { vehicle_connected: false }, 'Unplugged'],
+      ['paused_user_pause', { vehicle_connected: true, mode: 'off' }, 'Plugged in'],
+      ['paused_user_pause', { vehicle_connected: null }, null],
+      ['charging', {}, 'Plugged in'],
+      ['status_disconnected', {}, null],
+    ] as const) {
+      await send(name, snapshot => { Object.assign(snapshot, change); });
+      expect(badge(), `${name} ${JSON.stringify(change)}`).toBe(expected);
+    }
+    await send('link_down');
+    expect(badge()).toBeNull();
+  });
+
   it('keeps the binding reason first and counts the remaining notices', async () => {
     await start('cableLimited');
     await send('cableLimited', snapshot => { snapshot.warnings = ['clock_jump', 'last_update_failed']; });
@@ -1011,7 +1029,6 @@ describe('6.4 Charge details', () => {
     expect(row(panel.getByText('Voltage')).textContent).toMatch(/\d+ V/);
     expect(row(panel.getByText('Allowed maximum')).textContent).toContain('13 A');
     expect(row(panel.getByText('Chosen limit')).textContent).toContain('16 A');
-    expect(panel.getByText('Vehicle connected')).toBeTruthy();
     expect(panel.getByText('Fault')).toBeTruthy();
   });
 

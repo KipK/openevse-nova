@@ -174,6 +174,8 @@
   // The state block is a gauge, in the colour of the state, with a large icon behind the text.
   const live = $derived(health.layer === 'charger' ? snapshot : null);
   const filled = $derived(live && progress(live));
+  // Nothing while it is not known, or where the title says it: "connected" and "disconnected".
+  const plugged = $derived(statusKey.endsWith('connected') ? null : live?.vehicle_connected ?? null);
   const tone = $derived(health.layer === 'browser' ? 'old' : health.banner?.level ?? stateTone(snapshot!, hindered));
 
   function feedback(control: ControlState): string {
@@ -217,6 +219,7 @@
         {#if filled.mark !== null}<div class="fill mark" style:width={`${filled.mark}%`}></div>{/if}
       {/if}
       <div class="scene"><Icon name={scene(live)} /></div>
+      {#if plugged !== null}<span class="plug">{t(`charge.plugged.${plugged}`)}</span>{/if}
       <div aria-live="polite">
         <h2>
           {#if liveCharge}
@@ -419,6 +422,7 @@
   .old .scene { opacity: .1; }
   :global([data-theme='dark']) .accent .scene { opacity: .1; }
   .bare .scene { inset-block-start: 55%; }
+  .plug { float: inline-end; padding: 0 8px; border: 1px solid; border-radius: 9px; font-size: .8rem; }
   .status-symbol { display: inline-block; font-size: .62em; vertical-align: .16em; margin-inline-end: .15em; }
   h2 {
     max-width: 18ch;

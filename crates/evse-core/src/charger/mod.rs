@@ -376,7 +376,7 @@ impl Charger {
         // 1. Link up, a fresh state, and nothing but a gate (its dwell included) holds the
         // pause: no user pause, mode Off or pending resume.
         let gate_pause = self.link.health() == Health::Up
-            && self.status(self.now_ms)
+            && self.run_status(self.now_ms)
                 == ChargeStatus::Paused {
                     cause: PauseCause::Gate,
                 };
@@ -2355,9 +2355,24 @@ impl Charger {
         }
     }
 
+    /// The status to publish: [`Self::run_status`], except that a pause which only waits to wake
+    /// the controller, with the vehicle gone, is a free charger (change `m5-plug-visible`, D1).
+    fn status(&self, now_ms: u64) -> ChargeStatus {
+        match self.run_status(now_ms) {
+            ChargeStatus::Paused {
+                cause: PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming,
+            } if self.resolution.closed.is_empty()
+                && self.vehicle_connected(now_ms) == Some(false) =>
+            {
+                ChargeStatus::Disconnected
+            }
+            status => status,
+        }
+    }
+
     /// D5/D9 status mapping. Unknown before the first resync, while the link is down and
     /// on a state reading older than its maximum age.
-    fn status(&self, now_ms: u64) -> ChargeStatus {
+    fn run_status(&self, now_ms: u64) -> ChargeStatus {
         let snap = self.link.snapshot();
         if snap.sync_generation == 0 || self.link.health() == Health::Down {
             return ChargeStatus::Unknown;

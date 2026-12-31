@@ -17,6 +17,7 @@ fn inputs(status: ChargeStatus) -> Inputs {
     Inputs {
         status,
         controller_fault: false,
+        vehicle: None,
         state_age_ms: 0,
         network: Network::Connected,
         // Off at rest, as most scenarios say.
@@ -122,6 +123,61 @@ fn scenario_failed_self_test() {
 fn scenario_pause_with_a_vehicle() {
     let waiting = StatusLed::new().update(0, &inputs(PAUSED));
     assert_eq!(waiting, steady(Colour::Violet, 40));
+}
+
+fn paused(cause: PauseCause, vehicle: Option<bool>) -> Inputs {
+    Inputs {
+        vehicle,
+        ..inputs(ChargeStatus::Paused { cause })
+    }
+}
+
+#[test]
+fn scenario_unplugged_while_the_light_rests() {
+    let mut led = StatusLed::new();
+    let limit_reached = paused(PauseCause::Gate, Some(true));
+    led.update(0, &limit_reached);
+    assert_eq!(led.update(100_000, &limit_reached).brightness_pct, 0);
+    let unplugged = paused(PauseCause::Gate, Some(false));
+    assert_eq!(led.update(100_250, &unplugged), steady(Colour::Violet, 40));
+    let free = Inputs {
+        vehicle: Some(false),
+        ..inputs(ChargeStatus::Disconnected)
+    };
+    assert_eq!(led.update(110_000, &free), steady(Colour::Green, 40));
+    assert_eq!(led.update(170_000, &free).brightness_pct, 0);
+}
+
+#[test]
+fn scenario_unplugged_in_mode_off() {
+    for cause in [PauseCause::ModeOff, PauseCause::UserPause] {
+        let mut led = StatusLed::new();
+        let plugged = paused(cause, Some(true));
+        led.update(0, &plugged);
+        assert_eq!(led.update(100_000, &plugged).brightness_pct, 0);
+        let unplugged = paused(cause, Some(false));
+        let shown = led.update(100_250, &unplugged);
+        assert_eq!(shown, steady(Colour::Violet, 40), "{cause:?}");
+        // And back, with the same colour again.
+        assert_eq!(led.update(200_000, &unplugged).brightness_pct, 0);
+        assert_eq!(led.update(200_250, &plugged).brightness_pct, 40);
+    }
+}
+
+#[test]
+fn scenario_presence_lost_for_a_moment() {
+    let mut led = StatusLed::new();
+    let plugged = paused(PauseCause::Gate, Some(true));
+    led.update(0, &plugged);
+    assert_eq!(led.update(100_000, &plugged).brightness_pct, 0);
+    for t in [100_250, 100_500] {
+        let unknown = led.update(t, &paused(PauseCause::Gate, None));
+        assert_eq!(
+            (unknown.colour, unknown.brightness_pct),
+            (Colour::Violet, 0)
+        );
+    }
+    assert_eq!(led.update(100_750, &plugged).brightness_pct, 0);
 }
 
 fn on(network: Network, status: ChargeStatus) -> Inputs {
@@ -432,17 +488,21 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
     let flags = (
         any::<bool>(),
         any::<bool>(),
+        any::<Option<bool>>(),
         prop::option::weighted(0.2, stage),
     );
     (any_status(), flags, age, any_network(), any_settings()).prop_map(
-        |(status, (controller_fault, wake, recovery), state_age_ms, network, settings)| Inputs {
-            status,
-            controller_fault,
-            state_age_ms,
-            network,
-            settings,
-            wake,
-            recovery,
+        |(status, (controller_fault, wake, vehicle, recovery), state_age_ms, network, settings)| {
+            Inputs {
+                status,
+                controller_fault,
+                vehicle,
+                state_age_ms,
+                network,
+                settings,
+                wake,
+                recovery,
+            }
         },
     )
 }
@@ -486,7 +546,7 @@ proptest! {
         prop_assert!(shown.rgb(tick)[0] >= 25);
     }
 
-    /// Without a new colour, a wake, a new setting or a fault, the light is at the rest brightness
+    /// Without a new colour, a move of the plug, a wake, a new setting or a fault, the light is at the rest brightness
     /// once the delay has passed, and at the normal one before; the network has no say.
     #[test]
     fn the_light_rests_after_the_delay(
@@ -499,13 +559,18 @@ proptest! {
         let mut inputs = first;
         let mut since = now;
         let mut last = (led.update(now, &inputs).colour, inputs.settings);
+        let known = |i: &Inputs| i.vehicle.filter(|_| i.state_age_ms <= 1_000);
+        let mut plug = known(&inputs);
         for (dt, change, network) in steps {
             now = now.saturating_add(dt);
             inputs = change.unwrap_or(Inputs { wake: false, ..inputs });
             inputs.network = network;
             let shown = led.update(now, &inputs);
             let fault = shown.colour == Colour::Red;
-            if inputs.wake || inputs.recovery.is_some() || fault || last != (shown.colour, inputs.settings) {
+            let new_plug = known(&inputs).or(plug);
+            let moved = plug.is_some() && new_plug != plug;
+            plug = new_plug;
+            if inputs.wake || inputs.recovery.is_some() || fault || moved || last != (shown.colour, inputs.settings) {
                 since = now;
             }
             last = (shown.colour, inputs.settings);

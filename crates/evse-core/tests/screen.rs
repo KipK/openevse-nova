@@ -1085,6 +1085,7 @@ fn light(inputs: &Inputs) -> status_led::Inputs {
     status_led::Inputs {
         status: inputs.facts.status,
         controller_fault: inputs.facts.controller_fault(),
+        vehicle: inputs.facts.vehicle,
         state_age_ms: inputs.state_age_ms,
         network: Network::Connected,
         settings: Settings::default(),

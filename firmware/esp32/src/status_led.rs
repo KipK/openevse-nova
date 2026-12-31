@@ -201,6 +201,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
     let light = Inputs {
         status: facts.status,
         controller_fault: facts.controller_fault(),
+        vehicle: facts.vehicle,
         state_age_ms,
         network,
         settings,

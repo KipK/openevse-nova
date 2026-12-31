@@ -2496,7 +2496,7 @@ fn scenario_sleep_after_a_wake_and_a_lost_pause() {
     h.advance(1);
     let at = h.ctl.at_line();
     assert!(
-        String::from_utf8_lossy(&at).contains(" 0000^"),
+        String::from_utf8_lossy(&at).contains(" 0100^"),
         "relay open"
     );
     h.inject(&at);

@@ -346,6 +346,7 @@ fn a_vehicle_gone_by_the_new_reading_is_no_obstacle() {
     let mut h = idle_with(false, |c| {
         c.state = 0x02;
         c.awake_state = 0x02;
+        c.ev_flag = false;
     });
     show(&mut h, 0x01, false, false);
     assert_eq!(submit(&mut h, ON), Ok(()));

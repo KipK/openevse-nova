@@ -139,10 +139,6 @@
     </div>
   {/each}
   <div class:historical={health.layer === 'browser'}>
-    <dt>{t('charge.status.connected')}</dt>
-    <dd>{state?.vehicle_connected == null ? missing : t(state.vehicle_connected ? 'details.yes' : 'details.no')}</dd>
-  </div>
-  <div class:historical={health.layer === 'browser'}>
     <dt>{t('charge.level.fault')}</dt>
     <dd>{state?.status.fault_state == null ? missing : faultText(state.status.fault_state)}</dd>
   </div>

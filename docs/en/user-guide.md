@@ -81,7 +81,7 @@ Anyone on your Wi-Fi can start or stop charging, unless [a badge is required](ba
 
 ![The Charging screen: power on a green block filled with the car’s battery, allowed maximum, battery, energy, time, mode and the Pause button](../images/en/charging.png)
 
-The top of the screen says what is happening, for example **No vehicle connected**, **Vehicle connected**, **Charging now** or **Charging paused**.
+The top of the screen says what is happening, for example **No vehicle connected**, **Vehicle connected**, **Charging now** or **Charging paused**. A badge, **Plugged in** or **Unplugged**, tells about the car in the other cases.
 
 During a charge, this block fills like a gauge: with your car’s battery, or else with what a charging limit has used. The dashed line marks the battery level where the charge stops. Without either, the block is one plain colour.
 
@@ -117,7 +117,7 @@ Some chargers have a colour light on their Wi-Fi board; others have none. The co
 
 At power-on, the light shows red, green and blue in turn: this is a test.
 
-When nothing changes, the light rests: after 1 minute it dims, unless you chose otherwise. A change, a warning or a fault brings it back; red stays on during a fault. A short press on the charger's button may also wake it, but **it also pauses or resumes charging** (except in **Off**).
+When nothing changes, the light rests: after 1 minute it dims, unless you chose otherwise. A change, a warning, a fault, or a car plugged in or unplugged brings it back; red stays on during a fault. A short press on the charger's button may also wake it, but **it also pauses or resumes charging** (except in **Off**).
 
 To change the brightness and the delay before rest, open **Settings** > **Light and screen**. It asks for the [installer password](installation.md#the-installer-password), unless the page was opened.
 

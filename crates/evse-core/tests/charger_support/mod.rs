@@ -1387,12 +1387,13 @@ impl ChargerHarness {
                 }
             };
         let status = self.ch.state(self.now).status;
-        // Mode Off hides whose pause it is.
+        // Mode Off hides whose pause it is. A sleep shown as a free charger is Nova's pause too.
         let nova_pause = matches!(
             status,
-            ChargeStatus::Paused {
-                cause: PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming
-            }
+            ChargeStatus::Disconnected
+                | ChargeStatus::Paused {
+                    cause: PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming
+                }
         );
         if reading.value == 0xFE {
             if nova_pause {

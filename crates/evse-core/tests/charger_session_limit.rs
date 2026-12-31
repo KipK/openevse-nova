@@ -94,6 +94,44 @@ fn plug_in(house: &mut House) {
     run_until(house, 15_000, |house| vehicle(house) == Some(true));
 }
 
+/// Spec `charge-control`, "Unplugged after a reached limit" (change `m5-plug-visible`).
+#[test]
+fn scenario_unplugged_after_a_reached_limit() {
+    let mut house = charging();
+    set(&mut house, EnergyWh(1_000));
+    run_until_reached(&mut house, 600_000);
+    house.run(60_000);
+    assert_eq!(house.h.status(), BY_GATE);
+    unplug(&mut house);
+    run_until(&mut house, 1_000, |house| {
+        house.h.status() == ChargeStatus::Disconnected
+    });
+    // Before the controller wakes: Nova still holds its own pause, and hands it over.
+    assert_eq!(house.h.ctl.state, 0xFE);
+    assert!(house.h.ch.own_pause_to_hand_over());
+    // A car plugged in again before the end of that pause is a paused car.
+    plug_in(&mut house);
+    if house.h.ctl.state == 0xFE {
+        assert!(matches!(house.h.status(), ChargeStatus::Paused { .. }));
+    }
+}
+
+/// Spec `charge-control`, "Unplugged in mode Off or during a user pause".
+#[test]
+fn scenario_unplugged_during_a_chosen_pause() {
+    for (command, status) in [
+        (Command::Pause, BY_USER),
+        (Command::SetMode(Mode::Off), by_nova(PauseCause::ModeOff)),
+    ] {
+        let mut house = charging();
+        house.command(command);
+        house.run(60_000);
+        unplug(&mut house);
+        house.run(1_000);
+        assert_eq!(house.h.status(), status);
+    }
+}
+
 // ---- One session limit at a time ----------------------------------------------------------------
 
 #[test]

@@ -133,7 +133,9 @@ pub struct Inputs {
     pub status: ChargeStatus,
     /// The gate `controller_fault` is closed.
     pub controller_fault: bool,
-    /// Age of the published state that the two fields above come from.
+    /// Whether a vehicle is plugged in, `None` when unknown.
+    pub vehicle: Option<bool>,
+    /// Age of the published state that the three fields above come from.
     pub state_age_ms: u64,
     pub network: Network,
     pub settings: Settings,
@@ -176,6 +178,8 @@ impl Output {
 pub struct StatusLed {
     /// The colour and the settings of the last update.
     last: Option<(Colour, Settings)>,
+    /// The last known presence of a vehicle.
+    vehicle: Option<bool>,
     /// When the delay before rest started.
     since_ms: u64,
     /// The recovery stage of the last update, and the updates since it began, modulo 8.
@@ -187,6 +191,7 @@ impl StatusLed {
     pub const fn new() -> StatusLed {
         StatusLed {
             last: None,
+            vehicle: None,
             since_ms: 0,
             recovery: None,
             recovery_tick: 0,
@@ -195,17 +200,23 @@ impl StatusLed {
 
     /// `now_ms` is a monotonic time. Called once every [`TICK_MS`].
     pub fn update(&mut self, now_ms: u64, inputs: &Inputs) -> Output {
-        let colour = if inputs.state_age_ms > STATE_MAX_AGE_MS {
+        let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
+        let colour = if stale {
             Colour::White
         } else {
             colour(inputs.status, inputs.controller_fault)
         };
+        // An unknown presence between two equal ones is no move of the plug.
+        let vehicle = inputs.vehicle.filter(|_| !stale).or(self.vehicle);
+        let plug_moved = self.vehicle.is_some() && vehicle != self.vehicle;
+        self.vehicle = vehicle;
         let settings = inputs.settings;
         let fault = colour == Colour::Red;
         // Not the network, and not the blinking: a lost network must not light up all night.
         if inputs.wake
             || inputs.recovery.is_some()
             || fault
+            || plug_moved
             || self.last != Some((colour, settings))
         {
             self.since_ms = now_ms;

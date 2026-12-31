@@ -81,7 +81,7 @@ Toute personne sur votre Wi-Fi peut démarrer ou arrêter la charge, sauf si [un
 
 ![L’écran Charge : puissance sur un bloc vert rempli selon la batterie de la voiture, maximum autorisé, batterie, énergie, durée, mode et bouton Mettre en pause](../images/fr/charging.png)
 
-Le haut de l’écran indique si la voiture est branchée, en charge ou en pause.
+Le haut de l’écran indique si la voiture est branchée, en charge ou en pause. Pendant une charge, une pause ou un arrêt, une étiquette **Branché** ou **Débranché** indique où en est la voiture.
 
 Pendant la charge, ce bloc se remplit comme une jauge : selon la batterie de votre voiture, ou sinon selon ce qu’une limite de charge a déjà utilisé. Le trait en pointillés marque le niveau de batterie où la charge s’arrête. Sans l’un ni l’autre, le bloc garde une couleur unie.
 
@@ -117,7 +117,7 @@ Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en 
 
 À la mise sous tension, le voyant s’allume en rouge, vert puis bleu : c’est un test.
 
-Quand rien ne change, le voyant se repose : au bout d’une minute il baisse, sauf si vous avez choisi autrement. Un changement, un avertissement ou un défaut le rallume ; il reste rouge pendant tout un défaut. Un appui court sur le bouton de la borne peut aussi le réveiller, mais **il met aussi la charge en pause ou la reprend** (sauf en **Arrêt**).
+Quand rien ne change, le voyant se repose : au bout d’une minute il baisse, sauf si vous avez choisi autrement. Un changement, un avertissement, un défaut, ou une voiture branchée ou débranchée le rallume ; il reste rouge pendant tout un défaut. Un appui court sur le bouton de la borne peut aussi le réveiller, mais **il met aussi la charge en pause ou la reprend** (sauf en **Arrêt**).
 
 Pour changer la luminosité et le délai avant le repos, ouvrez **Réglages** > **Voyant et écran**. La page demande le [mot de passe installateur](installation.md#le-mot-de-passe-installateur), sauf si elle a été ouverte.
 
