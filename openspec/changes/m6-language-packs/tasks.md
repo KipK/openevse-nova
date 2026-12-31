@@ -14,14 +14,16 @@ Starts once `m6-tls-client` and `m6-github-update` are on `main`.
 - [ ] 1.2 `es`, `it`, `pt`: translation and second reading. Check: 1.1 passes without a missing text
 - [ ] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech
 - [ ] 1.4 `zh`, `ja`, `ko`: same. Check: same
-- [ ] 1.5 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed
+- [ ] 1.5 [L1] Words of the two-line screen in `es`, `de`, `cs`, `nl`, `it`, `pt`: tables of `evse-core`, 16 columns, ASCII. Check: every state, cause and extreme value in the eight languages; each short word read again by a fresh agent beside the screen it stands for
+- [ ] 1.6 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed
 
 ## 2. API and storage
 
 - [ ] 2.1 [L1] Area of the packs in `nvs-map`: sectors 2 to 29. Check: malformed tables, overlap with the history or another partition, both flash sizes
 - [ ] 2.2 [L1] Format of a place, choice of the free one, order of the writes. Check: power cut simulated after each operation, damaged byte, two packs of one language
 - [ ] 2.3 [L1] Routes, codes, address, hourly bound, errors, `info`, `openapi.yaml`. Check: scenarios of `local-api` and "Writes are bounded"; random codes never give another address
-- [ ] 2.4 [L1] Refresh after an update as a state machine. Check: scenarios of "Languages follow an update of Nova"
+- [ ] 2.4 [L1] Language of the screen in `config` and the `display-text` resource, `openapi.yaml`. Check: records of earlier images read the same, `ja` refused, unknown value read as the controller
+- [ ] 2.5 [L1] Refresh after an update as a state machine. Check: scenarios of "Languages follow an update of Nova"
 
 ## 3. Firmware
 
@@ -36,7 +38,8 @@ Starts once `m6-tls-client` and `m6-github-update` are on `main`.
 - [ ] 4.2 [L1] Settings: list, add, remove, update, three kept, failures. Check: its scenarios, keyboard and 320 px
 - [ ] 4.3 [L1] Way out by the browser. Check: its scenarios
 - [ ] 4.4 [L1] Offer at the end of the setup. Check: its scenarios
-- [ ] 4.5 [L1] Existing tests in French read the pack; layout tests of Charge in the eleven languages, one theme. Check: Chromium green, time of the job noted
+- [ ] 4.5 [L1] Light and screen: the eight languages, the one proposed, the sentence for Chinese, Japanese and Korean. Check: its scenarios
+- [ ] 4.6 [L1] Existing tests in French read the pack; layout tests of Charge in the eleven languages, one theme. Check: Chromium green, time of the job noted
 
 ## 5. Publication
 
@@ -47,10 +50,11 @@ Starts once `m6-tls-client` and `m6-github-update` are on `main`.
 - [ ] 6.1 [L2] Local site: add, replace, remove, fourth language, too large, 404, silent site, client gone, restart. Check: scenarios of `language-packs`; history unchanged
 - [ ] 6.2 [L2] During a charge: Off, RAPI gap, encrypted and plain MQTT, update asked meanwhile. Check: bounds of "A language never holds up the charger"
 - [ ] 6.3 [L2] Update from one version to the next with and without the site, factory reset. Check: scenarios
+- [ ] 6.4 [L2] Screen in German and Spanish on the simulator, without a pack. Check: lines read from the simulator
 
 ## 7. Guides
 
-- [ ] 7.1 Both guides: add a language, charger without Internet; the README names the languages. Check: links and help tests
+- [ ] 7.1 Both guides: add a language, charger without Internet, languages of the screen; the README names the languages. Check: links and help tests
 - [ ] 7.2 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 8. Hardware, owner

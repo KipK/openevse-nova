@@ -94,3 +94,26 @@ The page SHALL load at most two assets, served from the firmware image. The imag
 #### Scenario: Setup without internet
 - **WHEN** a phone joined to the provisioning access point opens `http://192.168.4.1/`
 - **THEN** the UI loads completely with no request to any other host
+
+### Requirement: Screen text setting
+The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, or Nova in one of the eight languages that this screen can show, whatever the language of the page. When Nova is chosen to write it, the page SHALL propose the page's language, or English when the page is in Chinese, Japanese or Korean, and SHALL say then that the screen cannot show these characters. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, and SHALL NOT store what was typed for the light. When Nova writes the screen, the page SHALL offer whether it goes off at rest, on by default.
+
+#### Scenario: Nothing chosen yet
+- **WHEN** the installer opens the page on a unit where nothing was chosen
+- **THEN** the charger's own text is selected
+
+#### Scenario: Turned on
+- **WHEN** the installer chooses French and saves
+- **THEN** the document sent is {"display_text": "fr", "off_at_rest": true} and the page does not ask for a restart
+
+#### Scenario: Screen stays lit
+- **WHEN** Nova writes the screen, the installer unticks "Turn the screen off at rest" and saves
+- **THEN** the document sent has `off_at_rest` false; with the charger's own text this choice is not offered
+
+#### Scenario: Page in German
+- **WHEN** the page is in German and the installer chooses that Nova writes the screen
+- **THEN** German is proposed
+
+#### Scenario: Page in Japanese
+- **WHEN** the page is in Japanese and the installer chooses that Nova writes the screen
+- **THEN** English is proposed, Japanese is not in the list, and the page says why

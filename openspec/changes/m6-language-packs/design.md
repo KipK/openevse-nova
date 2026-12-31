@@ -2,9 +2,9 @@
 
 ## Context
 
-Direction of the owner since 2026-12-15: English in the image, other languages as packs in the data partition. On 2026-12-31: the ten languages, English at the start, and the download by the charger once TLS is there. This change starts after `m6-tls-client` and `m6-github-update` are merged.
+Direction of the owner since 2026-12-15: English in the image, other languages as packs in the data partition. On 2026-12-31: the ten languages, English at the start, three kept at a time, European Portuguese and simplified Chinese, the download by the charger once TLS is there, and the two-line screen translated too, in English where its characters are missing. This change starts after `m6-tls-client` and `m6-github-update` are merged.
 
-Crates touched: `api` (codes, routes, admission, format of a place, tested on the host), `nvs-map` (area in the partition), `firmware/esp32` (download, flash, serving), web UI, publication workflow.
+Crates touched: `api` (codes, routes, admission, format of a place, tested on the host), `nvs-map` (area in the partition), `evse-core` (words of the screen), `config` (choice of its language), `firmware/esp32` (download, flash, serving), web UI, publication workflow.
 
 ## Facts
 
@@ -20,6 +20,7 @@ Crates touched: `api` (codes, routes, admission, format of a place, tested on th
 | L8 | Pages lets any page read its files and serves ranges | `m6-github-update` B2, B3 |
 | L9 | A phone on the setup network has no Internet, but the charger has it once it joined the home Wi-Fi | `web-ui`, setup |
 | L10 | A pack of an Asian language weighs more per character in UTF-8, with fewer characters. Its size is not measured yet | task 0.2 |
+| L11 | The screen has 16 columns, and Nova sends it printable ASCII only. Its words are 30 short texts per language in static tables of `evse-core`; six more languages are about 4 KB | `crates/evse-core/src/screen.rs`, estimate |
 
 ## Decisions
 
@@ -69,6 +70,14 @@ The files are translated from the English and the French texts, then read again 
 
 Labels must fit: the layout tests of the Charge screen run in each language.
 
+### D9. The two-line screen
+
+Its words stay in the image, for the eight languages in Latin letters: English, French, and Spanish, German, Czech, Dutch, Italian, Portuguese. They do not depend on a pack, so the screen keeps its language without Internet, after an update and with any three packs. Accents are dropped, German uses `ae`, `oe`, `ue`. Every language but English writes a decimal comma.
+
+The choice stays apart from the page's: the screen is one for the house, the page is each browser's. The page only proposes its own language, or English for Chinese, Japanese and Korean, which are not in the list.
+
+*Rejected*: the words in the packs. The charger does not unpack them, so a second, plain part would be needed, and a removed pack would change the screen, to save 4 KB.
+
 ## Failure modes
 
 | Step | Event | Result |
@@ -85,6 +94,7 @@ Labels must fit: the layout tests of the Charge screen run in each language.
 | | Write failed three times | 500 `storage_failed`, place left empty |
 | | No usable data partition | 503 `storage_unavailable`, English only |
 | Page | Pack missing, damaged, or not an object of texts | English, and Settings still offers to add it |
+| Screen | Choice of a newer image that this one does not know | The controller's own text, as today |
 | Reset | Factory reset | Languages stay: they hold nothing personal, and the next setup can use them |
 | Update | Old pack, no Internet | Old texts, English for the new ones |
 
