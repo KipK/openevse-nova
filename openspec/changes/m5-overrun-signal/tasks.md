@@ -56,7 +56,7 @@ Run by hand while no other suite runs on the machine.
 - [x] 6.3 [L2] Failures: retained `ON` at a broker restart ignored with "use retained values" on, Nova restarted while the signal is on, meter lost with the fallback `min` and the wait after the pause, source set to null, a broker that refuses the signal topic only. Check: signal off or kept as the `grid-measurement` delta says, the session and the readings kept in the last case, no flash operation from the signal (S7). Done; the null is the HTTP one, in `test_http_inputs.py`, `unavailable` the MQTT one.
 - [x] 6.4 [L2] `test_http_inputs.py`: signal over HTTP with MQTT disabled, and mixed with a reading over MQTT. Check: same times as 6.1. Done: `test_http_inputs.py`, 23 passed.
 - [x] 6.5 [L2] Settings stored, power cycle, settings read back; upgrade of a unit with eight topics. Check: nothing rewritten, `test_config_storage.py` and `test_api_routes.py` pass. Done: read back after a chip reset; `nvs` byte-identical after 45 s; 3 and 19 passed. `test_shedding.py`: 39 of 40 passed in the full run, the last one read the state a moment before it was published; fixed, and the 8 scenarios of the signal pass.
-- [ ] 6.6 [L1] `tools/check.sh` on the final tree. Check: passes, sizes noted here, findings of the reviews of groups 2 and 3 closed.
+- [x] 6.6 [L1] `tools/check.sh` on the final tree. Check: passes, sizes noted here, findings of the reviews of groups 2 and 3 closed. Done: all areas pass; release esp32 1,407,824 B (+5,088 B over `main`, 15,040 B left), test esp32s3 1,459,344 B, UI 131,052 B; final safety review GO, its two low findings written into the spec and the design.
 
 ## 7. Owner checks
 
