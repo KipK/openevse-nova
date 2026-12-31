@@ -66,12 +66,14 @@ The session goes on owning its socket. With the option on, `tls::Memory` replace
 | | Bytes |
 |---|---:|
 | Reception and emission of TLS | 7,168 |
-| State of the connection | 1,272 |
+| State of the connection | 1,296 |
 | More TCP reception, 1,024 to 2,048 | 1,024 |
-| **While connected** | **9,464** |
-| More, during the handshake: rest of the future, certificate | 4,296 at most |
+| **While connected** | **9,488** |
+| More, during the handshake: its box, the stored certificate | 3,824 at most |
 
-From C8 and the 544 B of A2, about 65,300 B would stay free with one page open. `m6-ap-memory` gives about 15,000 B back while the access point is off: about 80,000 B, above the limit of 73,728 B, which therefore stays. The owner accepted 65,536 B if the board shows less (2026-12-31). An update frees all of it first, as today.
+From C8 and the static RAM of A2, about 65,000 B would stay free with one page open. `m6-ap-memory` gives about 15,000 B back while the access point is off: about 80,000 B, above the limit of 73,728 B, which therefore stays. The owner accepted 65,536 B if the board shows less (2026-12-31). An update frees all of it first, as today.
+
+MQTT holds this memory for as long as it is connected. It therefore takes it only if the HTTP floor, `CACHE_HTTP_HEADROOM` and the blocks of the access point (`m6-ap-memory`) stay free beside it: a page can then always be opened to give an Off, and the access point can always start.
 
 ## Failure modes
 
@@ -82,7 +84,8 @@ From C8 and the 544 B of A2, about 65,300 B would stay free with one page open. 
 | | Write error | 503, the old one stays |
 | Connection | Certificate refused | `tls_certificate`, next try after 60 s |
 | | TLS 1.2 broker, no common algorithm | `tls_handshake`, next try after 60 s |
-| | Clear port with the option on, or the reverse | An error, usual delay |
+| | Server silent (`timeout`), clear port with the option on, or the reverse | An error, usual delay: 2 s doubling to 60 s, back to 2 s only after a session of 60 s |
+| | Handshake accepted, then closed by the broker | The same: never faster than the usual delay, since each opening may delay an Off |
 | | No clock | `clock_not_set`, tried again when the clock is set |
 | | Not enough memory, or `busy` | `no_memory`, usual delay |
 | | Badge reader in a transfer, or an Off, during the handshake | As in `m6-tls-client` D7 and D1b |

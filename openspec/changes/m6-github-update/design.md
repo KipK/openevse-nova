@@ -57,7 +57,7 @@ A phone may give up on a request without an answer for a minute. The page theref
 
 `Range: bytes=n-n+4095` on one connection kept open. One range is one flash sector. Accepted: status 206, `Content-Range` with the expected start and an unchanged total, `Content-Length` equal to the range, no `Transfer-Encoding` nor `Content-Encoding`. Anything else ends the update. Header lines are read one at a time in 256 B, 4,096 B in all; other lines are skipped.
 
-A cut resumes at the next sector over a new connection. Three cuts in a row without a new sector end the update. Bounds: 10 s for a read, which returns once a whole record is there, 5 s for a request to leave, 300 s in all. Each cut, a refused box of the handshake included, ends the connection and aborts the socket; the next one uses the same memory. The connection is not closed at the end, only aborted: the whole answer is there.
+A cut resumes at the next sector over a new connection. Nova waits 2 s before it connects again. Three cuts in a row without a new sector end the update, and so does a cut on the tenth connection: a site that closes after each range would otherwise cause hundreds of openings, each one delaying an Off (`m6-tls-client` D1b). Bounds: 10 s for a read, which returns once a whole record is there, 5 s for a request to leave, 300 s in all. Each cut, a refused box of the handshake included, ends the connection and aborts the socket; the next one uses the same memory. The connection is not closed at the end, only aborted: the whole answer is there.
 
 ### D5. Memory
 
@@ -65,14 +65,14 @@ Figures of `m3-vehicle-data` on the classic board, MQTT given up, reserve of tod
 
 | Event streams open | Free | Reserve and work block | Left | TLS connection | Rest |
 |---|---:|---:|---:|---:|---:|
-| 1, pause proven | 82,136 | 50,784 | 31,352 | 13,760 | 17,592 |
-| 2, pause proven | 75,384 | 50,784 | 24,600 | 13,760 | 10,840 |
-| 1, not proven | 82,136 | 63,072 | 19,064 | 13,760 | 5,304 |
-| 2, not proven | 75,384 | 63,072 | 12,312 | 13,760 | refused, `busy` |
+| 1, pause proven | 82,136 | 50,784 | 31,352 | 13,312 | 18,040 |
+| 2, pause proven | 75,384 | 50,784 | 24,600 | 13,312 | 11,288 |
+| 1, not proven | 82,136 | 63,072 | 19,064 | 13,312 | 5,752 |
+| 2, not proven | 75,384 | 63,072 | 12,312 | 13,312 | refused, `busy` |
 
 `m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The study could not promise two streams. Ranges make it possible while the pause is proven. To be confirmed in 4.2.
 
-The box of the handshake, about 2,250 B of the 13,760, is freed before the next sector. At a reconnection it may be taken from the reserve of the update, never from the HTTP floor.
+The box of the handshake, 1,776 B of the 13,312, is freed before the next sector. The admission counts it too, so that a reconnection does not take it from the reserve that stores an Off quickly.
 
 ### D6. What makes an image trusted
 
@@ -107,6 +107,8 @@ Test images only: `POST /debug/update-site {"address","port","authority"}` sends
 | | Not Nova, other chip, other version | 422 `invalid_image`; nothing erased, the descriptor is in the first 4,096 B |
 | Next ranges | Cut, silence, no memory for the handshake | Resumed at the next sector with the same memory; after three in a row without a sector, 502 with the reason of the last one |
 | | Empty record from the server or from someone on the path | Restart of the Wi-Fi board with `embedded-tls` 0.19.0; the previous image starts |
+| | Connection closed by the site again and again | At most 10 connections, 2 s apart, then 502 with the reason `tcp` |
+| | Network lost for more than 60 s | The access point starts. Its addresses fit in the memory left, its page may not until the update ends, 300 s at most |
 | | Total changed, wrong range | 502; the slot is partly written, the running image is not touched |
 | | Vehicle plugged in | Stays paused, the update goes on |
 | | Off by the user | Stored between two sectors, as today |

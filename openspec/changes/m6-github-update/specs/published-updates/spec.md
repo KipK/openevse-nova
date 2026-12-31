@@ -82,7 +82,7 @@ Nova SHALL ask for the image in ranges of at most 4096 B and SHALL accept only t
 - **THEN** the update ends without a switch
 
 ### Requirement: A cut resumes, within bounds
-After a lost connection Nova SHALL connect again and go on from the first sector it has not received. The update SHALL end without a switch after 3 connections in a row that brought no sector, or 300 s after its start. A connection that gives no whole record for 10 s SHALL count as lost. A reconnection SHALL take no buffer again.
+After a lost connection Nova SHALL connect again and go on from the first sector it has not received. It SHALL wait at least 2 s before each new connection. The update SHALL end without a switch after 3 connections in a row that brought no sector, after 10 connections in all, or 300 s after its start. A connection that gives no whole record for 10 s SHALL count as lost. A reconnection SHALL take no buffer again.
 
 #### Scenario: Short cut
 - **WHEN** the connection is lost once at 600,000 B of a 1,500,000 B image and the site answers again
@@ -91,6 +91,10 @@ After a lost connection Nova SHALL connect again and go on from the first sector
 #### Scenario: Page opened during the download
 - **WHEN** one more page is opened during the download, then the connection is lost once
 - **THEN** the download goes on from the same sector and completes
+
+#### Scenario: Site that closes after each answer
+- **WHEN** the site closes the connection after each range of a 1,500,000 B image
+- **THEN** Nova opens at most 10 connections, at least 2 s apart, and the update ends with 502 `download_failed` and the reason `tcp`
 
 #### Scenario: Internet lost
 - **WHEN** the connection is lost at 600,000 B and the site does not answer any more
