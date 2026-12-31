@@ -1,10 +1,12 @@
-//! The little DER that keys and signatures need. Strict: one encoding per value.
+//! The little DER that keys, signatures and certificates need. Strict: one encoding per length.
 
-pub(crate) const SEQUENCE: u8 = 0x30;
-const INTEGER: u8 = 0x02;
+pub const INTEGER: u8 = 0x02;
+pub const BIT_STRING: u8 = 0x03;
+pub const SEQUENCE: u8 = 0x30;
 
-/// Takes one element with this tag from the front of `input` and returns its content.
-pub(crate) fn read<'a>(input: &mut &'a [u8], tag: u8) -> Option<&'a [u8]> {
+/// Takes one element with this tag from the front of `input` and returns its content. When it is
+/// not there, `input` does not move.
+pub fn read<'a>(input: &mut &'a [u8], tag: u8) -> Option<&'a [u8]> {
     let [t, first, rest @ ..] = *input else {
         return None;
     };

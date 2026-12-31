@@ -1,0 +1,97 @@
+//! The chains that `kipk.github.io` and `github.com` sent on 2026-12-31 (`openssl s_client
+//! -showcerts`), replayed at that date by a server that does not hold their keys: an accepted
+//! chain ends in [`TlsError::InvalidSignature`], a refused one before.
+
+mod common;
+
+use common::certificates::Key;
+use common::Setup;
+use tls_client::{CertificateError, TlsError};
+use tls_verify::der;
+
+/// 2026-12-31 14:09 UTC.
+const FETCHED_S: u64 = 1_798_726_157;
+const ROOT_X1: &[u8] = include_bytes!("data/isrg-root-x1.der");
+const ROOT_X2: &[u8] = include_bytes!("data/isrg-root-x2.der");
+const PAGES: &[u8] = include_bytes!("data/kipk.github.io.der");
+const GITHUB: &[u8] = include_bytes!("data/github.com.der");
+
+/// The certificates that follow each other in a file.
+fn split(mut file: &[u8]) -> Vec<Vec<u8>> {
+    let mut certificates = Vec::new();
+    while !file.is_empty() {
+        let before = file;
+        der::read(&mut file, der::SEQUENCE).unwrap();
+        certificates.push(before[..before.len() - file.len()].to_vec());
+    }
+    certificates
+}
+
+fn replay(host: &str, chain: &[Vec<u8>], authorities: &[&[u8]], now_s: u64) -> (TlsError, u8) {
+    let setup = Setup {
+        host: host.into(),
+        authorities: authorities.iter().map(|der| der.to_vec()).collect(),
+        certificate: None,
+        now_s: Some(now_s),
+        chain: chain.to_vec(),
+        key: Key::p256(666),
+    };
+    let outcome = setup.run(|s| setup.answer(s));
+    (outcome.opened.unwrap_err(), outcome.signatures)
+}
+
+fn refused(error: CertificateError) -> TlsError {
+    TlsError::Certificate(error)
+}
+
+#[test]
+fn github_pages() {
+    let chain = split(PAGES);
+    assert_eq!(chain.len(), 3);
+    let yr = &chain[2][..];
+    let host = "kipk.github.io";
+    let run = |chain: &[Vec<u8>], roots: &[&[u8]]| replay(host, chain, roots, FETCHED_S);
+    // The key of the server is RSA: the proof made with a P-256 key does not even fit it.
+    let accepted = TlsError::IllegalParameter;
+    // Through the copy of Root YR signed by X1, then without needing it.
+    assert_eq!(run(&chain, &[ROOT_X1]), (accepted, 3));
+    assert_eq!(run(&chain, &[yr]), (accepted, 2));
+    assert_eq!(run(&chain[..2], &[ROOT_X1, yr]), (accepted, 2));
+    // Neither without the intermediate, nor from another authority.
+    let unknown = refused(CertificateError::UnknownAuthority);
+    assert_eq!(run(&chain[..2], &[ROOT_X1]).0, unknown);
+    assert_eq!(run(&chain, &[ROOT_X2]).0, unknown);
+
+    let run = |host, now_s| replay(host, &chain, &[ROOT_X1], now_s).0;
+    let wrong_name = refused(CertificateError::WrongName);
+    assert_eq!(run("kipk.github.io.evil.test", FETCHED_S), wrong_name);
+    assert_eq!(run("a.b.github.io", FETCHED_S), wrong_name);
+    // Valid from 2026-11-28 23:45:45 to 2027-02-26 23:45:44.
+    let (from, to) = (1_795_909_545, 1_803_685_544);
+    let (early, late) = (CertificateError::NotYetValid, CertificateError::Expired);
+    assert_eq!(run(host, from - 1), refused(early));
+    assert_eq!(run(host, from), accepted);
+    assert_eq!(run(host, to), accepted);
+    assert_eq!(run(host, to + 1), refused(late));
+}
+
+#[test]
+fn github() {
+    let chain = split(GITHUB);
+    assert_eq!(chain.len(), 4);
+    let ye = &chain[2][..];
+    let run = |chain: &[Vec<u8>], roots: &[&[u8]]| replay("github.com", chain, roots, FETCHED_S);
+    let accepted = TlsError::InvalidSignature;
+    // P-384 all along, and RSA for the last one if X1 alone is known.
+    assert_eq!(run(&chain, &[ye]), (accepted, 2));
+    assert_eq!(run(&chain, &[ROOT_X2]), (accepted, 3));
+    assert_eq!(run(&chain, &[ROOT_X1]), (accepted, 4));
+    // One bit of the last signature.
+    let mut changed = chain.clone();
+    *changed[2].last_mut().unwrap() ^= 1;
+    let wrong = refused(CertificateError::WrongSignature);
+    assert_eq!(run(&changed, &[ROOT_X2]).0, wrong);
+    let wrong_name = refused(CertificateError::WrongName);
+    let gist = replay("gist.github.com", &chain, &[ROOT_X2], FETCHED_S);
+    assert_eq!(gist, (wrong_name, 0));
+}

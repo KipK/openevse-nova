@@ -83,3 +83,74 @@ pub(crate) fn load(out: &mut [u32], bytes: &[u8]) {
         out[i / 4] |= u32::from(*byte) << (8 * (i % 4));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use rsa::BigUint;
+    use std::vec::Vec;
+
+    use super::*;
+
+    fn big(words: &[u32]) -> BigUint {
+        BigUint::from_slice(words)
+    }
+
+    /// `value` mod `n`, as long as `n`.
+    fn reduced(value: &[u32], n: &[u32]) -> Vec<u32> {
+        let bytes = (big(value) % big(n)).to_bytes_le();
+        let mut out = std::vec![0; n.len()];
+        for (i, byte) in bytes.iter().enumerate() {
+            out[i / 4] |= u32::from(*byte) << (8 * (i % 4));
+        }
+        out
+    }
+
+    /// Words where a carry is won or lost: random numbers almost never hold them.
+    fn word() -> impl Strategy<Value = u32> {
+        prop_oneof![
+            Just(0),
+            Just(1),
+            Just(0x7fff_ffff),
+            Just(0x8000_0000),
+            Just(0xffff_fffe),
+            Just(0xffff_ffff),
+            any::<u32>(),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn carries(
+            (n, a, b) in (1_usize..14).prop_flat_map(|k| (vec(word(), k), vec(word(), k), vec(word(), k))),
+            largest in any::<bool>(),
+        ) {
+            let mut n = n;
+            n[0] |= 3; // Odd, and more than one.
+            let (mut a, b) = (reduced(&a, &n), reduced(&b, &n));
+            if largest {
+                a.copy_from_slice(&n);
+                a[0] -= 1;
+            }
+            let (big_n, shift) = (big(&n), 32 * n.len());
+
+            let mut out = std::vec![0xaaaa_aaaa; n.len()];
+            mul(&mut out, &a, &b, &n, neg_inverse(n[0]));
+            prop_assert!(big(&out) < big_n);
+            prop_assert_eq!((big(&out) << shift) % &big_n, big(&a) * big(&b) % &big_n);
+
+            let mut sum = a.clone();
+            let carry = add(&mut sum, &b);
+            reduce_once(&mut sum, carry, &n);
+            prop_assert_eq!(big(&sum), (big(&a) + big(&b)) % &big_n);
+
+            let mut difference = a.clone();
+            if sub(&mut difference, &b) {
+                add(&mut difference, &n);
+            }
+            prop_assert_eq!(big(&difference), (big(&a) + &big_n - big(&b)) % &big_n);
+            prop_assert_eq!(less_than(&a, &b), big(&a) < big(&b));
+        }
+    }
+}

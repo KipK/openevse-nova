@@ -1,0 +1,365 @@
+//! Sessions against the server of OpenSSL, which shares no code with the client or its tests.
+//! Skipped, with a message, where the `openssl` program is not installed.
+
+mod common;
+
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use common::block_on;
+use tls_client::{authority, CertificateError, TlsConnection, TlsError, Trust, Verifier};
+
+const DAY_S: u64 = 86_400;
+
+fn openssl_is_missing() -> bool {
+    let missing = Command::new("openssl").arg("version").output().is_err();
+    if missing {
+        eprintln!("SKIPPED: no openssl program here");
+    }
+    missing
+}
+
+/// A directory of its own for the keys of one test, removed at the end.
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let name = format!("tls-client-{name}-{}", std::process::id());
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn openssl(&self, arguments: &str) {
+        let output = Command::new("openssl")
+            .args(arguments.split_whitespace())
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "openssl {arguments}: {errors}");
+    }
+
+    fn key(&self, name: &str, kind: &str) {
+        let kind = match kind {
+            "P-256" => "EC -pkeyopt ec_paramgen_curve:P-256",
+            "P-384" => "EC -pkeyopt ec_paramgen_curve:P-384",
+            "RSA-2048" => "RSA -pkeyopt rsa_keygen_bits:2048",
+            "RSA-4096" => "RSA -pkeyopt rsa_keygen_bits:4096",
+            _ => panic!("{kind}"),
+        };
+        self.openssl(&format!("genpkey -algorithm {kind} -out {name}.key"));
+    }
+
+    /// An authority and a server for `broker.test` and 127.0.0.1, valid for 30 days.
+    fn certificates(&self, root: &str, server: &str) {
+        let digest = |kind| match kind {
+            "P-384" => "sha384",
+            _ => "sha256",
+        };
+        let digest = digest(root);
+        self.key("root", root);
+        self.key("server", server);
+        self.openssl(&format!(
+            "req -x509 -new -key root.key -{digest} -days 3650 -subj /CN=Root -out root.pem \
+             -addext keyUsage=critical,keyCertSign"
+        ));
+        self.openssl("req -new -key server.key -subj /CN=Server -out server.csr");
+        std::fs::write(
+            self.0.join("server.ext"),
+            "subjectAltName=DNS:broker.test,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+        )
+        .unwrap();
+        self.openssl(&format!(
+            "x509 -req -in server.csr -CA root.pem -CAkey root.key -{digest} -days 30 \
+             -set_serial 2 -extfile server.ext -out server.pem"
+        ));
+        self.openssl("x509 -in root.pem -outform DER -out root.der");
+        self.openssl("x509 -in server.pem -outform DER -out server.der");
+    }
+
+    fn der(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.0.join(name)).unwrap()
+    }
+
+    /// A server that sends each line back in reverse.
+    fn serve(&self, options: &str) -> Server {
+        let mut child = Command::new("openssl")
+            .args(["s_server", "-accept", "127.0.0.1:0", "-rev"])
+            .args(["-key", "server.key", "-cert", "server.pem"])
+            .args(options.split_whitespace())
+            .current_dir(&self.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // "ACCEPT 127.0.0.1:PORT", once it listens.
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.starts_with("ACCEPT") {
+            line.clear();
+            assert_ne!(output.read_line(&mut line).unwrap(), 0, "openssl ended");
+        }
+        let port = line.trim().rsplit(':').next().unwrap().parse().unwrap();
+        // Kept open and empty, or the server could wait for its output to be read.
+        std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        Server { child, port }
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Tcp(TcpStream);
+
+impl embedded_io_async::ErrorType for Tcp {
+    type Error = Broken;
+}
+
+#[derive(Debug)]
+struct Broken;
+
+impl core::fmt::Display for Broken {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("transport")
+    }
+}
+
+impl core::error::Error for Broken {}
+
+impl embedded_io_async::Error for Broken {
+    fn kind(&self) -> embedded_io_async::ErrorKind {
+        embedded_io_async::ErrorKind::ConnectionReset
+    }
+}
+
+impl embedded_io_async::Read for Tcp {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Broken> {
+        self.0.read(buf).map_err(|error| {
+            assert_ne!(error.kind(), ErrorKind::WouldBlock, "no answer for 20 s");
+            Broken
+        })
+    }
+}
+
+impl embedded_io_async::Write for Tcp {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Broken> {
+        self.0.write(buf).map_err(|_| Broken)
+    }
+
+    async fn flush(&mut self) -> Result<(), Broken> {
+        self.0.flush().map_err(|_| Broken)
+    }
+}
+
+/// Who asks, and what it trusts.
+struct Client {
+    host: &'static str,
+    root: Option<Vec<u8>>,
+    certificate: Option<Vec<u8>>,
+    now_s: Option<u64>,
+}
+
+impl Client {
+    fn of(directory: &Directory) -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Self {
+            host: "broker.test",
+            root: Some(directory.der("root.der")),
+            certificate: None,
+            now_s: Some(now.as_secs() + 60),
+        }
+    }
+
+    /// Opens, exchanges lines of several sizes, and closes.
+    fn talk(&self, server: &Server) -> Result<(), TlsError> {
+        let socket = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let root = self.root.as_deref().map(Into::into);
+        let authorities: Vec<_> = root.iter().map(|der| authority(der).unwrap()).collect();
+        let trust = Trust {
+            authorities: &authorities,
+            certificate: self.certificate.as_deref(),
+            now_s: self.now_s,
+        };
+        let mut random = [0; 64];
+        std::fs::File::open("/dev/urandom")
+            .unwrap()
+            .read_exact(&mut random)
+            .unwrap();
+        block_on(async {
+            let mut verifier = Verifier::new(self.host, trust)?;
+            let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
+            let mut connection = TlsConnection::new(Tcp(socket), &mut reception, &mut emission);
+            connection.open(&mut verifier, &random).await?;
+            for len in [1, 5, 1002, 1003, 3000] {
+                let line: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
+                let mut left = &[&line[..], b"\n"].concat()[..];
+                while !left.is_empty() {
+                    let taken = connection.write(left).await?;
+                    left = &left[taken..];
+                }
+                connection.flush().await?;
+                let mut answer = Vec::new();
+                while answer.last() != Some(&b'\n') {
+                    let mut buf = [0; 700];
+                    let len = connection.read(&mut buf).await?;
+                    answer.extend(&buf[..len]);
+                }
+                answer.pop();
+                answer.reverse();
+                assert_eq!(answer, line);
+            }
+            connection.close().await
+        })
+        .0
+    }
+}
+
+fn refused(error: CertificateError) -> Result<(), TlsError> {
+    Err(TlsError::Certificate(error))
+}
+
+/// Every kind of authority and of server, by name and by address.
+#[test]
+fn sessions() {
+    if openssl_is_missing() {
+        return;
+    }
+    for (root, server) in [
+        ("P-256", "P-256"),
+        ("P-256", "RSA-2048"),
+        ("RSA-4096", "P-256"),
+        ("RSA-4096", "RSA-2048"),
+        ("P-384", "P-256"),
+        ("P-384", "P-384"),
+    ] {
+        let directory = Directory::new(&format!("{root}-{server}"));
+        directory.certificates(root, server);
+        let running = directory.serve("-tls1_3");
+        let mut client = Client::of(&directory);
+        assert_eq!(client.talk(&running), Ok(()), "{root} {server}");
+        client.host = "127.0.0.1";
+        assert_eq!(client.talk(&running), Ok(()), "{root} {server}");
+    }
+}
+
+#[test]
+fn refusals() {
+    if openssl_is_missing() {
+        return;
+    }
+    let (directory, other) = (Directory::new("refusals"), Directory::new("other"));
+    directory.certificates("P-256", "P-256");
+    other.certificates("P-256", "P-256");
+    let server = directory.serve("-tls1_3");
+    let mut client = Client::of(&directory);
+    assert_eq!(client.talk(&server), Ok(()));
+    let now_s = client.now_s.unwrap();
+
+    client.now_s = Some(now_s + 31 * DAY_S);
+    assert_eq!(client.talk(&server), refused(CertificateError::Expired));
+    client.now_s = Some(now_s - 2 * DAY_S);
+    assert_eq!(client.talk(&server), refused(CertificateError::NotYetValid));
+    client.now_s = None;
+    assert_eq!(client.talk(&server), Err(TlsError::ClockNotSet));
+    client.now_s = Some(now_s);
+
+    for host in ["other.test", "127.0.0.2", "Server"] {
+        client.host = host;
+        assert_eq!(client.talk(&server), refused(CertificateError::WrongName));
+    }
+    client.host = "broker.test";
+
+    // An authority of the same name, with another key.
+    client.root = Some(other.der("root.der"));
+    let wrong = refused(CertificateError::WrongSignature);
+    assert_eq!(client.talk(&server), wrong);
+    other.openssl("req -x509 -new -key root.key -sha256 -subj /CN=Other -outform DER -out o.der");
+    client.root = Some(other.der("o.der"));
+    let unknown = refused(CertificateError::UnknownAuthority);
+    assert_eq!(client.talk(&server), unknown);
+    // The server has seen nothing that stops it.
+    client.root = Some(directory.der("root.der"));
+    assert_eq!(client.talk(&server), Ok(()));
+}
+
+#[test]
+fn the_exact_certificate() {
+    if openssl_is_missing() {
+        return;
+    }
+    let directory = Directory::new("exact");
+    directory.certificates("P-256", "RSA-2048");
+    // The usual private broker: signed by itself, no alternative name.
+    directory.openssl("req -x509 -new -key server.key -sha256 -subj /CN=mosquitto -out server.pem");
+    directory.openssl("x509 -in server.pem -outform DER -out server.der");
+    let server = directory.serve("-tls1_3");
+    let mut client = Client::of(&directory);
+    client.certificate = Some(directory.der("server.der"));
+    client.root = None;
+    client.now_s = None;
+    assert_eq!(client.talk(&server), Ok(()));
+    client.certificate = Some(directory.der("root.der"));
+    assert_eq!(client.talk(&server), Err(TlsError::ClockNotSet));
+    client.now_s = Client::of(&directory).now_s;
+    assert!(matches!(
+        client.talk(&server),
+        Err(TlsError::Certificate(_))
+    ));
+}
+
+/// Servers that Nova cannot talk to give an error, and never a wait.
+#[test]
+fn unsupported_servers() {
+    if openssl_is_missing() {
+        return;
+    }
+    let directory = Directory::new("unsupported");
+    directory.certificates("P-256", "P-256");
+    let client = Client::of(&directory);
+    let talk = |options: &str| client.talk(&directory.serve(options));
+    assert_eq!(talk("-tls1_3"), Ok(()));
+    // Alerts 70 (protocol version) and 40 (no common parameter).
+    assert_eq!(talk("-tls1_2"), Err(TlsError::Alert(70)));
+    assert_eq!(
+        talk("-tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384"),
+        Err(TlsError::Alert(40))
+    );
+    assert_eq!(talk("-tls1_3 -groups X25519"), Err(TlsError::Alert(40)));
+    // A certificate request.
+    assert_eq!(talk("-tls1_3 -Verify 1"), Err(TlsError::UnexpectedMessage));
+    assert_eq!(talk("-tls1_3 -num_tickets 0"), Ok(()));
+    assert_eq!(talk("-tls1_3 -record_padding 512"), Ok(()));
+    // Data in small records is fine. A message split over two records is not (fact A8): the
+    // certificate of an RSA key does not fit in 512 bytes.
+    let small = "-tls1_3 -split_send_frag 512 -max_send_frag 512";
+    assert_eq!(talk(small), Ok(()));
+    let directory = Directory::new("split");
+    directory.certificates("P-256", "RSA-2048");
+    let client = Client::of(&directory);
+    assert_eq!(client.talk(&directory.serve("-tls1_3")), Ok(()));
+    let split = client.talk(&directory.serve(small));
+    assert_eq!(split, Err(TlsError::DecodeError));
+}

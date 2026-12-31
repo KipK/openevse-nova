@@ -14,7 +14,7 @@
 #[cfg(test)]
 extern crate std;
 
-mod der;
+pub mod der;
 mod mont;
 mod p384;
 mod rsa;
