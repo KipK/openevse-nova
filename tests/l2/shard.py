@@ -13,7 +13,7 @@ DEFAULT_S = 120
 # Seconds on a GitHub runner (run 51042380680, 2026-12-22), only used to balance the shards. Each shard writes its real
 # figures to `artifacts/junit.xml`: update the table when one shard takes much longer than the others.
 SECONDS = {
-    "test_shedding": 1880,  # measured on a developer host, 2026-12-22
+    "test_shedding": 2970,  # measured on a developer host, 2026-12-31
     "test_solar": 1600,  # measured on a developer host, 2026-12-23
     "test_session_limit": 875,  # measured on a developer host, 2026-12-24: its limits count in real time
     "test_schedule": 2400,  # measured on a developer host, 2026-12-28: its slots count in real time
