@@ -910,7 +910,8 @@ proptest! {
     }
 
     /// I3: no way of losing the readings raises a cap, whatever they were, and neither does a sender
-    /// that goes on without the token or for an input that has another source now.
+    /// that goes on without the token or for an input that has another source now. The end of a pause
+    /// by the overrun signal alone gives 6 A back (`m5-overrun-signal` D4).
     #[test]
     fn a_lost_source_never_raises_a_cap(
         options in some_options(),
@@ -922,15 +923,11 @@ proptest! {
             Just(Loss::Switch),
             Just(Loss::Revocation),
         ],
-        after in prop::collection::vec(prop_oneof![1..=5_000u64, Just(20_000), Just(61_000)], 1..12),
+        after in prop::collection::vec(prop_oneof![1..=5_000u64, Just(20_000), Just(61_000), Just(900_000)], 1..12),
     ) {
         let mut traced = Traced::new(SELECTABLE, 1, &options);
         for step in &steps {
-            // The end of the overrun signal lifts what it held, by design (`m5-overrun-signal`
-            // D4): it is no source whose loss this is about.
-            let mut step = step.clone();
-            step.batch.retain(|(quantity, _)| *quantity != GridOverrun);
-            traced.step(&step);
+            traced.step(step);
         }
         let Traced { mut unit, http } = traced;
         if steady {
@@ -961,7 +958,7 @@ proptest! {
             }
             unit.run(ms);
             let now = caps(&unit);
-            prop_assert!(now[0] <= last[0] && now[1] <= last[1], "{:?} then {:?}", last, now);
+            prop_assert!(now[0] <= last[0].max(6_000) && now[1] <= last[1], "{:?} then {:?}", last, now);
             last = now;
         }
     }

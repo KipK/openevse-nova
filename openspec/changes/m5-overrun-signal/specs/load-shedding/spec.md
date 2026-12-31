@@ -146,7 +146,7 @@ When the signal goes off, the shedding cap SHALL be the cap in force. If the sig
 - **THEN** no `$FE` is sent until the user resumes
 
 ### Requirement: A pause under the signal restarts at 6 A
-A pause is under the signal if the signal was on during it, if it began within the rise filter time after a signal that had lowered the cap, or while the cap was still held by this rule. From its end the shedding cap SHALL stay at most 6000 mA for the rise filter time, and at least 40 s, so that `$FE` is sent at 6 A whatever the filter.
+A pause is under the signal if the signal was on during it, or if it began within the rise filter time after a signal that had lowered the cap. From its end the shedding cap SHALL stay at most 6000 mA for the rise filter time, and at least 40 s, so that `$FE` is sent at 6 A whatever the filter. A pause that begins during that time SHALL restart at 6000 mA at most, and SHALL NOT make that time longer.
 
 #### Scenario: Old reading received just after the signal
 - **WHEN** the overrun delay is 15 s, the rise filter 60 s, the power limit 9000 W, single-phase at 230000 mV, the house takes 1700 W, the signal lowers the car from 32 A to 6 A at 15 s and goes off at 25 s or at 27 s, a live reading of 9060 W measured at 32 A arrives at 26 s, and readings of 1700 W follow from 30 s on
@@ -155,6 +155,10 @@ A pause is under the signal if the signal was on during it, if it began within t
 #### Scenario: Restart with a short rise filter
 - **WHEN** the rise filter is 0, 10 or 30 s, the signal or a reading received while it is on paused the charge, the signal goes off, and readings show room for 32 A
 - **THEN** `$FE` is sent with 6 A in force, and the cap rises above 6000 mA only after it, 40 s after the end of the pause at the earliest
+
+#### Scenario: Stops again and again after one signal
+- **WHEN** the rise filter is 60 s, the signal is on once for 20 s and lowers the cap, and then the house is over the power limit for 10 s every 50 s for 3 hours
+- **THEN** the shedding cap is at 6000 mA for 2 minutes at most in these 3 hours, and every later restart is at the computed cap
 
 ## MODIFIED Requirements
 

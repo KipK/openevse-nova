@@ -10,7 +10,7 @@ use core::array;
 
 use super::ev_current::EvCurrent;
 use super::inputs::{GridInput, GridInputs, GridReading, InputStatus};
-use super::overrun::{Facts, Overrun};
+use super::overrun::{Facts, Overrun, StopPart};
 use super::window::{Window, NO_LIMIT_MA};
 use super::{Fallback, Settings};
 use crate::constraints::{CapState, MIN_CHARGE_MA};
@@ -173,9 +173,9 @@ pub struct Shedder {
     highs: Window<HIGH_BUCKETS>,
     /// The output was under the J1772 minimum, retained readings apart: shedding itself paused.
     stopped: bool,
-    /// The cap has been under the J1772 minimum since a turn in which the overrun signal was on or
-    /// had just ended ([`Overrun::eases_restart`]).
-    signal_stop: bool,
+    /// The part of the overrun signal in the present stop: every turn since the cap went under the
+    /// J1772 minimum, whatever holds it there. With one, the restart is at 6 A.
+    signal_part: StopPart,
     /// The cap in force, or the fallback, before the retained readings and the ceiling.
     output: CapState,
     /// The lowest cap of the retained readings.
@@ -204,7 +204,7 @@ impl Shedder {
             low_bucket_ms: 0,
             highs: Window::EMPTY,
             stopped: false,
-            signal_stop: false,
+            signal_part: StopPart::None,
             output: CapState::Absent,
             retained_ma: [NO_LIMIT_MA; INPUTS],
             overrun: Overrun::new(),
@@ -281,10 +281,14 @@ impl Shedder {
             self.ceiling_ma = Some(before_ma.min(usual_ma));
         }
         let paused = self.cap_value_ma() < MIN_CHARGE_MA;
-        if self.signal_stop && !paused {
-            self.overrun.restarts(t.now_ms);
+        if paused {
+            self.signal_part = self.signal_part.max(self.overrun.stop_part());
+        } else {
+            if self.signal_part == StopPart::Signal {
+                self.overrun.restarts(t.now_ms);
+            }
+            self.signal_part = StopPart::None;
         }
-        self.signal_stop = paused && (self.signal_stop || self.overrun.eases_restart());
         self.status = SheddingStatus {
             state: match reason {
                 None => SheddingState::Active,
@@ -313,7 +317,7 @@ impl Shedder {
             low_bucket_ms,
             highs,
             stopped,
-            signal_stop,
+            signal_part,
             output,
             retained_ma,
             overrun,
@@ -325,7 +329,7 @@ impl Shedder {
         *low_bucket_ms = 0;
         *highs = Window::EMPTY;
         *stopped = false;
-        *signal_stop = false;
+        *signal_part = StopPart::None;
         *output = CapState::Absent;
         *retained_ma = [NO_LIMIT_MA; INPUTS];
         overrun.reset();
@@ -404,7 +408,7 @@ impl Shedder {
             // vehicle's current is known. The overrun signal delays it, and keeps it at 6 A.
             self.cap_ma = if self.overrun.holds() {
                 self.cap_ma.min(caps.low_ma)
-            } else if self.signal_stop {
+            } else if self.signal_part != StopPart::None {
                 caps.low_ma.min(FALLBACK_CAP_MA)
             } else {
                 caps.low_ma
@@ -427,7 +431,7 @@ impl Shedder {
             self.highs.values().max().unwrap_or(NO_LIMIT_MA)
         };
         self.cap_ma = self.cap_ma.min(caps.over_ma).min(held);
-        if !live || self.overrun.lowers() || self.signal_stop {
+        if !live || self.overrun.lowers() || self.signal_part != StopPart::None {
             self.cap_ma = self.cap_ma.min(FALLBACK_CAP_MA);
         }
     }

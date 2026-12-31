@@ -49,6 +49,17 @@ enum Pause {
     },
 }
 
+/// What the signal has to do with a stop: the higher one of all its turns counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum StopPart {
+    None,
+    /// It began while an earlier restart was held at step 1: it restarts there too, but the hold
+    /// ends when it would have. Else stops that follow each other would hold it for ever.
+    Hold,
+    /// The signal, its wait or [`Pause::Eased`]: its restart is held at step 1.
+    Signal,
+}
+
 /// What one evaluation needs from the shedder.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Facts {
@@ -182,7 +193,7 @@ impl Overrun {
         }
     }
 
-    /// The charge may run again after a stop during which [`Overrun::eases_restart`] held.
+    /// The charge may run again after a stop with [`StopPart::Signal`].
     pub(crate) fn restarts(&mut self, now_ms: u64) {
         self.restarted_ms = Some(now_ms);
     }
@@ -207,8 +218,14 @@ impl Overrun {
         matches!(self.pause, Pause::Held | Pause::Waiting { .. })
     }
 
-    /// A stop now in progress restarts at step 1 at most.
-    pub(crate) fn eases_restart(&self) -> bool {
-        !self.may_rise() || matches!(self.pause, Pause::Eased { .. })
+    /// Its part, now, in a stop in progress.
+    pub(crate) fn stop_part(&self) -> StopPart {
+        if self.holds() || matches!(self.pause, Pause::Eased { .. }) {
+            StopPart::Signal
+        } else if self.restarted_ms.is_some() {
+            StopPart::Hold
+        } else {
+            StopPart::None
+        }
     }
 }

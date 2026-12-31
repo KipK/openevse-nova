@@ -779,6 +779,68 @@ fn a_stop_after_a_short_signal_restarts_as_without_it() {
     run.is(10_000);
 }
 
+/// How long the cap is at 6 A in the 3 h after a signal of 20 s, in a house that is over the limit
+/// for the last 10 s of each `interval_ms`.
+fn time_at_6_a(rise_filter_s: u16, interval_ms: u64, signal: bool) -> u64 {
+    let mut run = Run::settled(settings(Fallback::Min, rise_filter_s), 15, 10_000, 2_300);
+    run.signal(signal);
+    run.feed(20_000, 2_300, |_| true);
+    run.signal(false);
+    run.from = run.u.now;
+    let mut held_ms = 0;
+    while run.at() < 3 * 3_600_000 {
+        // The car draws what it may, 10 A at most.
+        let cap = run.u.cap().unwrap();
+        let ev_ma = if cap < 6_000 { 0 } else { cap.min(10_000) };
+        run.u.commanded_ma = ev_ma;
+        run.u.meter_ma = Some(ev_ma as i32);
+        let over = run.at() % interval_ms >= interval_ms - 10_000;
+        let house_w = if over { 9_500 } else { 0 };
+        run.read(house_w + ev_ma as i32 * 230 / 1_000);
+        run.u.run_with(5_000, |u| {
+            held_ms += if u.cap() == Some(6_000) { STEP_MS } else { 0 };
+        });
+    }
+    held_ms
+}
+
+/// Stops that follow each other faster than the rise filter do not keep the 6 A of one signal.
+#[test]
+fn scenario_stops_again_and_again_after_one_signal() {
+    for (filter_s, interval_ms) in [(60, 50_000), (300, 200_000), (900, 600_000), (0, 30_000)] {
+        let with = time_at_6_a(filter_s, interval_ms, true);
+        let without = time_at_6_a(filter_s, interval_ms, false);
+        println!("{filter_s} s, {interval_ms} ms: {with} ms at 6 A, {without} ms without");
+        assert_eq!(without, 0);
+        // The filter time after the signal, then the one after the first restart.
+        let bound = 2 * u64::from(filter_s).max(40) * 1_000;
+        assert!((1..=bound).contains(&with), "{with} > {bound}");
+    }
+}
+
+/// A new signal during such a later stop counts like any other: its restart is held again.
+#[test]
+fn a_new_signal_during_a_later_stop_holds_its_restart() {
+    for (signal, end_ms) in [(false, 47_000), (true, 70_000)] {
+        let mut run = Run::paused(settings(Fallback::Min, 0), 40_000);
+        run.stands();
+        run.feed(6_750, 1_000, |cap| cap == 0);
+        run.stays(7_000, 6_000);
+        run.stays(10_000, 6_000);
+        run.read(9_500);
+        run.stays(15_000, 0);
+        run.signal(signal);
+        run.stays(20_000, 0);
+        run.signal(false);
+        run.stays(30_000, 0);
+        run.read(1_000);
+        run.is(6_000);
+        run.feed(end_ms - STEP_MS, 1_000, |cap| cap == 6_000);
+        run.feed(end_ms + 20_000, 1_000, |cap| cap >= 6_000);
+        assert!(run.u.cap().unwrap() > 30_000);
+    }
+}
+
 /// Neither does a signal from before load shedding was disabled.
 #[test]
 fn load_shedding_off_ends_the_restart_at_6_a() {
