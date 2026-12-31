@@ -62,7 +62,13 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 ## 8. Hardware (owner)
 
-- [ ] 8.1 Test charger, real car, option on, mode Normal: plug in (relay stays open), Start from the page, unplug, plug in again (waits), Start from Home Assistant [L3, owner]
-- [ ] 8.2 Same charger: cut the power at the breaker during a started charge (it goes on by itself), then while a car waits (it still waits, Start works) [L3, owner]
+- [x] 8.1 Test charger, real car, option on, mode Normal: plug in (relay stays open), Start from the page, unplug, plug in again (waits), Start from Home Assistant [L3, owner]
+
+  Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_manual_start.py::test_scenario_plugged_in_car_waits_until_started` passes the same day on the branch `m5-plug-visible`; the start by MQTT, which Home Assistant uses, is covered by 6.3.
+
+- [x] 8.2 Same charger: cut the power at the breaker during a started charge (it goes on by itself), then while a car waits (it still waits, Start works) [L3, owner]
+
+  Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_scenario_power_cut_during_a_started_charge`, `test_scenario_power_cut_while_waiting` and `test_scenario_unplugged_during_the_cut` pass the same day. What a real supply gives as a reset cause stays with 8.4.
+
 - [ ] 8.3 A charger with a front button, if one is available: a short press starts, pauses, resumes [L3, owner]
 - [ ] 8.4 A development board on the bench, away from the mains: the reset cause logged after a full cut of its supply, after short dips (as short as still restarts it) and after a press on its reset button. Check: 1 or 15 each time, the codes written in F31; any other code goes back to D11 [L3, owner]

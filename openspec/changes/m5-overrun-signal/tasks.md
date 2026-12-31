@@ -61,7 +61,9 @@ Run by hand while no other suite runs on the machine.
 ## 7. Owner checks
 
 - [ ] 7.1 [L3] Test charger, no car needed: the real signal of the owner's meter arrives, Yes or No with its age on the Measurements page. A loss and a return of the sensor behind the signal are tried too. The owner changes their own Home Assistant automation, or agrees to it first.
-- [ ] 7.2 [L3] With a car charging: a real overrun with the meter reading held back gives 6 A, then a pause once the last reading is too old, and the charge resumes by itself after the signal. With the readings back and the signal kept on, the charge stays at 6 A.
+- [x] 7.2 [L3] With a car charging: a real overrun with the meter reading held back gives 6 A, then a pause once the last reading is too old, and the charge resumes by itself after the signal. With the readings back and the signal kept on, the charge stays at 6 A.
+
+  2026-12-31, Nova `8ad0320`, production charger, Hyundai Ioniq 5 (2022), signal sent by hand over MQTT, readings of the meter live and under the limit of 11,500 W. Twice: 31.7 A, then 6 A at most 20 s after the signal was first seen on, held at 6 A for about 90 s and 50 s without a pause. Second time, during a charge in mode Normal: signal off at 11:06:43, 26.4 A of 32 A allowed at 11:08:13, by itself (seen by the owner). Owner decision: the pauses (a reading over the limit, or no readings) are not tried again with a car, the simulated charger covers them (L2).
 
 ## Workflow follow-up
 
