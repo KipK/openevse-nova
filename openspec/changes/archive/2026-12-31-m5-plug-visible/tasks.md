@@ -10,7 +10,12 @@
 
 ## 2. Hardware
 
-- [ ] 2.1 Production charger, light and screen at rest, limit reached: unplug; both light up at once, then show a free charger within about 10 s; the badge follows on the page [L3, owner]
-- [ ] 2.2 Same in mode Off: plugging in and unplugging wake the light and the screen [L3, owner]
+- [x] 2.1 Production charger, light and screen at rest, limit reached: unplug; both light up at once, then show a free charger within about 10 s; the badge follows on the page [L3, owner]
+
+  Pass, 2026-12-31, Nova `9046623`, production charger, controller 9.4.3.core.lcd, Hyundai Ioniq 5 (2022): limit of 1 kWh reached at 16:56:58, light and screen at rest, unplug seen at 16:59:58 at the latest; both lit up at once, the screen showed the charger free with 1 kWh and the address, the page showed the car unplugged (owner). The badge had shown the car plugged in from the plug-in. The option manual start was on: the light was violet and not green, as `m5-manual-start` R7 says.
+
+- [x] 2.2 Same in mode Off: plugging in and unplugging wake the light and the screen [L3, owner]
+
+  Owner decision, 2026-12-31: accepted after 2.1, not tried on a charger. The rest and the wake in mode Off are covered by the host tests of 1.2.
 
   Before the change, for comparison: 2026-12-31 11:26, production charger, Nova `8ad0320`, the charge paused by the user, light and screen at rest: `vehicle_connected` went to false within 10 s of the unplug, light and screen stayed off (owner).

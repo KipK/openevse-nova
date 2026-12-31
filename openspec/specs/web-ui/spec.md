@@ -161,7 +161,7 @@ The UI SHALL always show the persistent mode separately from the charger status.
 - **THEN** the mode selector shows Normal and the status shows the fault with its code
 
 ### Requirement: The binding constraint leads, the details list every cap
-The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage and power, the session energy, the session charge time and vehicle presence, each measurement with its age when stale.
+The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage and power, the session energy and the session charge time, each measurement with its age when stale.
 
 #### Scenario: Cable limit below the user limit
 - **WHEN** `binding` is `cable` at 13000 mA and the user limit is 16000 mA
@@ -2729,3 +2729,14 @@ While the state gives the reason `overrun_signal`, the Load shedding section SHA
 #### Scenario: Paused by the signal without meter values
 - **WHEN** `shedding.state` is `fallback`, `shedding.fallback` is `min`, `shedding.reason` is `overrun_signal` and the shedding cap is 0 mA
 - **THEN** the section names the limit exceeded signal as the cause, says that charging resumes by itself, and does not say that it waits for new meter values
+
+### Requirement: The status block says whether the vehicle is plugged in
+With a live state and a known vehicle presence, the status block SHALL say "Plugged in" or "Unplugged" in a badge, in every mode and status, except where its title already says it. An unknown presence SHALL show nothing.
+
+#### Scenario: Vehicle shown in every state
+- **WHEN** a charge runs, is paused, has reached its limit or is stopped by mode Off, with the vehicle connected
+- **THEN** the status block says "Plugged in"
+
+#### Scenario: Unknown presence
+- **WHEN** `vehicle_connected` is null, or the controller link is down
+- **THEN** there is no badge

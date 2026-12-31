@@ -636,7 +636,7 @@ Nova SHALL defer an otherwise permitted badge start during the 30000 ms minimum 
 - **THEN** the pending decision and permission are cleared and no wake is sent when the timer expires
 
 ### Requirement: The cause of a pause is reported
-A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. From an accepted `$FE` until the next state reading, a sleeping controller SHALL be reported as paused by Nova (resuming). A sleeping controller SHALL always be reported as paused by Nova.
+A controller held only by the minimum off time SHALL be reported as paused by Nova for that cause, with the time the hold ends. From an accepted `$FE` until the next state reading, a sleeping controller SHALL be reported as paused by Nova (resuming). A sleeping controller SHALL always be reported as paused by Nova, except as "A charger that its vehicle left is reported free at once" says.
 
 #### Scenario: Power restore with the boot lock
 - **WHEN** Nova and the controller start together, the controller in state 0x00 with its boot lock, every gate open
@@ -1039,3 +1039,18 @@ A wake of the controller that is reported before the link is synced again, or fi
 #### Scenario: Wake in the resync after an installer command
 - **WHEN** the user paused the charge, an installer command starts a resync, an `$AT FE` is received during it, and the `$GS` that ends it shows an active state
 - **THEN** the user pause stays and `$FS` is sent after the sync
+
+### Requirement: A charger that its vehicle left is reported free at once
+With the vehicle known to be absent and every gate open, a pause that only waits for the resume dwell, the minimum off time or the wake of the controller SHALL be reported as disconnected. No resume time SHALL then be given. An unknown vehicle presence, or a controller under its boot lock, SHALL change nothing.
+
+#### Scenario: Unplugged after a reached limit
+- **WHEN** a session limit paused the charge and the vehicle is unplugged
+- **THEN** the status is "disconnected" once the limit has ended, while the controller still sleeps, and the pause can still be handed over to the next Nova start
+
+#### Scenario: Unplugged in mode Off or during a user pause
+- **WHEN** the vehicle is unplugged in mode Off or during a user pause
+- **THEN** the status stays "paused by Nova" with that cause
+
+#### Scenario: Vehicle not seen under the boot lock
+- **WHEN** the controller sleeps under its boot lock with a vehicle plugged in, and every gate is open
+- **THEN** the status is "paused by Nova" until the controller wakes

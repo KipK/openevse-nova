@@ -423,7 +423,7 @@ While the charging core offers its pause for a hand-over (`charge-control`, "Nov
 
 #### Scenario: Crash during an upload
 - **WHEN** the firmware panics during a held upload while the controller sleeps only because of the update gate, confirmed by a reading, and `otadata` is not yet written
-- **THEN** the next boot finds a valid note, reports "paused by Nova", and sends one `$FE` after the minimum off time and the dwell
+- **THEN** the next boot finds a valid note, reports "paused by Nova", or "disconnected" without a vehicle, and sends one `$FE` after the minimum off time and the dwell
 
 #### Scenario: Button not owned at the restart
 - **WHEN** a held Nova upload completes while the controller sleeps for the update gate only, and the controller has a button that Nova does not own
