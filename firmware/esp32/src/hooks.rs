@@ -22,7 +22,7 @@
 //! | `POST /debug/ota-fail {"fail":["<class>",...]}` | each listed class of switch or restore call (`otadata-erase`, `otadata-write`, `otadata-readback`, `restore-erase`, `restore-readback`) fails once, at its next call, without running (`[]` disarms): the failed switch and the failed restore of m1-ota safety review 4.6 S1 |
 //! | `POST /debug/ota-flip {"armed":0\|1}` | the next slot read-back of an update finds one byte of its sector buffer flipped after the write: the "Read-back mismatch" |
 //! | `POST /debug/cache-lines {"lines":0..=255}` | the record map's read cache gets at most that many 512 B lines per map call (design D7; 255, the default, is no cap): a store under heap pressure, for the Off latency tests |
-//! | `POST /debug/heap-leave {"bytes":0\|16384..=262144}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14) |
+//! | `POST /debug/heap-leave {"bytes":0\|16384..=262144[,"ms":100..=120000]}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14). With `ms` it is released by itself that long after (a request may be refused at the level held: `m6-ap-memory` 2.1) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/join-restart-delay {"s":5..=300}` | the unattended restart after a setup join comes that long after the joins that follow instead of 300 s (`m1-setup-network` task 3.5, for L2 4.2 and 4.4) |
 //! | `POST /debug/button {"hold_ms":0..=30000}` | only in the images without the board's button (404 on a classic ESP32 test image, which reads GPIO0): the simulated button is down until that long from now (`m4-physical-recovery` D1); the answer comes at once |
@@ -30,7 +30,7 @@
 //! | `POST /debug/rfid {"badge":"<hex>"\|null,"reader":"ok"\|"failed"\|"stalled"}` | only in the images with the simulated reader (`rfid::sim`; 404 on a classic ESP32 test image, which has the real one): replaces what is in front of the reader and how it behaves. `badge` is a number of 4, 7 or 10 bytes in hex, absent or `null` for an empty field; `reader` is `ok` when absent, `failed` fails every poll as a stuck bus line does (with its 50 ms of blocking), `stalled` never ends the poll. The number is not logged and not echoed |
 //! | `POST /debug/mqtt {"ack_delay_ms":0..=2000,"trace":0\|1}` | the MQTT task waits that long after each publish, as behind a broker that acknowledges late (`m3-mqtt-discovery` A23); with `trace` 1 it logs each publish's time (`mqtt: published in <us> us`) and each measurement message as it is decoded (`mqtt: decoded <payload>`) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
-//! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), the longest join staging (`join.stage_worst_us`, its critical section, since boot), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
+//! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), the longest join staging (`join.stage_worst_us`, its critical section, since boot), the memory of the access point's services (`ap.total`) and what they hold of it now (`ap.held`, `m6-ap-memory`), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"boot":"<8 hex>","next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), with the same boot identifier (the cursor's `boot` is not checked here) |
 //! | `GET /debug/rng?bytes=1..=1024` | raw TRNG output (`application/octet-stream`), for m1-api-v1 8.2 |
 //! | `GET /debug/noise?bytes=1..=98304` | that many pseudo-random bytes, written like an asset body (`write_all` of slices, so the per-kilobyte write bound of `http_socket.rs` applies): the size of a real UI bundle without one in the image (task 5.10) |
@@ -178,6 +178,10 @@ const EATEN_PIECE: usize = 1024;
 const EATEN_MAX_PIECES: usize = 256;
 const HEAP_LEAVE_MIN: u32 = 16 * 1024;
 const HEAP_LEAVE_MAX: u32 = 256 * 1024;
+/// When the heap of `/debug/heap-leave` is released by itself; 0: not.
+static EATEN_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
+const HEAP_LEAVE_MS_MIN: u32 = 100;
+const HEAP_LEAVE_MS_MAX: u32 = 120_000;
 /// Longest delay of a due core-0 timer (`heap::heap_task`'s 10 ms tick): how long the core-0
 /// executor ran one task without yielding.
 static CORE0_LAG_WORST_US: AtomicU32 = AtomicU32::new(0);
@@ -1372,7 +1376,17 @@ pub fn serve(
                     max: Some(HEAP_LEAVE_MAX),
                 });
             }
+            let ms = match number(body, "ms") {
+                Some(_) => required(body, "ms", HEAP_LEAVE_MS_MIN, HEAP_LEAVE_MS_MAX)?,
+                None => 0,
+            };
             let (held, free) = heap_leave(leave as usize);
+            let until = if ms == 0 || held == 0 {
+                0
+            } else {
+                now_ms().saturating_add(ms)
+            };
+            EATEN_UNTIL_MS.store(until, Relaxed);
             warn!("hooks: heap held {} B, {} B free", held, free);
             json(200, buf, |o| {
                 write!(o, "{{\"held\":{held},\"free\":{free}}}")
@@ -1546,6 +1560,16 @@ fn log_ring(query: &[u8], buf: &mut [u8]) -> Result<Served, ApiError> {
     })
 }
 
+/// Releases the heap of a `/debug/heap-leave` with `ms` once that has passed (`heap::heap_task`).
+pub fn release_due_heap() {
+    let until = EATEN_UNTIL_MS.load(Relaxed);
+    if until != 0 && now_ms() >= until {
+        EATEN_UNTIL_MS.store(0, Relaxed);
+        let (_, free) = heap_leave(0);
+        warn!("hooks: heap released, {} B free", free);
+    }
+}
+
 /// Releases the heap `/debug/heap-leave` held, then (`leave` > 0) takes pieces until at most
 /// `leave` plus one piece is free. Returns the bytes held and free. Reads the allocator directly,
 /// so `heap.min_free` stays the low-water mark of the firmware's own use.
@@ -1690,10 +1714,13 @@ fn stats(o: &mut Out, ws_clients: usize) -> fmt::Result {
     )?;
     write!(
         o,
-        ",\"captive\":{{\"http\":{},\"dns\":{}}},\"join\":{{\"stage_worst_us\":{}}}",
+        ",\"captive\":{{\"http\":{},\"dns\":{}}},\"join\":{{\"stage_worst_us\":{}}},\
+         \"ap\":{{\"held\":{},\"total\":{}}}",
         CAPTIVE_HTTP.load(Relaxed),
         CAPTIVE_DNS.load(Relaxed),
         JOIN_STAGE_WORST_US.load(Relaxed),
+        crate::ap_service::HELD_BYTES.load(Relaxed),
+        crate::ap_service::TOTAL_BYTES.load(Relaxed),
     )?;
     o.write_str(",\"core0_wait\":")?;
     write_core0_wait(o)?;

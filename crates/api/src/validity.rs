@@ -6,7 +6,7 @@
 //! unbroken health:
 //! - the control core finished a turn within the last [`CORE1_STALL_MS`] (the bound the watchdog
 //!   feed uses, D9: a stall past it breaks the stretch and the 30 s start again);
-//! - the HTTP server listens;
+//! - the HTTP server listens ([`http_listening`]);
 //! - the network came up at some point of this run (the access point is running, or a station
 //!   connected: spec `firmware-runtime`, "the charging core and the network tasks have made
 //!   progress"). Latched: the access point stopping when the station joins, or a router outage
@@ -25,6 +25,18 @@
 pub const HEALTHY_FOR_MS: u64 = 30_000;
 /// Longest gap between control turns that still counts as the control core moving.
 pub const CORE1_STALL_MS: u64 = 10_000;
+
+/// [`Health::http_listening`] (change `m6-ap-memory`, design D3b). With no station connection in
+/// this run the unit is reached through its access point only, whose connections take their memory
+/// when it starts and may be without it: one of **them** must then be listening (`access_point`).
+/// Otherwise any listening connection counts (`any`).
+pub const fn http_listening(station_joined: bool, any: bool, access_point: bool) -> bool {
+    if station_joined {
+        any
+    } else {
+        access_point
+    }
+}
 
 /// What the firmware knows at a sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +160,36 @@ mod tests {
 
     fn turning(t: u64) -> Health {
         healthy((t / 20) as u32)
+    }
+
+    /// A sample of a unit whose access point runs and whose station never connected.
+    fn access_point_only(t: u64, ap_listening: bool) -> Health {
+        Health {
+            http_listening: http_listening(false, true, ap_listening),
+            ..turning(t)
+        }
+    }
+
+    #[test]
+    fn scenario_access_point_without_its_page() {
+        let mut gate = ImageValidity::new();
+        // The station's connections listen, on a network that never came.
+        let without = |t| access_point_only(t, false);
+        assert_eq!(run(&mut gate, 0, 600_000, without), Verdict::Wait);
+    }
+
+    #[test]
+    fn scenario_access_point_served() {
+        let mut gate = ImageValidity::new();
+        let served = |t: u64| access_point_only(t, t >= 5_000);
+        assert_eq!(run(&mut gate, 0, 34_000, served), Verdict::Wait);
+        assert_eq!(gate.sample(35_000, served(35_000)), Verdict::Mark);
+    }
+
+    #[test]
+    fn a_station_connection_needs_no_access_point_connection() {
+        assert!(http_listening(true, true, false));
+        assert!(!http_listening(true, false, true));
     }
 
     #[test]

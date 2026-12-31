@@ -2,7 +2,8 @@
 mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
 with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
 with 3 streams and an upload (refused 503 `busy`: the free heap, about 59.2 kB, is under the 63,040 B an upload needs,
-work block 5,544 + reserve 57,496; the streams stay up), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
+work block 5,544 + reserve 57,496; the streams stay up; since `m6-ap-memory` the station's access point services hold
+nothing and the rest of the heap is held for this row and the 3-stream held rows), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
 beside 2 streams on a station unit: HA and the client doing the update), asserted: accepted, running, floor held.
 Since `m1-setup-network` D8 (the access point's boxed socket set and DNS state) plus 352 B of later changes every row is
 6,556 B under the figures of `m1-web-ui` D19, which this supersedes: see `m2-phases-energy-meter` design A16 for the
@@ -72,11 +73,12 @@ ROUTE = "/api/v1/installer/firmware"
 JSON = {"Content-Type": "application/json"}
 SETTLE_S = 6
 MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on every row (D19, `CACHE_HOT_RESERVE`)
-# Streams open at which the heap refuses an upload 503 `busy` on the station (measured, see the table in the module doc
-# and `m2-phases-energy-meter` design A16; last measured figures: `m3-vehicle-data`, "Budgets", before `STATE_BUF` grew
-# by 80 B a stream in `m3-controller-health`, 20 B in `m4-rfid` and 28 B in `m3-disable-while-paused`): with 3 streams 58,632 B are free and with 2 streams 65,384 B, against the
-# 63,040 B an upload needs.
+# Streams open at which the upload of the station's ladder meets a short heap and is refused 503 `busy`. Since
+# `m6-ap-memory` the access point's services hold nothing while it is off, so 3 streams no longer bring the free heap
+# under the upload's need by themselves: the rest is held (`/debug/heap-leave`).
 BUSY_AT_STATION = 3
+# What is left free for the rows with 3 streams: under the full need (63,040 B) and over the held need (50,752 B).
+THREE_STREAMS_LEFT = 60_000
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
 PANIC = re.compile(r"panicked at|PANIC|Guru Meditation|abort\(\)")
@@ -201,6 +203,13 @@ def _answer(sock: socket.socket, timeout_s: float) -> bytes | None:
         raw += chunk
 
 
+def _heap_leave(port: int, host: str, leave: int) -> None:
+    """Hold the heap so that `leave` bytes stay free (`/debug/heap-leave`); 0 gives it back."""
+    status, _, doc = http_request_retry(port, "POST", "/debug/heap-leave", host=host, headers=JSON,
+                                        body=json.dumps({"bytes": leave}).encode())
+    assert status == 200 and (leave == 0 or doc["held"] > 0), (status, doc)
+
+
 def _refused_503(raw: bytes) -> dict:
     assert raw.startswith(b"HTTP/1.1 503"), raw[:200]
     return json.loads(raw.split(b"\r\n\r\n", 1)[1])["error"]
@@ -244,6 +253,7 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
         streams.pop().close()
         time.sleep(1)
         if busy_at == len(streams):
+            _heap_leave(port, host, THREE_STREAMS_LEFT)
             sock = _upload(port, host, token, own_image)
             raw = _answer(sock, 20)
             sock.close()
@@ -254,6 +264,7 @@ def _ladder(unit: Emu, host: str, token: str, own_image: bytes, max_streams: int
             rows[f"{len(streams)}_streams_and_an_upload_refused_busy"] = {**busy_row, "answer": "503 busy"}
             for stream in streams:
                 stream.ping()
+            _heap_leave(port, host, 0)
             streams.pop().close()
             time.sleep(1)
         # The upload runs (it takes the slot a stream gave up). On the station this is the 2-stream requirement: the
@@ -410,6 +421,8 @@ def test_scenario_held_upload_beside_event_streams(image, chip, workdir):
         for n in (2, 3):
             streams = [_connect(port, STATION) for _ in range(n)]
             try:
+                if n == 3:
+                    _heap_leave(port, STATION, THREE_STREAMS_LEFT)
                 settled = _heap(port, STATION, n)
                 rows[f"{n}_streams"] = settled
                 if n == 3:
@@ -420,6 +433,8 @@ def test_scenario_held_upload_beside_event_streams(image, chip, workdir):
                 proven = HOLD_PROVEN.search(_log(emu)[start:])
                 assert proven and proven.group(3) == "proven, held", _log(emu)[start:][-600:]
             finally:
+                if n == 3:
+                    _heap_leave(port, STATION, 0)
                 for stream in streams:
                     stream.close()
             wait_until(lambda: _stats(port, STATION)["ws"]["clients"] == 0, timeout_s=20, what="every slot freed")
@@ -433,6 +448,7 @@ def test_scenario_held_upload_beside_event_streams(image, chip, workdir):
         from test_smoke_chain import _control
         streams = [_connect(port, STATION) for _ in range(3)]
         try:
+            _heap_leave(port, STATION, THREE_STREAMS_LEFT)
             assert _control(unit["relay_ctl"], "cut 600") == "ok"
             wait_until(lambda: state_doc(emu)["link"] == "down", timeout_s=60, what="the link down", step_s=0.5)
             _heap(port, STATION, 3)
@@ -441,6 +457,7 @@ def test_scenario_held_upload_beside_event_streams(image, chip, workdir):
             for stream in streams:
                 stream.ping()
         finally:
+            _heap_leave(port, STATION, 0)
             for stream in streams:
                 stream.close()
             _control(unit["relay_ctl"], "cut 0")

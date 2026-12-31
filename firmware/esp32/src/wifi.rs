@@ -182,6 +182,11 @@ pub fn ap_running() -> bool {
 /// task 6.3, latches "the network came up").
 static STATION_JOINED: AtomicBool = AtomicBool::new(false);
 
+/// A station connection has succeeded in this run.
+pub fn station_joined() -> bool {
+    STATION_JOINED.load(Ordering::Relaxed)
+}
+
 /// The access point is running now, or a station connection has succeeded in this run.
 pub fn network_came_up() -> bool {
     AP_RUNNING.load(Ordering::Relaxed) || STATION_JOINED.load(Ordering::Relaxed)

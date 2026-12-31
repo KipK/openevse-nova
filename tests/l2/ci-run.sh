@@ -11,7 +11,7 @@
 # (owner decisions 2026-12-11 and 2026-12-20, enforced by tests/l2/check-no-soak.sh in ci.yml).
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
-# test_image_validity and the six test_ota*.py files (10 builds plus the foreign spike, see build()); the sixth is the
+# test_image_validity and the six test_ota*.py files (11 builds plus the foreign spike, see build()); the sixth is the
 # downgrade image of test_ota_handover.py (suffix `m`, `--features no-handover-note`: this tree, behaving as an image from
 # before the hand-over note). No image of another commit is built in CI.
 # Needs (build): the pinned Xtensa toolchain, ldproxy and espflash (spikes/TOOLCHAIN.md), ~/export-esp.sh.
@@ -86,7 +86,8 @@ build() {
     # chips older than v3.0, design D16) and the release image (every hook route must answer 404). They are
     # built first and set aside; the image under test is built last so `dist/` ends with it. test_auth.py (task 5.6)
     # also needs the `test` image with the hook routes' installer-session gate forced on (`force-hook-gate`);
-    # test_image_validity.py (m1-ota 3.0) the one that panics 10 s after start (`--fail-boot 10`);
+    # test_image_validity.py (m1-ota 3.0) the one that panics 10 s after start (`--fail-boot 10`) and the one whose
+    # access point serves no page (`force-ap-no-page`, m6-ap-memory);
     # the OTA tests (m1-ota 3.1 to 3.6) the images built right after them.
     if [ "$chip" = esp32s3 ] && [ "$kind" = test ]; then
       (cd "$root/firmware/esp32" && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-single-core \
@@ -94,6 +95,8 @@ build() {
         && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-hook-gate \
         && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-gated-esp32s3.merged.bin \
         && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} --fail-boot 10 \
+        && ./build.sh test esp32s3 ${L2_NVS:+--nvs "$L2_NVS"} -- --features force-ap-no-page \
+        && cp dist/nova-test-esp32s3.merged.bin dist/nova-test-no-ap-page-esp32s3.merged.bin \
         && ./build.sh release esp32s3)
       # The test_ota*.py files (m1-ota 3.1 to 3.6) boot image A and upload B and the fail-boot variants f, g and
       # e (names `nova-test-esp32s3-<suffix>`, see tests/l2/README.md "OTA tests"); m is test_ota_handover.py's downgrade
@@ -198,7 +201,8 @@ smoke() {
                 export NOVA_L2_SINGLE_IMAGE=$root/firmware/esp32/dist/nova-test-single-esp32s3.merged.bin \
                        NOVA_L2_RELEASE_IMAGE=$root/firmware/esp32/dist/nova-release-esp32s3.merged.bin \
                        NOVA_L2_GATED_IMAGE=$root/firmware/esp32/dist/nova-test-gated-esp32s3.merged.bin \
-                       NOVA_L2_FAIL_BOOT_IMAGE=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot.merged.bin
+                       NOVA_L2_FAIL_BOOT_IMAGE=$root/firmware/esp32/dist/nova-test-esp32s3-fail-boot.merged.bin \
+                       NOVA_L2_NO_AP_PAGE_IMAGE=$root/firmware/esp32/dist/nova-test-no-ap-page-esp32s3.merged.bin
                 # test_ota*.py: images A and B, the three fail-boot variants, the older image of the downgrade test (m)
                 # and the foreign spike image.
                 export NOVA_L2_OTA_A=$root/firmware/esp32/dist/nova-test-esp32s3-a.merged.bin \

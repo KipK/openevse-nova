@@ -25,13 +25,14 @@
 //!     for 429, `Retry-After`; an error on the path of an asset has the UI's CSP header too.
 //! 12. **The token** of a restart or a factory reset is dropped, which acts (below).
 //!
-//! Memory (design D14): a task's static part is its two socket buffers (1 KB each way). The request
-//! buffer (2048 B: request line, headers and body, design D12) and the reply buffer (the 2944 B
-//! `STATE_BUF`, `m1-web-ui` D9) come from the heap while a connection or a request needs them, so nine idle
-//! tasks cost 9 x 4.3 KB of DRAM and nine busy ones add at most 9 x 4 KB of heap for as long as
-//! their requests last. Without memory, or when a buffer would leave less than 32 KB of free heap
-//! (task 5.12), the connection is dropped (request buffer) or answered 503 `busy` (reply buffer);
-//! nothing panics.
+//! Memory (design D14): a station task's static part is its two socket buffers (1 KB each way). An
+//! access point task holds them, with the rest of its connection, in one heap block while the access
+//! point runs (change `m6-ap-memory`, `ap_service`). The request buffer (2048 B: request line,
+//! headers and body, design D12) and the reply buffer (the 2944 B `STATE_BUF`, `m1-web-ui` D9) come
+//! from the heap while a connection or a request needs them, so the seven idle station tasks cost
+//! 7 x 4.3 KB of DRAM and ten busy tasks add at most 10 x 4 KB of heap for as long as their requests
+//! last. Without memory, or when a buffer would leave less than 32 KB of free heap (task 5.12), the
+//! connection is dropped (request buffer) or answered 503 `busy` (reply buffer); nothing panics.
 //!
 //! Bounds: the request buffer holds the body too, so there is no second body buffer. A body announced over `MAX_BODY`
 //! is not read: `api` is handed a `MAX_BODY + 1` byte slice from flash, so the 413 comes in the
@@ -79,6 +80,7 @@ use api::state::{
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use config::{HISTORY_ROWS, Pages};
+use embassy_futures::select::{Either, select};
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
 use heapless::{String, Vec};
@@ -90,6 +92,7 @@ use picoserve::routing::{PathRouterService, ServicePathRouter};
 use picoserve::{Config, ResponseSent, Router, Timeouts};
 use static_cell::StaticCell;
 
+use crate::ap_service::{self, Service};
 use crate::assets::Payload;
 use crate::config_task::{read_config, with_config};
 use crate::controller_info::{self, ControllerStrings};
@@ -364,21 +367,38 @@ pub(crate) fn try_box_with<T, F>(args: T, make: impl FnOnce(T) -> F) -> Result<B
 
 /// One connection at a time, for ever. What `picoserve::Server::listen_and_serve` does, except that
 /// the request buffer is taken from the heap once a connection is accepted and given back when it
-/// ends: only the socket buffers are static (listening needs them), so an idle task costs 2.5 KB of
-/// DRAM instead of 6 KB, which is what lets 9 tasks fit beside the 32 KB main stack of the classic
-/// ESP32 (design D14, task 5.1). A failed allocation drops that connection and nothing else.
-async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
+/// ends: only the socket buffers are part of this future (listening needs them), so an idle station
+/// task costs 2.5 KB of DRAM instead of 6 KB, which is what lets the tasks fit beside the 32 KB main
+/// stack of the classic ESP32 (design D14, task 5.1). A failed allocation drops that connection and
+/// nothing else.
+///
+/// On the access point (`access_point`) it returns once that is off, only while no client is
+/// connected (`m6-ap-memory` D2): a request in progress ends by itself or by its limits, so no
+/// handler, held token or upload is ever dropped. On the station it never returns.
+async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared, access_point: bool) {
     let conn = &CONNS[slot];
     let app: App = Router::from_service(Api { shared, conn });
     let mut rx = [0u8; TCP_RX];
     let mut tx = [0u8; TCP_TX];
-    loop {
+    while !access_point || wifi::ap_running() {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
         // A TCP socket listens from the `accept` call below: the image-validity gate (task 6.3).
         crate::validity::HTTP_LISTENING.store(true, core::sync::atomic::Ordering::Release);
-        if let Err(e) = socket.accept(PORT).await {
-            warn!("http {}: accept failed: {:?}", slot, e);
-            continue;
+        let stopped = async {
+            if access_point {
+                ap_service::stopped().await
+            } else {
+                core::future::pending().await
+            }
+        };
+        // The accept first: a client that is there is served, whatever the radio did since.
+        match select(socket.accept(PORT), stopped).await {
+            Either::First(Ok(())) => {}
+            Either::First(Err(e)) => {
+                warn!("http {}: accept failed: {:?}", slot, e);
+                continue;
+            }
+            Either::Second(()) => return,
         }
         conn.reopen();
         // The same socket limits as `listen_and_serve`.
@@ -401,12 +421,17 @@ async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared) -> !
 
 #[embassy_executor::task(pool_size = STA_HTTP_TASKS)]
 pub async fn sta_task(id: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
-    serve(id, stack, shared).await
+    serve(id, stack, shared, false).await;
+    // Not reached: the station's connections never end.
+    core::future::pending().await
 }
 
 #[embassy_executor::task(pool_size = AP_HTTP_TASKS)]
 pub async fn ap_task(id: usize, stack: Stack<'static>, shared: &'static Shared) -> ! {
-    serve(STA_HTTP_TASKS + id, stack, shared).await
+    ap_service::run(Service::Http, || {
+        serve(STA_HTTP_TASKS + id, stack, shared, true)
+    })
+    .await
 }
 
 /// A header that may appear once. `repeated` makes it unusable (module doc).

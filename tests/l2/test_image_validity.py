@@ -399,6 +399,28 @@ def test_scenario_crash_in_the_first_30_s_returns_to_the_previous_image(image, c
     assert read_entries(flash.read_bytes())[1][1] == STATE_INVALID
 
 
+def test_scenario_access_point_without_its_page(image, chip, workdir):
+    """A new image (`ota_1`, built with `force-ap-no-page`: its access point's HTTP connections never start)
+    starts its access point on a unit with no stored network: the station's connections listen, on a network that never
+    comes, so it is not confirmed, well past the 30 s of the gate, and a restart boots the previous image, which reports
+    the failed update. The served access point is `test_scenario_new_image_invalidates_itself_and_confirms_after_30_s`
+    (a blank `nvs`: the access point only) and `test_scenario_first_start_after_an_ota_switch` (spec `firmware-update`
+    "An image reached by its access point only is confirmed when the page is served")."""
+    no_page = os.environ.get("NOVA_L2_NO_AP_PAGE_IMAGE")
+    if not no_page or not Path(no_page).is_file():
+        _missing("NOVA_L2_NO_AP_PAGE_IMAGE not set (build.sh test esp32s3 -- --features force-ap-no-page)")
+    flash = _switched_unit(image, workdir, "no-page", running_app=Path(no_page))
+    text, _ = _run(chip, flash, workdir / "no-page-1.log", "--timeout", "90s")
+    assert _slots_booted(text) == ["0x1f0000"] and INVALIDATED in text
+    # The access point is up with DHCP and DNS; its HTTP connections are the ones this image never starts.
+    assert "wifi: access point '" in text and "ap_dhcp: serving" in text
+    assert MARKED_ANY not in text, "an image whose access point serves no page was confirmed"
+    assert read_entries(flash.read_bytes())[1][1] == STATE_INVALID
+    text2, _ = _run(chip, flash, workdir / "no-page-2.log", "--timeout", "12s")
+    assert _slots_booted(text2) == ["0x10000"], "the previous image must boot"
+    assert LAST_FAILED in text2
+
+
 def test_scenario_no_previous_image_to_fall_back_to_is_not_invalidated(image, chip, workdir):
     """The entry of the running slot is `Undefined` and the other sector selects the same slot (sequence 1 and 3
     are both `ota_0`): nothing to roll back to, so nothing is written (as before the self-mark); the same when the

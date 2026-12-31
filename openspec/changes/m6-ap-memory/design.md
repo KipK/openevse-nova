@@ -17,13 +17,13 @@
 
 ### D1. One small task per service, one heap block each
 
-Each of the three HTTP tasks and the DHCP/DNS task keeps its static slot, reduced to a loop: wait for the access point, take a block, run the service in it, free it. The blocks are separate, so the largest is about 4 KB and a fragmented heap can still give it.
+Each of the three HTTP tasks and the DHCP/DNS task keeps its static slot, reduced to a loop: wait for the access point, take a block, run the service in it, free it. The blocks are separate, 3,864 B for each connection and 5,304 B for DHCP and DNS, so a fragmented heap can still give them.
 
 The tasks read `AP_RUNNING` every 250 ms. `wifi.rs`, its only writer, does not change, and there is no wake to lose: four tasks on one `Signal` would evict each other's waker, a bug met before (`net.rs`, module text).
 
 ### D2. A service ends only between two clients
 
-HTTP: `serve` waits for a client or for the access point to go off, and ends only there. A request in progress is never dropped by this change: it ends by itself, or by the existing limits of its handler (requests, event streams, uploads: 10 s at most without progress) and of the socket. The block is freed then. So no handler, upload hold or event stream has to survive a cancellation that it does not know today.
+HTTP: `serve` waits for a client or for the access point to go off, and ends only there. A request in progress is never dropped by this change: it ends by itself, or by the existing limits of its handler (5 s to read a request, 4 s for a write, 5 s between two states of an event stream, 10 s without a byte of an upload). The block is freed then. So no handler, upload hold or event stream has to survive a cancellation that it does not know today.
 
 DHCP and DNS hold nothing between two packets: their future is dropped at once.
 
@@ -31,12 +31,12 @@ If the access point comes back before a service has ended, the service goes on w
 
 ### D3. No memory is kept for it
 
-The services take their blocks down to `HEAP_FLOOR_BYTES`, 32,768 B, like every other allocation that may be refused: below it the radio and the control turn are at risk, and their failed allocations reset the unit. A refusal is tried again every 250 ms while the access point is on, with one warning in the log.
+The services take their blocks down to `HEAP_FLOOR_BYTES`, 32,768 B, like every other allocation that may be refused: below it the radio and the control turn are at risk, and their failed allocations reset the unit. A refusal is tried again every 250 ms while the access point is on, with one warning in the log. DHCP and DNS take theirs first and HTTP waits for it: a phone without an address could not use the page, and D3b would count that page as served.
 
 Nothing more is needed, because the access point and the pages of the station hardly ever need memory together (owner, 2026-12-31):
 
 - no network stored: the station has no client;
-- network lost: the access point starts after 60 s, and a connection without an answer is closed after 45 s, so the pages opened through the station have given their memory back;
+- network lost: the access point starts after 60 s. The limits of D2 have ended every connection of the station by then, within about 20 s. The 45 s limit of the TCP socket must not be counted on here: with the link down, the network stack does not run it;
 - after a join: the access point was there first, and holds its blocks;
 - button window: the only case where pages may be open beside it. The heap has room for both (E7, plus what this change frees), and if it is short the services start as soon as a page is closed.
 
@@ -44,7 +44,7 @@ Nothing more is needed, because the access point and the pages of the station ha
 
 ### D3b. An update is confirmed only by an access point that serves
 
-Today any listening HTTP task and a running access point are enough to confirm a new image. The services of the access point could now be missing. When only the access point is up, the confirmation asks for one of **its** connections to be listening.
+Today any listening HTTP task and a running access point are enough to confirm a new image. The services of the access point could now be missing. While no station connection has succeeded since the start, the confirmation asks for one of **its** connections to be listening.
 
 ### D4. The heap grows by what leaves the static RAM
 
@@ -54,14 +54,14 @@ Today any listening HTTP task and a running access point are enough to confirm a
 
 | Step | Event | Result |
 |---|---|---|
-| Access point starts | Memory short | The other services run, the missing one is tried again every 250 ms |
+| Access point starts | Memory short | DHCP and DNS first, then the connections that fit; the missing ones are tried again every 250 ms |
 | | Radio refuses the access point | `AP_RUNNING` stays off, nothing is taken |
 | | New image, services missing | The image is not confirmed (D3b): the previous one comes back |
 | Access point runs | Phone leaves, comes back | As today |
 | Access point stops | A request in progress | Ends by itself or by its limits, then the memory is freed |
 | | A firmware upload through it | Same rule: it ends or times out as today |
 | | It starts again at once | Services still there go on; the others start |
-| Repeated starts and stops | Fragmentation | Blocks of at most 4 KB; checked by 10 cycles |
+| Repeated starts and stops | Fragmentation | Blocks of at most 5.3 KB; checked by 10 cycles |
 | Any | Restart or power cut | Nothing is stored |
 
 ## Risks

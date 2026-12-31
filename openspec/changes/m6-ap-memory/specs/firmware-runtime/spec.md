@@ -16,7 +16,7 @@ The HTTP connections, the DHCP server and the name server of the provisioning ac
 - **THEN** the request is not cut by the release of the memory, and the memory is freed once the connection has ended, within 60 s
 
 ### Requirement: A running access point is always served
-Within 5 s of its start, when the memory is there, the provisioning access point SHALL answer DHCP, name and HTTP requests, with as many HTTP connections as before this requirement (3), whatever made it start. When the memory for one of these services is short, Nova SHALL NOT reset, SHALL start the services it can, and SHALL try the missing ones again at least every second while the access point runs.
+Within 5 s of its start, when the memory is there, the provisioning access point SHALL answer DHCP, name and HTTP requests, with as many HTTP connections as before this requirement (3), whatever made it start. When the memory for one of these services is short, Nova SHALL NOT reset, SHALL start DHCP and names first and HTTP only with them, and SHALL try the missing ones again at least every second while the access point runs.
 
 #### Scenario: Network lost
 - **WHEN** the station has been without its network for 60 s and the access point starts

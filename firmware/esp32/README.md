@@ -138,7 +138,8 @@ also builds `test esp32` (the bench image) so that a static growth that only bre
 [--fixture l2 | --installer-max-ma N ...]`, `tools/nova-nvs/README.md`) into the `.merged.bin` at the `nvs` row of the partition table; the
 app image is unchanged. `NOVA_SIZE_REPORT=<file>` appends one size line per build (CI uploads it). `test` images also take
 `-- --features force-single-core` (the single-core layout on any chip), `-- --features force-hook-gate` (the installer-session gate of
-the hook routes on any chip) and `-- --features no-handover-note` (the image never reads, clears or writes the hand-over note, to simulate
+the hook routes on any chip), `-- --features force-ap-no-page` (the access point's HTTP connections never start, an image
+with a network and no page, for `tests/l2/test_image_validity.py`) and `-- --features no-handover-note` (the image never reads, clears or writes the hand-over note, to simulate
 an older firmware version in `tests/l2/test_ota_handover.py`, built by `ci-run.sh nova build` with
 `--version-suffix m`; it implies `test-hooks`, so `build.rs` and `check-guard.sh` refuse it in release and emu images); `NOVA_SNTP_PORT=<port>` (test and emu images only) moves the SNTP port for L2, a release image always uses 123.
 `NOVA_VERSION` (crate version + `+` + revision, also in the app descriptor) and `BUILD_UNIX_S`

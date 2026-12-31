@@ -16,29 +16,30 @@
 //! that joined the access point then resolves its connectivity-probe host to Nova, which answers it
 //! with the portal redirect (`http.rs`).
 //!
-//! The server listens from boot: the stack has its static address from the start and the socket
-//! needs no link. No Wi-Fi event subscription and no wait on `Stack::wait_config_up`.
+//! The servers listen while the access point runs (`m6-ap-memory`): the stack has its static address
+//! from the start and the sockets need no link. No Wi-Fi event subscription and no wait on
+//! `Stack::wait_config_up`.
 //!
-//! Memory: the DHCP socket is static, one UDP socket with a 768 B buffer each way (a DHCP message is
-//! at most 576 B, the minimum every client must accept). The DNS side is a heap box made at boot
-//! ([`DnsState`], about 2.1 KB: the socket's two 512 B buffers and the query and reply buffers), so
-//! it takes nothing from the core-0 stack margin and the task's static future stays small (design
-//! D8, F32).
+//! Memory: both servers, their sockets and their buffers are one future ([`service`]) in a heap block
+//! that the task takes when the access point starts and frees when it stops (`ap_service`), dropping
+//! both at once: they hold nothing between two packets. The DHCP socket has a 768 B buffer each way
+//! (a DHCP message is at most 576 B, the minimum every client must accept), the DNS socket 512 B each
+//! way beside its query and reply buffers. The leases are forgotten with the block: a phone asks
+//! again when the access point is back.
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-use alloc::boxed::Box;
 use edge_dhcp::io::{self, DEFAULT_SERVER_PORT};
 use edge_dhcp::server::Server;
 use edge_nal::{UdpBind, UdpReceive, UdpSend};
 use edge_nal_embassy::{Udp, UdpBuffers};
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::select;
 use embassy_net::Stack;
 use embassy_time::{Duration, Timer};
 use log::{info, warn};
-use static_cell::StaticCell;
 
 use crate::ap_dhcp_options::server_options;
+use crate::ap_service::{self, Service};
 use crate::net::AP_ADDRESS;
 
 /// At most this many leases: the radio's client cap (`config::wifi::AP_MAX_CLIENTS`).
@@ -50,37 +51,23 @@ const DNS_PORT: u16 = 53;
 /// Pause before starting again after a server stopped on an error.
 const RESTART_PAUSE: Duration = Duration::from_secs(5);
 
-static UDP_BUFFERS: StaticCell<UdpBuffers<1, BUF_BYTES, BUF_BYTES, 2>> = StaticCell::new();
-
-/// What the DNS loop owns, in one heap box made at boot ([`dns_state`]): the socket's buffers (one
-/// socket, two datagram slots each way) and the buffers a query is read into and its answer written
-/// from. Not in the task's future: that is a static of the core-0 stack margin (design D8).
-pub struct DnsState {
-    socket: UdpBuffers<1, DNS_BYTES, DNS_BYTES, 2>,
-    query: [u8; DNS_BYTES],
-    reply: [u8; DNS_BYTES],
-}
-
-/// The DNS loop's state, boxed and leaked for good. Call once at boot, before the tasks start: the
-/// heap holds 97 KB then (design F19), and a failed allocation here ends in the allocation error
-/// handler, which resets the unit before any link is up, like a failed task spawn.
-pub fn dns_state() -> &'static mut DnsState {
-    Box::leak(Box::new(DnsState {
-        socket: UdpBuffers::new(),
-        query: [0; DNS_BYTES],
-        reply: [0; DNS_BYTES],
-    }))
-}
-
 #[embassy_executor::task]
-pub async fn ap_dhcp_task(stack: Stack<'static>, dns: &'static mut DnsState) -> ! {
-    match select(dhcp_loop(stack), dns_loop(stack, dns)).await {
-        Either::First(never) | Either::Second(never) => never,
-    }
+pub async fn ap_dhcp_task(stack: Stack<'static>) -> ! {
+    ap_service::run(Service::Addresses, || service(stack)).await
+}
+
+/// Both servers until the access point stops.
+async fn service(stack: Stack<'static>) {
+    select(
+        select(dhcp_loop(stack), dns_loop(stack)),
+        ap_service::stopped(),
+    )
+    .await;
 }
 
 async fn dhcp_loop(stack: Stack<'static>) -> ! {
-    let udp = Udp::new(stack, UDP_BUFFERS.init(UdpBuffers::new()));
+    let buffers = UdpBuffers::<1, BUF_BYTES, BUF_BYTES, 2>::new();
+    let udp = Udp::new(stack, &buffers);
     let mut server = Server::<_, LEASES>::new_with_et(AP_ADDRESS);
     let [a, b, c, _] = AP_ADDRESS.octets();
     server.range_start = Ipv4Addr::new(a, b, c, 2);
@@ -110,19 +97,19 @@ async fn dhcp_loop(stack: Stack<'static>) -> ! {
     }
 }
 
-async fn dns_loop(stack: Stack<'static>, state: &'static mut DnsState) -> ! {
-    let DnsState {
-        socket: buffers,
-        query,
-        reply,
-    } = state;
-    let udp = Udp::new(stack, &*buffers);
+async fn dns_loop(stack: Stack<'static>) -> ! {
+    // One socket, two datagram slots each way, and the buffers a query is read into and its answer
+    // written from.
+    let buffers = UdpBuffers::<1, DNS_BYTES, DNS_BYTES, 2>::new();
+    let mut query = [0u8; DNS_BYTES];
+    let mut reply = [0u8; DNS_BYTES];
+    let udp = Udp::new(stack, &buffers);
     info!("ap_dhcp: answering DNS with {}", AP_ADDRESS);
     loop {
         let local = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DNS_PORT));
         match udp.bind(local).await {
             Ok(mut socket) => {
-                let error = answer_queries(&mut socket, query, reply).await;
+                let error = answer_queries(&mut socket, &mut query, &mut reply).await;
                 warn!("ap_dhcp: DNS stopped: {:?}", error);
             }
             Err(e) => warn!("ap_dhcp: DNS bind failed: {:?}", e),

@@ -74,7 +74,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc::boxed::Box;
 
-use api::validity::{Denied, Health, ImageValidity, Verdict};
+use api::validity::{Denied, Health, ImageValidity, Verdict, http_listening};
 use config::{RecordKey, RecordStatus};
 use embassy_time::{Duration, Instant};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
@@ -91,6 +91,7 @@ use crate::ota::{self, Published};
 use crate::storage::Records;
 
 /// Set by every HTTP task just before its first `accept` (a TCP socket listens from that call).
+/// On a unit reached by its access point only, `ap_service::http_listening` decides instead.
 pub static HTTP_LISTENING: AtomicBool = AtomicBool::new(false);
 
 /// The selected `otadata` entry is being rewritten (from its erase through its read-back): the
@@ -191,7 +192,11 @@ impl Marker {
         self.next_sample = now + SAMPLE_PERIOD;
         let health = Health {
             core1_turns: crate::shared::CORE1_ALIVE.load(Ordering::Acquire),
-            http_listening: HTTP_LISTENING.load(Ordering::Acquire),
+            http_listening: http_listening(
+                crate::wifi::station_joined(),
+                HTTP_LISTENING.load(Ordering::Acquire),
+                crate::ap_service::http_listening(),
+            ),
             network_up: crate::wifi::network_came_up(),
             records_readable: with_config(|c| {
                 // The meter and the MQTT settings are optional: an unreadable one never blocks
