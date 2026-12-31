@@ -64,7 +64,7 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 - [x] 8.1 Test charger, real car, option on, mode Normal: plug in (relay stays open), Start from the page, unplug, plug in again (waits), Start from Home Assistant [L3, owner]
 
-  Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_manual_start.py::test_scenario_plugged_in_car_waits_until_started` passes the same day on the branch `m5-plug-visible`; the start by MQTT, which Home Assistant uses, is covered by 6.3.
+  Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_manual_start.py::test_scenario_plugged_in_car_waits_until_started` passes the same day on the branch `m5-plug-visible`; the start by MQTT, which Home Assistant uses, is covered by 6.3. Then seen on the production charger, 2026-12-31 about 16:48, Nova `9046623`, controller 9.4.3.core.lcd, Hyundai Ioniq 5 (2022): the car plugged in waited, and charged at 31.7 A after Start on the page, with a limit of 1 kWh set (owner).
 
 - [x] 8.2 Same charger: cut the power at the breaker during a started charge (it goes on by itself), then while a car waits (it still waits, Start works) [L3, owner]
 

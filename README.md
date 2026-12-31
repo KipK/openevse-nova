@@ -345,6 +345,7 @@ features have also been checked in the emulator or on hardware.
 - [x] A pause asked by the user no longer ends when the controller wakes by itself, or restarts unseen while the link comes back; checked by host tests
 - [x] The settings can be saved as a file from the Firmware page, and restored with a list of what will change; passwords, badges and the controller's own settings stay out of it ([guide](docs/en/installation.md#save-and-restore-the-settings)); checked on a dev board and a test charger
 - [x] A controller is recognised by its version number, whatever its build (9.4.3 included), and lowering its maximum current never puts the old current back; checked by host tests, the display on a charger with 9.4.3
+- [x] An overrun signal from the electricity meter (optional, over MQTT or HTTP): when the readings are late, the car goes down to 6 A after 15 s, and pauses only if no good reading shows that this is enough; checked on a real charger with a car (6 A within 20 s, back by itself), the pause in the emulator
 - [ ] Security review of the integrated firmware and its interfaces
 - [ ] Long-run tests of charge control, reconnection, memory and flash wear
 - [ ] User and installer documentation, migration guide from upstream

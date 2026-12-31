@@ -105,7 +105,7 @@ For each quantity Nova SHALL keep only the latest reading in RAM, with its value
 - **THEN** no record store runs and the `nvs` erase count is unchanged
 
 ### Requirement: Retained replays are dropped unless the installer allows them
-With "use retained values" off, a measurement message delivered with the retain flag SHALL be dropped and counted, and SHALL NOT change the reading. With it on, it SHALL update the reading, marked retained; only a live message SHALL clear the mark. In a session, a retained message SHALL NOT replace a reading stored by a live message of that session. A retained message on the dynamic power limit topic SHALL update its reading, marked retained, whatever the option; so SHALL one on a vehicle topic.
+With "use retained values" off, a retained measurement message SHALL be dropped and counted. With it on, it SHALL update the reading, marked retained; only a live message SHALL clear the mark. In a session, a retained message SHALL NOT replace a reading stored by a live message of that session. A retained message on the dynamic power limit topic SHALL update its reading, marked retained, whatever the option; so SHALL one on a vehicle topic. One on the overrun signal topic SHALL be dropped.
 
 #### Scenario: Retained value at subscription
 - **WHEN** "use retained values" is off, the grid power topic holds a retained `5000` and Nova subscribes
@@ -138,6 +138,10 @@ With "use retained values" off, a measurement message delivered with the retain 
 #### Scenario: Retained vehicle value with the option off
 - **WHEN** "use retained values" is off and the state of charge topic holds a retained `62` when Nova subscribes
 - **THEN** its reading is 62000, marked retained, and the dropped-retained count is unchanged
+
+#### Scenario: Retained overrun signal
+- **WHEN** "use retained values" is on and the overrun signal topic holds a retained `ON` when Nova subscribes
+- **THEN** its reading stays empty and the dropped-retained count is 1
 
 ### Requirement: The hand-off never presents a retained reading as live
 The volatile interface SHALL give a reading's receive time only together with its kind, live or retained. It SHALL count live readings stored apart from retained ones. It SHALL return every reading and the settings revision in one read.
@@ -344,7 +348,7 @@ A remaining time SHALL be published when it starts, when it ends, when it change
 - **THEN** `session_charge_time_s` is published at most 11 times
 
 ### Requirement: A refused optional subscription keeps the session
-Nova SHALL subscribe to the measurement topics first. When the broker refuses the command topic, `homeassistant/status` or a vehicle topic, or does not answer within 10 s, Nova SHALL keep the session, record the last error `refused`, and go on reading measurements and publishing. It SHALL ask again only in the next session.
+Nova SHALL subscribe to the measurement topics first. When the broker refuses the command topic, `homeassistant/status`, a vehicle topic or the overrun signal topic, or does not answer within 10 s, Nova SHALL keep the session, record the last error `refused`, and go on reading measurements and publishing. It SHALL ask again only in the next session.
 
 #### Scenario: Command topic refused
 - **WHEN** commands are accepted in the settings, load shedding is on, and the broker refuses the command topic
@@ -357,6 +361,10 @@ Nova SHALL subscribe to the measurement topics first. When the broker refuses th
 #### Scenario: Vehicle topic refused
 - **WHEN** load shedding is on, four vehicle topics are set, and the broker refuses one or does not answer for it
 - **THEN** the session stays connected, load shedding keeps its inputs live, the other vehicle topics are read, and `installer/vehicle` names the one refused
+
+#### Scenario: Overrun signal topic refused
+- **WHEN** load shedding is on, the overrun signal topic is set, and the broker refuses it or does not answer for it
+- **THEN** the session stays connected, load shedding keeps its inputs live, the signal is not on, and the MQTT status shows the last error `refused`
 
 ### Requirement: Topics of the vehicle
 Nova SHALL publish `vehicle_soc_pct` and `session_limit_soc_pct` only while the state of charge source is set, `vehicle_range` and `session_limit_range` only while the range source is, `vehicle_charge_time_left_s` and `vehicle_charge_limit_pct` only while theirs is. A value not available SHALL be `None`, and a limit of another kind or none `0`. `session_limit_range` SHALL be `None` while a limit in the other unit is in force. `session_limit_kind` SHALL be `soc` or `range` for these limits.
@@ -402,3 +410,18 @@ Nova SHALL subscribe for an input only if its source is MQTT. A late live or ret
 #### Scenario: No broker for one source
 - **WHEN** the broker goes offline while HTTP grid power reports continue
 - **THEN** Nova keeps processing the reports and only the silent inputs age out under their existing rules
+
+### Requirement: The overrun signal payload is on or off
+Nova SHALL subscribe at QoS 0 to the overrun signal topic when it is set. After optional ASCII whitespace at both ends, `on`, `true` and `1` SHALL read as on, `off`, `false` and `0` as off, in any letter case. The reading SHALL be 1000 thousandths for on and 0 for off. Any other payload SHALL give the error `too_long` above 32 bytes, else `not_a_number`. The parser SHALL never panic.
+
+#### Scenario: Home Assistant states
+- **WHEN** the payloads `ON`, `off`, `True`, `0` and ` 1` with a line feed arrive in turn on the overrun signal topic
+- **THEN** the readings are on, off, on, off and on
+
+#### Scenario: Neither on nor off
+- **WHEN** the payloads `unavailable`, `2`, `1.0`, an empty payload and `{"state":"ON"}` arrive on the overrun signal topic
+- **THEN** each gives the error `not_a_number`, and the signal is not on
+
+#### Scenario: Arbitrary bytes
+- **WHEN** any byte sequence of length 0 to 1024 is read as an overrun signal
+- **THEN** the parser returns a value or an error and never panics

@@ -7,7 +7,7 @@ Defines how a local sender supplies electrical and vehicle readings to Nova over
 ## Requirements
 
 ### Requirement: Partial reports
-Nova SHALL accept a nonempty JSON object on POST /api/v1/inputs/measurements or POST /api/v1/inputs/vehicle with the input token. Each allowed member takes a JSON number or null. An omitted member SHALL keep its value, error and receive time. The 200 response `{"accepted":true}` confirms that the batch is in RAM. Control evaluates the latest readings on its own turn.
+Nova SHALL accept a nonempty JSON object on POST /api/v1/inputs/measurements or POST /api/v1/inputs/vehicle with the input token. Each allowed member takes a JSON number or null, and `grid_overrun` true, false or null. An omitted member SHALL keep its value, error and receive time. The 200 response `{"accepted":true}` confirms that the batch is in RAM. Control evaluates the latest readings on its own turn.
 
 #### Scenario: An independent feed
 - **WHEN** a sender posts `{"grid_power_w":-2300}` 12 s after a report of L1 current
@@ -127,3 +127,22 @@ An input report SHALL update only the shared readings. It SHALL never enqueue a 
 #### Scenario: Sustained feed
 - **WHEN** a meter reports every second for 60 s on an idle unit
 - **THEN** no flash write is attributable to ingestion and a restart leaves all readings empty
+
+### Requirement: The overrun signal over HTTP
+The measurements route SHALL accept `grid_overrun`: true for on, false for off, null for a signal that the sender lost. It SHALL follow the rules of the other members: its source must be HTTP, and a refused report changes nothing. A number or a text SHALL give 400 `invalid_body`.
+
+#### Scenario: Signal with a reading
+- **WHEN** a sender posts `{"grid_overrun":true,"grid_power_w":9400}` with both inputs configured for HTTP
+- **THEN** the response is 200, the signal is on and both readings have the same receive time
+
+#### Scenario: Text instead of a boolean
+- **WHEN** a sender posts `{"grid_overrun":"on"}` or `{"grid_overrun":1}`
+- **THEN** the response is 400 `invalid_body` and the signal is unchanged
+
+#### Scenario: Refused field beside the signal
+- **WHEN** a sender posts `{"grid_overrun":true,"grid_power_w":"high"}` with both inputs configured for HTTP
+- **THEN** the response is 400 `invalid_body` and the signal is unchanged
+
+#### Scenario: Signal over MQTT
+- **WHEN** the overrun signal uses MQTT and a sender posts `{"grid_overrun":true}`
+- **THEN** the response is 422 `invalid_field` naming `grid_overrun` and the signal is unchanged
