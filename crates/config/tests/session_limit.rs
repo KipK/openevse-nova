@@ -870,9 +870,33 @@ fn scenario_start_right_after_a_change_of_mode() {
     let writes = n.writes.len();
     let at = n.h.now;
     n.command(Command::Resume);
-    assert_eq!(n.writes.len(), writes + 1, "past the floor of a mode");
+    assert_eq!(n.writes.len(), writes + 1, "a start does not wait");
     assert_eq!(n.writes[writes].0, at);
     assert!(n.stored().start_given);
+}
+
+/// Mode and start change together within the floor of the mode, as when Normal is chosen while the
+/// car charges under Solar: the start still goes at once.
+#[test]
+fn scenario_start_with_a_mode_changed_within_its_floor() {
+    let mut m = load(&with_manual_start());
+    let normal = m.boot_settings();
+    let solar = UserSettings {
+        mode: Mode::Solar,
+        ..normal
+    };
+    m.observe_user(0, &solar, None, false);
+    assert!(matches!(m.poll_write(0), Some(Step::Run(_))));
+    m.done(0, RecordKey::User, OpResult::unlatched(true));
+    m.observe_user(2_000, &normal, None, true);
+    let Some(Step::Run(Op::Write { bytes, .. })) = m.poll_write(2_000) else {
+        panic!("the start waits for the floor of the mode");
+    };
+    let record = decode_user_record(&bytes).expect("readable");
+    assert_eq!(
+        (record.settings.mode, record.start_given),
+        (Mode::Normal, true)
+    );
 }
 
 #[test]
