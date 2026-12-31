@@ -231,6 +231,9 @@ fn wake_then_sleep(bytes: &[u8]) -> bool {
     })
 }
 
+/// The default of the overrun delay.
+pub const OVERRUN_DELAY_S: u8 = 15;
+
 /// What core 1 hands over at each control turn: the shedding settings and the MQTT cells.
 #[derive(Clone, Debug)]
 pub struct Grid {
@@ -239,6 +242,7 @@ pub struct Grid {
     pub rev: u32,
     pub configured: u16,
     pub readings: [Option<RawReading>; Quantity::COUNT],
+    pub overrun_delay_s: u8,
 }
 
 impl Grid {
@@ -250,6 +254,7 @@ impl Grid {
             rev: 1,
             configured: 0b11_1111,
             readings: [None; Quantity::COUNT],
+            overrun_delay_s: OVERRUN_DELAY_S,
         }
     }
 }
@@ -733,7 +738,8 @@ impl ChargerHarness {
         let mut readings = [None; Quantity::COUNT];
         readings[Quantity::GridVoltage.index()] = reading;
         let configured = 1 << Quantity::GridVoltage.index();
-        self.ch.observe_grid(rev, configured, &readings);
+        self.ch
+            .observe_grid(rev, configured, &readings, OVERRUN_DELAY_S);
     }
 
     /// The start of a control turn: the levels, then the readings of one snapshot.
@@ -744,8 +750,12 @@ impl ChargerHarness {
         if let Some(grid) = &self.grid {
             self.ch.set_shedding(grid.settings);
             self.ch.set_solar(grid.solar);
-            self.ch
-                .observe_grid(grid.rev, grid.configured, &grid.readings);
+            self.ch.observe_grid(
+                grid.rev,
+                grid.configured,
+                &grid.readings,
+                grid.overrun_delay_s,
+            );
         }
         self.vehicle.hand_over(&mut self.ch);
         // Judged now: a press read in this turn finds the limit reached.

@@ -10,6 +10,7 @@
 //! - [`Quantity::GridPowerLimit`]: milliwatts, the dynamic limit on the total grid power;
 //! - [`Quantity::BatteryPower`]: milliwatts, positive = the home battery discharges;
 //! - [`Quantity::SolarPower`]: milliwatts, the solar power for the car;
+//! - [`Quantity::GridOverrun`]: [`on_off_milli`], on or off;
 //! - [`Quantity::VehicleSoc`], [`Quantity::VehicleChargeLimit`]: thousandths of %;
 //! - [`Quantity::VehicleRange`]: thousandths of the [`RangeUnit`] chosen with the topics;
 //! - [`Quantity::VehicleChargeTimeLeft`][]: milliseconds.
@@ -17,8 +18,9 @@
 //! Enforcing these conventions, plausibility and staleness belong to the consumer; this module
 //! only carries the number and the time it was received.
 
-/// What a topic read by Nova carries: eight measurements, then four values of the car (change
-/// `m3-vehicle-data`, design D1). One cell each.
+/// What a topic read by Nova carries: eight measurements, the overrun signal (change
+/// `m5-overrun-signal`, design D1), then four values of the car (change `m3-vehicle-data`, design
+/// D1). One cell each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Quantity {
     GridPower,
@@ -29,6 +31,8 @@ pub enum Quantity {
     GridPowerLimit,
     BatteryPower,
     SolarPower,
+    /// "Limit exceeded", from whoever measures the supply. It can only lower the current.
+    GridOverrun,
     VehicleSoc,
     VehicleRange,
     VehicleChargeTimeLeft,
@@ -40,7 +44,7 @@ const _: () = assert!(Quantity::COUNT <= u16::BITS as usize);
 
 impl Quantity {
     /// Number of quantities.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
     /// Every quantity, in [`Quantity::index`] order.
     pub const ALL: [Quantity; Quantity::COUNT] = [
         Quantity::GridPower,
@@ -51,6 +55,7 @@ impl Quantity {
         Quantity::GridPowerLimit,
         Quantity::BatteryPower,
         Quantity::SolarPower,
+        Quantity::GridOverrun,
         Quantity::VehicleSoc,
         Quantity::VehicleRange,
         Quantity::VehicleChargeTimeLeft,
@@ -262,6 +267,32 @@ pub fn parse_raw(payload: &[u8]) -> Result<i32, PayloadError> {
     Ok(signed as i32)
 }
 
+/// The value of [`Quantity::GridOverrun`]: the thousandths of 1 or 0.
+pub const fn on_off_milli(on: bool) -> i32 {
+    if on {
+        1000
+    } else {
+        0
+    }
+}
+
+/// Parses `[ws](on|true|1|off|false|0)[ws]`, any letter case, into [`on_off_milli`]. Total, like
+/// [`parse_raw`]: anything else is an error, so it is not on.
+pub fn parse_on_off(payload: &[u8]) -> Result<i32, PayloadError> {
+    if payload.len() > MAX_PAYLOAD_LEN {
+        return Err(PayloadError::TooLong);
+    }
+    let body = trim_ascii_space(payload);
+    let is_one_of = |words: [&[u8]; 3]| words.iter().any(|word| body.eq_ignore_ascii_case(word));
+    if is_one_of([b"on", b"true", b"1"]) {
+        Ok(on_off_milli(true))
+    } else if is_one_of([b"off", b"false", b"0"]) {
+        Ok(on_off_milli(false))
+    } else {
+        Err(PayloadError::NotANumber)
+    }
+}
+
 /// Strips ASCII whitespace (space, tab, CR, LF) at both ends: publishers and shell tools
 /// append a newline or pad with tabs.
 fn trim_ascii_space(mut s: &[u8]) -> &[u8] {
@@ -292,7 +323,11 @@ mod tests {
         }
         let bits = |all: &[Quantity]| all.iter().fold(0u16, |b, q| b | 1 << q.index());
         assert_eq!(bits(&Quantity::VEHICLE), Quantity::VEHICLE_BITS);
-        assert_eq!(bits(&Quantity::ALL[..8]), !Quantity::VEHICLE_BITS & 0xFFF);
+        assert_eq!(bits(&Quantity::ALL[..9]), !Quantity::VEHICLE_BITS & 0x1FFF);
+        // The `http_inputs` of a record are the first eight, one bit each from bit 0.
+        assert_eq!(Quantity::GridPower.index(), 0);
+        assert_eq!(Quantity::SolarPower.index(), 7);
+        assert_eq!(Quantity::GridOverrun.index(), 8);
     }
 
     #[test]
@@ -401,6 +436,51 @@ mod tests {
         assert_eq!(parse("1.99999999999999999999999"), Ok(1_999));
     }
 
+    #[test]
+    fn scenario_home_assistant_states() {
+        for (payload, on) in [
+            ("ON", true),
+            ("off", false),
+            ("True", true),
+            ("0", false),
+            (" 1\n", true),
+            ("oN", true),
+            ("\tFALSE\r\n", false),
+            ("true", true),
+            ("OFF", false),
+            ("1", true),
+            (&format!("{:<32}", "on"), true),
+        ] {
+            let want = if on { 1000 } else { 0 };
+            assert_eq!(parse_on_off(payload.as_bytes()), Ok(want), "{payload:?}");
+        }
+    }
+
+    #[test]
+    fn scenario_neither_on_nor_off() {
+        for payload in [
+            "unavailable",
+            "2",
+            "1.0",
+            "",
+            "   ",
+            r#"{"state":"ON"}"#,
+            "unknown",
+            "onn",
+            "o n",
+            "-1",
+            "+1",
+            "01",
+            "yes",
+            "\u{a0}on",
+        ] {
+            let got = parse_on_off(payload.as_bytes());
+            assert_eq!(got, Err(PayloadError::NotANumber), "{payload:?}");
+        }
+        let got = parse_on_off(format!("{:<33}", "on").as_bytes());
+        assert_eq!(got, Err(PayloadError::TooLong));
+    }
+
     /// Renders `milli` with `decimals` decimals, `milli` being a multiple of the decimal's unit.
     fn render(milli: i32, decimals: u32) -> std::string::String {
         let abs = i64::from(milli).unsigned_abs();
@@ -419,6 +499,24 @@ mod tests {
         #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..=1024)) {
             let _ = parse_raw(&bytes);
+        }
+
+        /// The words, in any case and any place among random bytes too.
+        #[test]
+        fn scenario_arbitrary_bytes(
+            bytes in proptest::collection::vec(any::<u8>(), 0..=1024),
+            near in proptest::string::string_regex("[ \t\r\n]{0,2}[oOnNfF01tTrRuUeEaAlLsS]{0,5}[ \t\r\n]{0,2}").unwrap(),
+        ) {
+            for payload in [&bytes[..], near.as_bytes()] {
+                let text = std::string::String::from_utf8_lossy(payload).to_lowercase();
+                let want = match text.trim_matches([' ', '\t', '\r', '\n']) {
+                    _ if payload.len() > 32 => Err(PayloadError::TooLong),
+                    "on" | "true" | "1" => Ok(1000),
+                    "off" | "false" | "0" => Ok(0),
+                    _ => Err(PayloadError::NotANumber),
+                };
+                prop_assert_eq!(parse_on_off(payload), want);
+            }
         }
 
         #[test]

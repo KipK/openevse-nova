@@ -108,10 +108,10 @@ proptest! {
                 }
                 let turn = shedder::Turn { now_ms: now, meter: heard, commanded_ma: asked_ma, voltage_mv: 230_000, phases };
                 alone.set_settings(shedding);
-                alone.observe(rev, SHEDDING_TOPICS, &without);
+                alone.observe(rev, SHEDDING_TOPICS, &without, 15);
                 alone.evaluate(&turn);
                 beside.set_settings(shedding);
-                beside.observe(rev, u16::MAX, &cells);
+                beside.observe(rev, u16::MAX, &cells, 15);
                 beside.evaluate(&turn);
                 solar.set_settings(settings);
                 let (inputs, ev) = beside.measured();
@@ -234,7 +234,7 @@ fn overload(
             refresh_delay_s: 90,
             ..Shedding::DISABLED
         });
-        shed.observe(1, u16::MAX, &cells);
+        shed.observe(1, u16::MAX, &cells, 15);
         shed.evaluate(&shedder::Turn {
             now_ms: now,
             meter: heard,

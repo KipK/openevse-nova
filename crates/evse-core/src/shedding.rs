@@ -1,10 +1,12 @@
 //! Load shedding (change `m2-load-shedding`, design D8). Pure, no transport.
 //!
 //! [`inputs`] follows the grid readings (D2), [`ev_current`] the vehicle's own current (D4.1),
-//! [`shedder`] turns both into the `LoadShedding` cap (D3 to D6).
+//! [`shedder`] turns both into the `LoadShedding` cap (D3 to D6). `overrun` follows the optional
+//! "limit exceeded" signal, which only lowers that cap (change `m5-overrun-signal`).
 
 pub mod ev_current;
 pub mod inputs;
+mod overrun;
 pub mod shedder;
 pub(crate) mod window;
 

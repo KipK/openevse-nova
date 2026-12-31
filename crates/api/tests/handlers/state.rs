@@ -269,6 +269,7 @@ pub fn full_state() -> ChargerState {
                 reason: Reason::SettingsUnreadable,
             },
             power_limit_w: Some(u32::MAX),
+            overrun_signal: false,
         },
         user_limit_ma: u32::MAX,
         permitted_ma: u32::MAX,
@@ -1221,6 +1222,7 @@ fn every_shedding_name_and_input_reaches_its_own_member() {
         s.shedding = SheddingStatus {
             state,
             power_limit_w: Some(9_000),
+            overrun_signal: false,
         };
         let mut buf = [0u8; STATE_BUF];
         let snapshot = Snapshot {

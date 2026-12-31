@@ -504,6 +504,7 @@ fn solar_shedding_and_schedule_topics_follow_their_options() {
     rig.snapshot.state.shedding = SheddingStatus {
         state: SheddingState::Active,
         power_limit_w: Some(9_000),
+        overrun_signal: false,
     };
     rig.ctx.shedding.0[0] = Some(InputView {
         status: InputStatus::Live,
@@ -564,6 +565,7 @@ fn every_topic_publishes_its_own_source() {
             reason: Reason::InputMissing,
         },
         power_limit_w: Some(9_100),
+        overrun_signal: false,
     };
     s.permitted_ma = 13_000;
     s.binding = CapSource::Cable;

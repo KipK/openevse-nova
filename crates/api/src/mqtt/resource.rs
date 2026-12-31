@@ -142,6 +142,7 @@ pub(crate) fn reading_name(quantity: Quantity) -> &'static str {
         GridPowerLimit => "grid_power_limit",
         BatteryPower => "battery_power",
         SolarPower => "solar_power",
+        GridOverrun => "grid_overrun",
         VehicleSoc => "soc",
         VehicleRange => "range",
         VehicleChargeTimeLeft => "charge_time_left",

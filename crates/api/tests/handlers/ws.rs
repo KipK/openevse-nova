@@ -63,6 +63,7 @@ pub(crate) fn snapshot(seq: u32, permitted_ma: u32, now_ms: u64) -> Snapshot {
     state.shedding = SheddingStatus {
         state: SheddingState::Off,
         power_limit_w: None,
+        overrun_signal: false,
     };
     state.settings_rev = 1;
     state.user_limit_ma = 16_000;
@@ -981,6 +982,7 @@ fn a_new_meter_message_sends_nothing_a_status_value_reason_or_cap_change_does() 
     snap.state.shedding = SheddingStatus {
         state: SheddingState::Active,
         power_limit_w: Some(9_000),
+        overrun_signal: false,
     };
     let input = |status, value, at_ms| {
         Some(InputView {

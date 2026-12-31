@@ -120,7 +120,8 @@ impl Unit {
             refresh_delay_s: self.delay_s,
             ..Shedding::DISABLED
         });
-        self.shed.observe(self.rev, self.configured, &self.cells);
+        self.shed
+            .observe(self.rev, self.configured, &self.cells, 15);
         self.shed.evaluate(&shedder::Turn {
             now_ms: self.now,
             meter: self.heard,

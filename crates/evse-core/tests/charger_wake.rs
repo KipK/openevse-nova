@@ -120,8 +120,24 @@ impl Rig {
             let reading = RawReading::live(Ok(grid_mw), self.now);
             self.readings[Quantity::GridPower.index()] = Some(reading);
         }
-        let configured = 1 << Quantity::GridPower.index();
-        self.ch.observe_grid(1, configured, &self.readings);
+        let configured = 1 << Quantity::GridPower.index() | 1 << Quantity::GridOverrun.index();
+        self.ch.observe_grid(1, configured, &self.readings, 15);
+    }
+
+    /// The overrun signal comes on and the meter dies, with the fallback `min`: 0 A 90 s later.
+    fn overrun(&mut self) {
+        self.ch.set_shedding(Shedding {
+            fallback: Fallback::Min,
+            ..LIMIT_9_KW
+        });
+        self.next_reading_ms = u64::MAX;
+        self.signal(true);
+    }
+
+    fn signal(&mut self, on: bool) {
+        let value = if on { 1_000 } else { 0 };
+        self.readings[Quantity::GridOverrun.index()] = Some(RawReading::live(Ok(value), self.now));
+        self.turn();
     }
 
     fn turn(&mut self) {
@@ -637,6 +653,45 @@ fn scenario_load_shedding_during_a_try() {
     assert_eq!((fd.len(), fe.len()), (1, 2));
     assert!(fd[0] >= opened + 30_000 && fe[1] >= fd[0] + 10_000);
     assert_eq!(r.times("FS").len(), pauses);
+}
+
+/// Change `m5-overrun-signal`: the signal pauses at every stage of the first try, or before it.
+#[test]
+fn no_wake_during_a_pause_by_the_overrun_signal() {
+    for lead_ms in [0, 5_000, 20_000, 40_000, 55_000, 100_000] {
+        let mut r = Rig::new(Mode::Scheduled, 2, BOTH);
+        r.house(LIGHT_W);
+        r.run(30_000);
+        r.overrun();
+        r.run(lead_ms);
+        r.ch.set_wall_clock(r.now, at(0, 22, 0));
+        r.run(100_000_u64.saturating_sub(lead_ms));
+        let state = r.ch.state(r.now);
+        assert!(state.shedding.overrun_signal, "{lead_ms}");
+        assert_eq!(
+            state.closed.iter().collect::<Vec<_>>(),
+            [Gate::BelowMinimum]
+        );
+        let frames = |r: &Rig| (r.times("FE").len(), r.times("FD").len());
+        let before = frames(&r);
+        assert_eq!(before.0, usize::from(lead_ms < 100_000), "{lead_ms}");
+        assert_eq!(r.wake(), None, "{lead_ms}");
+        r.run(300_000);
+        assert_eq!(frames(&r), before, "{lead_ms}");
+        assert_eq!(r.wake(), None, "{lead_ms}");
+
+        r.next_reading_ms = r.now;
+        r.signal(false);
+        let off = r.now;
+        r.run(150_000);
+        let start = r.times("FE")[before.0];
+        // The wait of 7 s for a rise filter of 0, and the resume dwell.
+        assert!(
+            (off + 37_000..off + 60_000).contains(&start),
+            "{lead_ms}: {}",
+            start - off
+        );
+    }
 }
 
 #[test]

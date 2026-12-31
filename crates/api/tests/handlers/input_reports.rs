@@ -49,11 +49,15 @@ const NAMES: [&str; Quantity::COUNT] = [
     "grid_power_limit",
     "battery_power",
     "solar_power",
+    "grid_overrun",
     "soc",
     "range",
     "charge_time_left",
     "charge_limit",
 ];
+
+/// Every quantity that the settings documents give a source to: not the overrun signal yet.
+pub const SELECTABLE: u16 = !(1 << Quantity::GridOverrun.index()) & ((1 << Quantity::COUNT) - 1);
 
 pub fn bits(quantities: &[Quantity]) -> u16 {
     (quantities.iter()).fold(0, |bits, quantity| bits | 1 << quantity.index())
@@ -798,9 +802,9 @@ fn scenario_vehicle_source_changed() {
 /// Topics count while MQTT is enabled, HTTP inputs always; the bit of each is that of its quantity.
 #[test]
 fn each_source_has_the_bit_of_its_quantity() {
-    let flash = flash(0b0101_0101_0101, 0b1010_1010_1010, 1);
+    let flash = flash(0b0_1010_0101_0101, 0b1_0100_1010_1010, 1);
     let unit = Unit::boot(flash);
-    assert_eq!(unit.cells.snapshot().configured, 0b1111_1111_1111);
+    assert_eq!(unit.cells.snapshot().configured, 0b1_1110_1111_1111);
     let mut mqtt = unit.rig.config.mqtt().clone();
     mqtt.enabled = false;
     assert_eq!(configured_bits(&mqtt), 0b0101_0101);
@@ -868,7 +872,7 @@ fn with_http_inputs(flash: &BTreeMap<u8, Vec<u8>>, http: u16) -> BTreeMap<u8, Ve
     let mut mqtt = decode_mqtt(&flash[&(RecordKey::Mqtt as u8)]).unwrap();
     mqtt.measurements.http_inputs = http as u8;
     let mut car = decode_vehicle(&flash[&(RecordKey::Vehicle as u8)]).unwrap();
-    car.http_inputs = (http >> 8) as u8;
+    car.http_inputs = (http >> VehicleSoc.index()) as u8;
     for record in [Record::Mqtt(mqtt), Record::Vehicle(car)] {
         flash.insert(record.key() as u8, encode(&record).unwrap().to_vec());
     }
@@ -889,7 +893,7 @@ fn only_a_report_answered_200_changes_a_reading() {
             1 => Just(Meanwhile::MeterStored),
             1 => Just(Meanwhile::CarStored),
         ],
-        http in prop_oneof![Just(0xFFF), 0..=0xFFFu16],
+        http in prop_oneof![Just(SELECTABLE), (0..=0x1FFFu16).prop_map(|http| http & SELECTABLE)],
         (path, body, fault) in a_body(),
     )| {
         let mut flash = with_http_inputs(&base, http);

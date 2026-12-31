@@ -408,16 +408,21 @@ impl Charger {
     /// voltage to the link, and shedding needs the past when it is enabled. It judges no age: the
     /// snapshot was taken before this turn's clock is read (A6), so freshness and the cap wait for
     /// the input call that follows.
+    ///
+    /// `overrun_delay_s` is stored with the source of the overrun signal, under the same `rev`
+    /// (`m5-overrun-signal` D6).
     pub fn observe_grid(
         &mut self,
         rev: u32,
         configured: u16,
         readings: &[Option<RawReading>; Quantity::COUNT],
+        overrun_delay_s: u8,
     ) {
         self.grid_voltage
             .observe(rev, readings[Quantity::GridVoltage.index()]);
         self.link.set_voltage(self.effective_voltage().value_mv);
-        self.shedder.observe(rev, configured, readings);
+        self.shedder
+            .observe(rev, configured, readings, overrun_delay_s);
     }
 
     /// Takes the values of the car (`m3-vehicle-data` D1), from the same snapshot and at the same

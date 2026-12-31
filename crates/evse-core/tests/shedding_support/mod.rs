@@ -8,7 +8,9 @@ use evse_core::shedding::shedder::{
 };
 use evse_core::shedding::{Fallback, Settings};
 use rapi::link::Observed;
-pub use Quantity::{GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit};
+pub use Quantity::{
+    GridCurrentL1, GridCurrentL2, GridCurrentL3, GridOverrun, GridPower, GridPowerLimit,
+};
 
 pub const STEP_MS: u64 = 250;
 pub const ALL_TOPICS: u16 = 0b11_1111;
@@ -38,6 +40,7 @@ pub struct Unit {
     pub configured: u16,
     pub phases: u8,
     pub voltage_mv: u32,
+    pub overrun_delay_s: u8,
     /// What `$GG` tells each second; `None`: nothing comes.
     pub meter_ma: Option<i32>,
     heard: Option<Observed<i32>>,
@@ -56,6 +59,7 @@ impl Unit {
             configured: ALL_TOPICS,
             phases: 1,
             voltage_mv: 230_000,
+            overrun_delay_s: 15,
             meter_ma: Some(ev_ma as i32),
             heard: None,
             commanded_ma: ev_ma,
@@ -75,7 +79,8 @@ impl Unit {
     /// One control turn at `now`.
     pub fn turn(&mut self) {
         self.shed.set_settings(self.settings);
-        self.shed.observe(self.rev, self.configured, &self.cells);
+        self.shed
+            .observe(self.rev, self.configured, &self.cells, self.overrun_delay_s);
         self.shed.evaluate(&Turn {
             now_ms: self.now,
             meter: self.heard,
@@ -132,6 +137,18 @@ impl Unit {
     pub fn retained(&mut self, q: Quantity, value: i32) {
         self.cells[q.index()] = Some(RawReading::retained(Ok(milli(q, value)), self.now));
         self.turn();
+    }
+
+    /// The overrun signal says on or off now, not read yet.
+    pub fn signal(&mut self, on: bool) {
+        self.put(GridOverrun, if on { 1_000 } else { 0 });
+    }
+
+    /// The vehicle takes the whole amps of the cap at once, nothing below 6 A.
+    pub fn follow(&mut self) {
+        let amps = self.cap().unwrap_or(32_000).min(32_000) / 1_000;
+        self.commanded_ma = if amps < 6 { 0 } else { amps * 1_000 };
+        self.meter_ma = Some(self.commanded_ma as i32);
     }
 
     /// The same live values at 0, 5 and 13 s: live, with a cap in force, that the last one may

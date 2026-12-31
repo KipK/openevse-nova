@@ -11,11 +11,12 @@ use evse_core::shedding::{Fallback, Settings as Shedding};
 use evse_core::solar::{self, Battery, Settings as Solar, SolarStatus, State};
 use proptest::prelude::*;
 use Quantity::{
-    BatteryPower, GridCurrentL1, GridCurrentL2, GridCurrentL3, GridPower, GridPowerLimit,
-    GridVoltage, SolarPower, VehicleChargeLimit, VehicleChargeTimeLeft, VehicleRange, VehicleSoc,
+    BatteryPower, GridCurrentL1, GridCurrentL2, GridCurrentL3, GridOverrun, GridPower,
+    GridPowerLimit, GridVoltage, SolarPower, VehicleChargeLimit, VehicleChargeTimeLeft,
+    VehicleRange, VehicleSoc,
 };
 
-use crate::input_reports::{bits, flash, Unit, CAR, METER};
+use crate::input_reports::{bits, flash, Unit, CAR, METER, SELECTABLE};
 use crate::input_token::change;
 
 const POWER_LIMIT: Shedding = Shedding {
@@ -40,6 +41,7 @@ const MEMBERS: [&str; Quantity::COUNT] = [
     "grid_power_limit_w",
     "battery_power_w",
     "solar_power_w",
+    "grid_overrun",
     "soc_pct",
     "range_km",
     "charge_time_left_s",
@@ -731,6 +733,7 @@ fn a_value(quantity: Quantity) -> impl Strategy<Value = Option<String>> {
         GridPowerLimit => (0, 12_000_000),
         BatteryPower => (-4_000_000, 4_000_000),
         SolarPower => (0, 8_000_000),
+        GridOverrun => (0, 1_000),
         VehicleSoc | VehicleChargeLimit => (0, 100_000),
         VehicleRange => (0, 2_000_000),
         VehicleChargeTimeLeft => (0, 604_800_000),
@@ -744,10 +747,12 @@ fn a_value(quantity: Quantity) -> impl Strategy<Value = Option<String>> {
 }
 
 fn a_batch() -> impl Strategy<Value = Batch> {
-    let each = Quantity::ALL.map(|q| {
+    let selectable = (Quantity::ALL.into_iter()).filter(|q| SELECTABLE & bits(&[*q]) != 0);
+    let each = selectable.map(|q| {
         prop::option::weighted(0.5, a_value(q)).prop_map(move |value| value.map(|v| (q, v)))
     });
-    Vec::from(each).prop_map(|batch| batch.into_iter().flatten().collect())
+    each.collect::<Vec<_>>()
+        .prop_map(|batch| batch.into_iter().flatten().collect())
 }
 
 fn a_step() -> impl Strategy<Value = Step> {
@@ -810,7 +815,7 @@ struct Traced {
 
 impl Traced {
     fn new(http: u16, phases: u8, options: &Options) -> Traced {
-        let mut unit = Unit::boot(flash(http, 0xFFF & !http, phases));
+        let mut unit = Unit::boot(flash(http, SELECTABLE & !http, phases));
         (unit.shedding, unit.solar) = (options.shedding, options.solar);
         unit.turn();
         let mode = Command::SetMode(options.mode);
@@ -883,11 +888,11 @@ proptest! {
     fn the_transport_changes_nothing(
         options in some_options(),
         three_phases in any::<bool>(),
-        mixed in 0..=0xFFFu16,
+        mixed in (0..=0x1FFFu16).prop_map(|mixed| mixed & SELECTABLE),
         steps in prop::collection::vec(a_step(), 1..25),
     ) {
         let phases = if three_phases { 3 } else { 1 };
-        let mut units = [0xFFF, 0, mixed].map(|http| Traced::new(http, phases, &options));
+        let mut units = [SELECTABLE, 0, mixed].map(|http| Traced::new(http, phases, &options));
         for (n, step) in steps.iter().enumerate() {
             let outcomes = units.each_mut().map(|unit| {
                 unit.step(step);
@@ -914,7 +919,7 @@ proptest! {
         ],
         after in prop::collection::vec(prop_oneof![1..=5_000u64, Just(20_000), Just(61_000)], 1..12),
     ) {
-        let mut traced = Traced::new(0xFFF, 1, &options);
+        let mut traced = Traced::new(SELECTABLE, 1, &options);
         for step in &steps {
             traced.step(step);
         }
