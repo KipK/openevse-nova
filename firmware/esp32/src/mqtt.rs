@@ -40,11 +40,11 @@
 //! **Order and pace (`m3-mqtt-discovery` D5).** The measurement topics are subscribed first; then
 //! comes the first round of values, `status` first, then `online`: nothing shows a state from before
 //! a cut as current. Then come the optional subscriptions ([`Optional`]), one at a time, which the
-//! broker may refuse without ending the session: the commands, Home Assistant, then the topics of
-//! the car (`m3-vehicle-data` D1). Once the first two are answered come the announcements of the
-//! entities (`api::mqtt::announce`), in turn with the values. Each publish waits for the broker's
-//! acknowledgement (A23) and nothing is read meanwhile, so the loop reads every message received,
-//! then sends one.
+//! broker may refuse without ending the session: the overrun signal (`m5-overrun-signal` D1), the
+//! commands, Home Assistant, then the topics of the car (`m3-vehicle-data` D1). Once those before
+//! the car's are answered come the announcements of the entities (`api::mqtt::announce`), in turn
+//! with the values. Each publish waits for the broker's acknowledgement (A23) and nothing is read
+//! meanwhile, so the loop reads every message received, then sends one.
 //!
 //! **Commands (`m3-mqtt-discovery` D4).** [`receive`] handles every message of a session and waits
 //! for the outcome of a command: no queue, and the order of arrival is kept. A session that ends
@@ -234,7 +234,7 @@ fn set_refused(optional: Optional) {
         s.last_error = Some((ErrorKind::Refused, now_ms()));
         match optional {
             Optional::Commands => s.commands_refused = true,
-            Optional::HomeAssistant => {}
+            Optional::HomeAssistant | Optional::Overrun => {}
             Optional::Vehicle(quantity) => s.vehicle_refused |= 1 << quantity.index(),
         }
     });
@@ -725,6 +725,9 @@ enum Optional {
     Commands,
     /// `homeassistant/status`.
     HomeAssistant,
+    /// The topic of the overrun signal (`m5-overrun-signal` D1): optional, so that a broker that
+    /// refuses it does not cost load shedding its readings.
+    Overrun,
     /// The topic of a value of the car (`m3-vehicle-data` D1).
     Vehicle(Quantity),
 }
@@ -896,15 +899,21 @@ async fn session(
         }
     }
 
-    // The topics of the car, only known from here on: their subscriptions are optional, so they are
-    // not part of the loop above, which ends the session for one refusal.
+    // The overrun signal, then the topics of the car, only known from here on: their subscriptions
+    // are optional, so they are not part of the loop above, which ends the session for one refusal.
+    let signal = s.measurements.overrun.topic.as_str();
+    if !signal.is_empty() {
+        // Cannot fail, as above.
+        let _ = inbox.topics.push((signal, Quantity::GridOverrun));
+    }
+    let vehicle_start = inbox.topics.len();
     for ((_, topic), quantity) in vehicle.topics().into_iter().zip(Quantity::VEHICLE) {
         if !topic.is_empty() {
             // Cannot fail: no more topics than quantities.
             let _ = inbox.topics.push((topic, quantity));
         }
     }
-    let mut vehicle_topics = next..inbox.topics.len();
+    let mut vehicle_topics = vehicle_start..inbox.topics.len();
 
     kept.scheduler.reset();
     update_status(|st| {
@@ -916,7 +925,9 @@ async fn session(
     info!("mqtt: connected");
 
     // Sent from the loop below, so that measurements keep coming while they wait for an answer.
+    // The signal first: it is the one that protects the supply.
     let mut to_ask = [
+        (!signal.is_empty(), Optional::Overrun),
         (s.accept_commands, Optional::Commands),
         (s.home_assistant, Optional::HomeAssistant),
     ]
@@ -1015,6 +1026,7 @@ async fn session(
                 let filter = match optional {
                     Optional::Commands => command_filter(&commands, s.protocol),
                     Optional::HomeAssistant => TopicFilter::new(HOME_ASSISTANT_STATUS),
+                    Optional::Overrun => TopicFilter::new(signal),
                     Optional::Vehicle(quantity) => TopicFilter::new(inbox.topic_of(quantity)),
                 };
                 match subscribe(&mut conn, filter).await {

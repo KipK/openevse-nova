@@ -36,8 +36,8 @@
 
 ## 4. Firmware
 
-- [ ] 4.1 [L1] ESP32 glue: the signal topic subscribed among the optional ones, before those of the car, and the delay passed to the charger with the readings. Check: the release image builds, the firmware's own `cargo fmt --check` passes, no `.await` in the hand-off.
-- [ ] 4.2 [L1] Size of `release esp32` before and after, and the stack of the reading path on core 1. Check: under the ceiling, both figures noted here, F30 corrected.
+- [x] 4.1 [L1] ESP32 glue: the signal topic subscribed among the optional ones, before those of the car, and the delay passed to the charger with the readings. Check: the release image builds, the firmware's own `cargo fmt --check` passes, no `.await` in the hand-off. Done: subscribed first of the optional ones, a refusal records `refused` only.
+- [x] 4.2 [L1] Size of `release esp32` before and after, and the stack of the reading path on core 1. Check: under the ceiling, both figures noted here, F30 corrected. Done: `release esp32` 1,402,736 B to 1,407,872 B (+5,136 B, 14,992 B under the gate); `test esp32s3` 1,454,256 B to 1,459,408 B (+5,152 B). Stack on esp-emu (L2, `test esp32s3`, shedding with its meter over MQTT, the signal with both steps after): core 1 high-water 2,848 of 7,936 B before and after; main stack 18,268 to 18,396 B of a room 320 B smaller. `STATE_BUF` 3,436 B and the OTA reserve 45,208 B unchanged.
 
 ## 5. Web UI and guides
 

@@ -644,7 +644,12 @@ fn observe_readings(charger: &mut Charger) -> u16 {
     charger.set_shedding(shedding);
     charger.set_solar(solar);
     let snapshot = MQTT_READINGS.snapshot();
-    charger.observe_grid(snapshot.meter_rev, snapshot.configured, &snapshot.readings);
+    charger.observe_grid(
+        snapshot.meter_rev,
+        snapshot.configured,
+        &snapshot.readings,
+        snapshot.overrun_delay_s,
+    );
     charger.observe_vehicle(snapshot.rev, snapshot.range_unit, &snapshot.readings);
     snapshot.configured
 }

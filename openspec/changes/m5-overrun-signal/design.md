@@ -78,7 +78,7 @@ Paths are relative to the repository. Lines are those of `a04e1d09`.
 | F27 | The web UI has 117 B left of 131,072 B on `main` | probe 0.1; limit in `firmware/esp32/ui_pack.rs` |
 | F28 | Lag of the readings behind the signal: 12 s once, 0 to 0.7 s four times | history of the owner's Home Assistant, five overruns, 2026-12-30 |
 | F29 | The owner's car settles about 5 to 7 s after a cut | same source |
-| F30 | The release image is 1,402,736 B, 20,128 B left; this change takes 1.5 to 2.5 KB | the first figures from the coordinator; the second an unverified estimate, measured in 4.2 |
+| F30 | `release esp32` is 1,402,736 B on `main` (20,128 B left) and 1,407,872 B with this change: +5,136 B, the web UI's +101 B included, 14,992 B left | the first from the coordinator; the second measured in 4.2 |
 | F31 | Room in the web UI with this change and the cuts of D9: 115 B free | probe 0.1, 2026-12-31, before the two texts of the delay were changed |
 | F32 | The signal ends 7 s after the cut four times, 12 s once | same source as F28 |
 | F33 | The current of the vehicle that goes with a reading is the highest of the 7 to 8 s before its receipt, never above the current it was told | `crates/evse-core/src/shedding/ev_current.rs:11–13, 59–95, 115–131` |

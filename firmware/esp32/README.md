@@ -84,16 +84,18 @@ the single-core path on any chip with `-- --features force-single-core` (implies
 MQTT (`src/mqtt.rs`): one `mqtt` task on
 core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
 `mqtt` record, no TLS. It subscribes to the topics of the measurements, raw numbers (grid power, the current of L1, L2 and L3, voltage,
-power limit, battery power, solar power), and of the car (state of charge, range, remaining charge time, charge limit; all
-readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
+power limit, battery power, solar power), of the "limit exceeded" signal of load shedding, and of the car (state of
+charge, range, remaining charge time, charge limit; all readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
 `online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
 (`crates/api/tests/mqtt_never_acts.rs`).
 - Routes (`src/installer_path.rs`, installer session or an open page): the one `mqtt` record has two resources, each PUT keeping the
   other part. `GET`/`PUT /api/v1/installer/mqtt`: the connection and its status.
-  `GET`/`PUT /api/v1/installer/measurements`: the eight topics, `use_retained`, `mqtt_state` and the readings. A stored
+  `GET`/`PUT /api/v1/installer/measurements`: the eight topics, the topic and delay of the overrun signal,
+  `use_retained`, `mqtt_state` and the readings. A stored
   PUT of either clears every reading and reconnects. `GET`/`PUT /api/v1/installer/vehicle`: the
   four topics of the car, a record of its own; a stored PUT clears the values of the car only and reconnects. The broker
-  may refuse a vehicle topic without ending the session: `refused` names it.
+  may refuse a vehicle topic without ending the session: `refused` names it. The same for the topic of the overrun
+  signal, which only sets the last error.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.
 - Heap rule: a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
