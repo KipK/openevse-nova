@@ -147,7 +147,7 @@ Cost: a user pause is lost in such a dip, as in a full power cut. A stored start
 
 Dropped after the probe, they gain nothing: the reuse of keys for `setup.ap_name`, the two setup titles, `charge.status.label` and `update.restarting`. The safety warnings (stuck relay, opening the firmware page, start without badge) are not touched.
 
-Result on the built page, `tools/ui-size.sh origin/main`: -107 B, 158 B left. The budget is not raised.
+Result on the built page, `tools/ui-size.sh origin/main`: -66 B, 117 B left. The budget is not raised.
 
 While a car waits, load shedding says "Cannot charge now" on the Charge screen instead of promising a resume, and gives no advice on its own page. "Below minimum" does not hide the sentence of the start. A start given during load shedding is confirmed by its gate opening: the page's resume command carries a `start` flag for that.
 

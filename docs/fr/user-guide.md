@@ -41,7 +41,7 @@ Vous préférez que la voiture attende votre accord ? Ouvrez **Réglages** > **V
 
 Exemple : vous branchez à 18 h. L’écran dit **Appuyez sur Démarrer pour charger.** Vous appuyez sur **Démarrer** et la voiture charge jusqu’au débranchement. La fois suivante, elle attend de nouveau.
 
-- Vous pouvez aussi activer **Charge enabled** dans [Home Assistant](home-assistant.md#accepter-les-commandes), ou appuyer brièvement sur le bouton de la borne, sur les bornes où il met la charge en pause.
+- Vous pouvez aussi activer **Charge enabled** dans [Home Assistant](home-assistant.md#accepter-les-commandes), ou appuyer brièvement sur le bouton de la borne, sur les bornes où il met la charge en pause. Si la charge s’arrête aussitôt, utilisez la page.
 - L’option agit en mode **Normal** seulement. Les modes **Solaire**, **Programmé** et **Boost** n’attendent pas **Démarrer**. Une voiture qui attendait seulement le soleil ou un créneau attend **Démarrer** si vous choisissez ensuite **Normal**.
 - Un seul **Démarrer** suffit jusqu’au débranchement. **Après une coupure de courant, une charge déjà démarrée reprend toute seule.** Une voiture pas encore démarrée attend toujours.
 - Si le [délestage](load-shedding.md) retient la charge, vous pouvez quand même appuyer sur **Démarrer** : la charge commencera quand il y aura de la marge.

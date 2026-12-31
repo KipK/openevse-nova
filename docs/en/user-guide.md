@@ -41,7 +41,7 @@ Do you prefer the car to wait until you say so? Open **Settings** > **Vehicle** 
 
 Example: you plug in at 6 pm. The screen says **Press Start to charge.** You tap **Start** and the car charges until you unplug it. The next time, it waits again.
 
-- You can also turn on **Charge enabled** in [Home Assistant](home-assistant.md#accept-commands), or briefly press the charger's button, on chargers where it pauses charging.
+- You can also turn on **Charge enabled** in [Home Assistant](home-assistant.md#accept-commands), or briefly press the charger's button, on chargers where it pauses charging. If charging stops again at once, use the page.
 - It applies in mode **Normal** only. **Solar**, **Scheduled** and **Boost** do not wait for **Start**. A car that is only waiting for sun or a slot waits for **Start** if you then choose **Normal**.
 - One **Start** is enough until you unplug. **After a power cut, a charge already started goes on by itself.** A car not started yet still waits.
 - If [load shedding](load-shedding.md) holds the charge, you can press **Start** anyway: charging begins when there is room.

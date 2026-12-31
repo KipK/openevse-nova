@@ -637,6 +637,7 @@ describe('m5-manual-start web-ui', () => {
       snapshot.closed_gates = ['session_limit', 'manual_start'];
     });
     expect(main()?.textContent?.trim()).toBe('Resume without limit');
+    expect(screen.queryByText(sentence)).toBeNull();
     await waits(snapshot => { snapshot.closed_gates = ['firmware_update', 'manual_start']; });
     expect(main()).toBeNull();
   });

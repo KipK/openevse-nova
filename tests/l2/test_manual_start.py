@@ -281,8 +281,8 @@ def test_scenario_power_cut_while_waiting(unit):
     start = relay_len(unit)
     _power_cut(unit)
     # Under the boot lock, with the option in use, the car is unknown rather than absent.
-    s = try_state(unit)
-    assert relay_state(ChainEmu(unit))["locked"] == "1" and s["vehicle_connected"] is not False, s
+    s = _wait_state(unit, lambda _: True, "the link after the cut")
+    assert relay_state(ChainEmu(unit))["locked"] == "1" and s["vehicle_connected"] is None, s
     _wait_frame(unit, start, "SB")
     sim(unit, "/api/ev/request_charge")
     _stays_waiting(unit, start, 15_000)

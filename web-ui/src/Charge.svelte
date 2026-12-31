@@ -152,9 +152,9 @@
   const sentence = $derived(!!lead || !!limitKey || !!scheduled || !!shedding || !!solar);
   const holdLeft = $derived(!shedding && solar?.holdMs !== undefined
     ? formatDuration(Math.ceil((solar.holdMs - elapsedMs) / 1000)) : '');
-  // A reached limit is not named where the banner says it in plain words.
+  // Where the banner says a reached limit in plain words, neither it nor the Start it hides is named.
   // The wait for a start is said even while load shedding leaves no room.
-  const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(gate === 'session_limit' && reached)
+  const gate = $derived(snapshot?.closed_gates.find(gate => gate !== 'mode_off' && !(reached && (gate === 'session_limit' || gate === 'manual_start'))
     && !(gate === 'below_minimum' && snapshot.closed_gates.includes('manual_start'))));
   // A shedding or solar pause closes "below minimum": the banner already names it, so it is not an "other item".
   const otherGates = $derived(snapshot?.closed_gates.filter(gate => gate !== 'mode_off' && gate !== 'rfid' && gate !== 'manual_start'
