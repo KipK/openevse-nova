@@ -5,17 +5,19 @@ Starts once `m6-tls-client` and `m6-github-update` are on `main`.
 ## 0. Before the code
 
 - [ ] 0.1 Reconcile this change with the merged specs of `m6-github-update` (`published-updates`, size of the page, reasons of `download_failed`). Check: `openspec validate m6-language-packs --strict`, no requirement changed twice
-- [ ] 0.2 [L1] Translate the whole file into Japanese and German first, and measure both packs. Check: at most 28,608 B each, else the way out of the design; sizes noted in L10
+- [x] 0.2 [L1] Translate the whole file into Japanese and German first, and measure both packs. Check: at most 28,608 B each, else the way out of the design; sizes noted in L10 Done 2026-12-31
 - [ ] 0.3 Design review by a fresh `architect`, then `safety-reviewer` on the open routes, the flash writes during a charge and the MQTT lock. Check: no open high finding
 
 ## 1. Translations
 
 - [ ] 1.1 [L1] Check of the packs (`web-ui/scripts/locales.mjs`, written on 2026-12-31) in `npm run check`, and the packs made from the files without `lcd.*`: keys, placeholders, plural forms, HTML, size, missing texts (warning, or error for a version). Check: one failing fixture per rule
-- [ ] 1.2 `es`, `it`, `pt`: translation and second reading. Check: 1.1 passes without a missing text
-- [ ] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech
-- [ ] 1.4 `zh`, `ja`, `ko`: same. Check: same
+- [x] 1.2 `es`, `it`, `pt`: translation and second reading. Check: 1.1 passes without a missing text Done 2026-12-31
+- [x] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech Done 2026-12-31
+- [x] 1.4 `zh`, `ja`, `ko`: same. Check: same Done 2026-12-31
 - [ ] 1.5 [L1] Words of the two-line screen: tables of `evse-core` made from the `lcd.*` keys of the translation files, eight languages, 16 columns, ASCII. Check: every state, cause and extreme value in the eight languages; each short word read again by a fresh agent beside the screen it stands for
-- [ ] 1.6 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed
+- [x] 1.6 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed Done 2026-12-31
+
+- [ ] 1.7 Texts added or changed by the TLS changes since `fe4d2d2b`: translate them in the ten languages, same brief and second reading. Check: `node web-ui/scripts/locales.mjs --complete`
 
 ## 2. API and storage
 
@@ -39,7 +41,7 @@ Starts once `m6-tls-client` and `m6-github-update` are on `main`.
 - [ ] 4.3 [L1] Way out by the browser. Check: its scenarios
 - [ ] 4.4 [L1] Offer at the end of the setup. Check: its scenarios
 - [ ] 4.5 [L1] Light and screen: the eight languages, the one proposed, the sentence for Chinese, Japanese and Korean. Check: its scenarios
-- [ ] 4.6 [L1] Existing tests in French read the pack; layout tests of Charge in the eleven languages, one theme. Check: Chromium green, time of the job noted
+- [ ] 4.6 [L1] Existing tests in French read the pack; layout tests of Charge in the eleven languages, one theme. The Details button needs a width of 44 px in Chinese, Japanese and Korean, where its word is shorter. Check: Chromium green, time of the job noted
 
 ## 5. Publication
 

@@ -19,7 +19,7 @@ Crates touched: `api` (codes, routes, admission, format of a place, tested on th
 | L7 | A TLS connection takes about 15,300 B of heap, one at a time, and needs the clock | `m6-tls-client` A17, D7 |
 | L8 | Pages lets any page read its files and serves ranges | `m6-github-update` B2, B3 |
 | L9 | A phone on the setup network has no Internet, but the charger has it once it joined the home Wi-Fi | `web-ui`, setup |
-| L10 | A pack of an Asian language weighs more per character in UTF-8, with fewer characters. Its size is not measured yet | task 0.2 |
+| L10 | The nine other files are 18,990 to 20,544 B with gzip, screen words included; the largest is Japanese | `locales.mjs`, 2026-12-31 |
 | L11 | The screen has 16 columns, and Nova sends it printable ASCII only. Its words are 30 short texts per language in static tables of `evse-core`; six more languages are about 4 KB | `crates/evse-core/src/screen.rs`, estimate |
 
 ## Decisions
@@ -66,7 +66,9 @@ The download reads ranges of 4,096 B like the update, so at most one sector is i
 
 ### D8. Translations
 
-The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns. A missing text is a warning on `main` and an error on a version tag.
+The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns. The first version of the ten files was made on 2026-12-31 by one agent per language, then read again by another one, with the sensitive texts translated back into English. The Charge screen was checked in each of them at 360×640, 390×844 and 1280×720 in every situation. Left to native speakers: in Czech, Nova declined or not; in Korean, the double particles after a value; in Italian and Spanish, `connettore` and `conector` for the plug of the cable.
+
+A missing text is a warning on `main` and an error on a version tag.
 
 Labels must fit: the layout tests of the Charge screen run in each language.
 
@@ -100,6 +102,5 @@ The choice stays apart from the page's: the screen is one for the house, the pag
 
 ## Risks
 
-- A pack over 28,608 B: measured before the code (0.2). Way out: three places of 9 sectors and two languages.
 - Ten languages to keep up to date: each new text needs ten translations before a version. The warning on `main` keeps the daily work fast.
 - Quality of the translations: nobody on the project reads the eight others. The texts about safety and limits get a second reading, and the English text is one choice away.
