@@ -73,15 +73,20 @@ Rules for every task:
 
   Owner decision, 2026-12-31: passed. The stop at 80 % and the night of waiting were seen, and the next plug-in charged by itself; a second stop at a state of charge is not needed.
 
-- [ ] 2.21 A night with the car asleep (from `m3-vehicle-data`): the car plugged with a limit in state of charge, its integration left alone for a night. Pass: no charge stops or starts because a value got old, and the values are right again after the first message in the morning. Needs: vehicle, one night [L3]
+- [x] 2.21 A night with the car asleep (from `m3-vehicle-data`): the car plugged with a limit in state of charge, its integration left alone for a night. Pass: no charge stops or starts because a value got old, and the values are right again after the first message in the morning. Needs: vehicle, one night [L3]
 
   2026-12-31, first night, car plugged with the limit of 80 % already reached: no start and no stop. At 00:35 the car's integration in Home Assistant sent a state of charge of 0 % (80 % before, range still 311 km), still 0 at 08:09. Nova took it as valid and kept the limit reached. 80 % came back at 08:11 and Nova followed. Owner decision, 2026-12-31: the 0 % is a fault of the car's integration, no change in Nova. To repeat with a charge or a wait in progress.
+
+  Owner decision, 2026-12-31: accepted from the night of 2026-12-30 to 31 (Nova `01ebae9`, production charger, limit of 80 %): the charge stopped at the limit and stayed stopped until the morning. Not repeated.
 
 - [x] 2.22 The source of the values cut during a charge (from `m3-vehicle-data`): stop the integration, or send `unavailable`, while a limit in state of charge is in force. Pass: the charge goes on, with no warning, and the page shows the target without a present value. Needs: vehicle [L3]
 
   Pass, 2026-12-31, Nova `8ad0320`, production charger, controller 9.4.3.core.lcd, Hyundai Ioniq 5 (2022): limit of 85 %, battery at 79 %, then `unavailable` published on the topic about 10:31:15. The charge went on (28.6 then 27.7 A, the change being load shedding), limit kept, no warning; the page showed "- / 85 %" (owner).
 
-- [ ] 2.23 Calibration of the current (from `m3-controller-installer-tools` 5.4): during a charge, compare the current shown with a clamp meter; once unplugged, correct the calibration, then charge again. Pass: within 0.5 A of the clamp meter after the calibration. Needs: vehicle, clamp meter [L3]
+- [x] 2.23 Calibration of the current (from `m3-controller-installer-tools` 5.4): during a charge, compare the current shown with a clamp meter; once unplugged, correct the calibration, then charge again. Pass: within 0.5 A of the clamp meter after the calibration. Needs: vehicle, clamp meter [L3]
+
+  Owner decision, 2026-12-31: accepted without a clamp meter; the current read by Nova is the one read on this charger under the upstream firmware. The calibration itself was not tried with a car.
+
 - [ ] 2.24 Charging by badge alone (from `m4-rfid` 5.2): badge required, network off. Tap then plug within 60 s; unplug; plug then tap; tap to stop; tap to start again; unplug and plug again without a tap. Pass: each start and stop follows the tap (a start within the 30 s minimum off time waits for its end), another badge does not stop the charge, and the last plug-in charges nothing.
 - [ ] 2.25 Remote start and waits with a badge required (from `m4-rfid` 5.2): press Resume in the app with remote start off, then on, without a badge; the same with **Start without badge** on the Home Assistant card (from `m4-mqtt-badge-access` 3.1); then a tap in mode Scheduled outside a slot. Pass: refused, then the charge starts and any known badge stops it; the scheduled charge waits for its slot and starts without another tap.
 - [ ] 2.26 Reader failure and power cut under a badge charge (from `m4-rfid` 5.2): unplug the reader during a charge, wait 1 min, plug it back; then cut and restore the power of Nova and of the controller. Pass: the charge goes on without the reader and the page shows its fault; after the power cut nothing charges until a new tap.

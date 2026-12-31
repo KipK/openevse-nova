@@ -70,5 +70,8 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
   Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_scenario_power_cut_during_a_started_charge`, `test_scenario_power_cut_while_waiting` and `test_scenario_unplugged_during_the_cut` pass the same day. What a real supply gives as a reset cause stays with 8.4.
 
-- [ ] 8.3 A charger with a front button, if one is available: a short press starts, pauses, resumes [L3, owner]
+- [x] 8.3 A charger with a front button, if one is available: a short press starts, pauses, resumes [L3, owner]
+
+  Owner decision, 2026-12-31: accepted without a real front button; `$AN 0` is covered by the emulated chain (6.1). A problem would come back as an issue.
+
 - [ ] 8.4 A development board on the bench, away from the mains: the reset cause logged after a full cut of its supply, after short dips (as short as still restarts it) and after a press on its reset button. Check: 1 or 15 each time, the codes written in F31; any other code goes back to D11 [L3, owner]
