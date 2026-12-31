@@ -6,9 +6,9 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 ## What Changes
 
-- Each published version is on the project's GitHub release page, as usual, and the same file is put on its GitHub Pages site for the charger, with a small file that names the latest one.
+- Each published version is on the project's GitHub release page, as usual, and the same file is put on its GitHub Pages site for the charger, with a small file that names the latest one. A bad version is withdrawn by marking its release as a prerelease and running the workflow again.
 - The Firmware page gets a "Check for updates" button. If there is a newer version, one press installs it.
-- The charger downloads the image itself over TLS and writes it as it arrives. The page may be closed meanwhile.
+- The charger downloads the image itself over TLS and writes it as it arrives. The page may be closed meanwhile, and shows the update when it is opened again.
 - Every guard of the update by file applies: PIN, no update during a charge, charger held paused, checks of the image, automatic return to the previous version.
 - Sending a file stays, and needs no Internet.
 
@@ -22,19 +22,19 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 - `firmware-update`: a second way in.
 - `local-api`: the route and its errors.
-- `web-ui`: the button, and the one more file the page may read from GitHub.
+- `web-ui`: the button, an update followed from the state, and the one more file the page may read from GitHub.
 - `http-server`: size limit of the page.
 - `firmware-runtime`: size limit of the release image, now with TLS.
 
 ## Impact
 
-`crates/api`, `firmware/esp32` (the upload code, split in two), web UI, `api/openapi.yaml`, a publication workflow, both guides. Needs `m6-tls-client`. Estimate: 8 to 14 KB of flash, no memory held outside an update.
+`crates/api`, `firmware/esp32` (the upload code, split in two), web UI, `api/openapi.yaml`, two publication workflows, both guides. Needs `m6-tls-client`. Estimate: 8 to 14 KB of flash, no memory held outside an update.
 
-The owner enabled GitHub Pages on the repository on 2026-12-31.
+The owner enabled GitHub Pages on the repository on 2026-12-31. One setting is still asked of them: releases that cannot be changed once published (tasks 1.3).
 
 ## Safety impact
 
-The update holds the charger paused, as the update by file does, and lasts longer if the network is slow (300 s at most). No RAPI or current code changes. `safety-reviewer` checks the design and the shared update path.
+The update holds the charger paused, as the update by file does, and lasts longer if the network is slow (300 s at most). No RAPI or current code changes. A cut resumes by itself, within these 300 s. `safety-reviewer` checks the design and the shared update path.
 
 ## Decided by the owner (2026-12-31)
 

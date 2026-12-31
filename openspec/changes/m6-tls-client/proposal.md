@@ -41,7 +41,7 @@ The new chain of `github.com` ends the study's main option (a P-256 anchor for t
 
 ## Impact
 
-New crates `crates/tls-verify` and `crates/tls-client`, one firmware module, `firmware/esp32/build.sh`. New dependencies: `rustls-webpki`, `rustls-pki-types`, `p256`. Comes after `m6-ap-memory`, which frees the RAM. The work stays on the branch `m6-tls` until v1 is published.
+New crates `crates/tls-verify` and `crates/tls-client`, one firmware module, `firmware/esp32/build.sh`. New dependencies: `rustls-webpki`, `rustls-pki-types`, `p256`. Comes after `m6-ap-memory`, which frees the RAM. The branch `m6-tls` is merged before v1, which waits for TLS.
 
 ## Safety impact
 
