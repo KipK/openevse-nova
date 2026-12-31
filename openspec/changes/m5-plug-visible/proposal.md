@@ -17,6 +17,7 @@ Out of scope: when the controller itself is woken, which does not change; a fals
 ### Modified Capabilities
 
 - `charge-control`: the status after an unplug.
+- `firmware-update`: the status after a crash without a vehicle.
 - `status-led`: a move of the plug ends the rest; the backlight follows (`controller-display` already refers to it).
 - `web-ui`: the badge. Two setup texts are shorter, to make room.
 

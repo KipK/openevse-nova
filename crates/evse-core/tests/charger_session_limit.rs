@@ -106,6 +106,7 @@ fn scenario_unplugged_after_a_reached_limit() {
     run_until(&mut house, 1_000, |house| {
         house.h.status() == ChargeStatus::Disconnected
     });
+    assert_eq!(house.h.ch.state(house.h.now).resume_at_ms, None);
     // Before the controller wakes: Nova still holds its own pause, and hands it over.
     assert_eq!(house.h.ctl.state, 0xFE);
     assert!(house.h.ch.own_pause_to_hand_over());

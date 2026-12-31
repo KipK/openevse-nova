@@ -186,6 +186,27 @@ fn scenario_controller_reboot_with_its_first_notice_lost() {
     }
 }
 
+/// Spec `charge-control`, "Vehicle not seen under the boot lock" (change `m5-plug-visible`): a car that
+/// waits is never reported gone while its controller cannot read the pilot.
+#[test]
+fn scenario_vehicle_not_seen_under_the_boot_lock() {
+    let mut house = shed_with(FrontButton::Kept);
+    let boot = house.h.ctl.boot(house.h.now, false);
+    let ab = boot.windows(4).position(|w| w == b"$AB ").unwrap();
+    house.h.inject(&boot[ab..]);
+    house.stays_asleep(60_000);
+    house.sun(DAY);
+    let waited_locked = std::cell::Cell::new(false);
+    house.until_it(120_000, |house| {
+        assert_ne!(house.h.status(), ChargeStatus::Disconnected);
+        if house.h.ctl.boot_locked && house.closed().is_empty() {
+            waited_locked.set(true);
+        }
+        house.is_charging()
+    });
+    assert!(waited_locked.get(), "every gate open under the lock");
+}
+
 /// The line is silent until the mode is chosen. Leaving Off is a decision made before the sleep was
 /// known: it does not end it.
 #[test]

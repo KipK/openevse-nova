@@ -323,6 +323,14 @@ def state_doc(emu: ChainEmu) -> dict:
 NOVA_PAUSE = ("gate", "min_off_time", "resuming")
 
 
+def is_nova_pause(status: dict) -> bool:
+    """A sleep that Nova will end by itself. With every gate open and no vehicle it is a free charger, `disconnected`
+    (change m5-plug-visible), and the simulator drops the vehicle flag asleep (A20), so here a plugged-in one is too.
+    That a vehicle which is there stays `paused` is L1 (`scenario_vehicle_not_seen_under_the_boot_lock`, and the
+    hand-over tests)."""
+    return status["kind"] == "disconnected" or (status["kind"] == "paused" and status["paused_by"] in NOVA_PAUSE)
+
+
 def nova_pause_until(emu: ChainEmu, done, what: str, timeout_s: float = 150) -> list[tuple[float, dict]]:
     """Every state read until `done()` is true: each shows a pause of Nova's, or `unknown` before a boot's first
     reading; never a user pause. Returns (host time asked, document) of each."""
@@ -334,12 +342,12 @@ def nova_pause_until(emu: ChainEmu, done, what: str, timeout_s: float = 150) -> 
             return True
         if doc:
             status = doc["status"]
-            assert status["kind"] == "unknown" or (status["kind"] == "paused" and status["paused_by"] in NOVA_PAUSE), status
+            assert status["kind"] == "unknown" or is_nova_pause(status), status
             seen.append((at, doc))
         return False
 
     wait_until(read, timeout_s=timeout_s, what=what, step_s=0.3)
-    assert any(d["status"]["kind"] == "paused" for _, d in seen), "no paused state was read"
+    assert any(is_nova_pause(d["status"]) for _, d in seen), "no paused state was read"
     return seen
 
 

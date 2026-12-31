@@ -27,7 +27,7 @@ import pytest
 
 from ota_chain import (ARTIFACTS, HOLD_PROVEN, LINK_UP, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, VERIFIED,
                        ChainEmu, banners, older_image, build_suffix, chain_ota_unit, control_frames,
-                       forbidden_frames, hold_in_state, last_note, login_token, ota_images, post_json, relay_text,
+                       forbidden_frames, hold_in_state, is_nova_pause, last_note, login_token, ota_images, post_json, relay_text,
                        run_upload, sim_post, sim_state, state_doc, uptime_ms, wait_confirmed, wake_controller,
                        wait_lock_released, wait_status, _log)
 from test_http import http_request, wait_until
@@ -183,10 +183,10 @@ def test_scenario_update_with_the_controller_held_by_the_update_only(unit, image
     boot = _boot_text(unit)
     assert NOTE_BOOT.search(boot).group(2) == "valid", NOTE_BOOT.search(boot).group(0)
     _first_observation("held update", boot)
-    wait_until(lambda: state_doc(unit)["status"]["kind"] in ("paused", "charging"), timeout_s=60, what="the first status",
+    wait_until(lambda: state_doc(unit)["status"]["kind"] != "unknown", timeout_s=60, what="the first status",
                step_s=0.25)
     doc = state_doc(unit)
-    assert doc["status"]["kind"] == "paused" and doc["status"]["paused_by"] in ("gate", "min_off_time"), doc["status"]
+    assert is_nova_pause(doc["status"]) and doc["status"]["paused_by"] != "resuming", doc["status"]
     assert sim_state(unit) == ASLEEP
     wait_until(lambda: uptime_ms(unit) >= 20_000, timeout_s=120, what="20 s of guest time", step_s=1.0)
     _no_run_frames(_boot_text(unit), 20_000)

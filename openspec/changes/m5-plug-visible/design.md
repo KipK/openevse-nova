@@ -7,7 +7,7 @@
 
 ## D1. The published status is separate from the internal one
 
-`run_status` keeps the mapping of the controller state. `status`, published, turns a pause into `disconnected` when the vehicle is known to be absent, no gate is closed, and the cause is the dwell, the minimum off time or the resume. Hand-over rules use `run_status`.
+`run_status` keeps the mapping of the controller state. `status`, published, turns a pause into `disconnected` when the vehicle is known to be absent, no gate is closed, the boot lock is released (a locked controller does not read its pilot), and the cause is the dwell, the minimum off time or the resume. The resume time is not given with it: a free charger is not paused. Hand-over rules use `run_status`.
 
 An unknown presence changes nothing. The rule sits in the status, not in the light: every reader agrees, and no reader repeats it.
 

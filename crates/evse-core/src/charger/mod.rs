@@ -1255,7 +1255,10 @@ impl Charger {
                     stale: stale(o.observed_at_ms, polls.temperatures_ms),
                 })
             }),
-            resume_at_ms: self.resume_at_ms(now_ms),
+            // A free charger is not paused: nothing to count down to.
+            resume_at_ms: self
+                .resume_at_ms(now_ms)
+                .filter(|_| status != ChargeStatus::Disconnected),
             button_owned: self.button_owned(),
             events_dropped: self.events.dropped(),
             pause_confirmed_at_ms: self.obs.pause_confirmed_at_ms,
@@ -2357,11 +2360,13 @@ impl Charger {
 
     /// The status to publish: [`Self::run_status`], except that a pause which only waits to wake
     /// the controller, with the vehicle gone, is a free charger (change `m5-plug-visible`, D1).
+    /// Under its boot lock the controller does not read its pilot: a car may be there.
     fn status(&self, now_ms: u64) -> ChargeStatus {
         match self.run_status(now_ms) {
             ChargeStatus::Paused {
                 cause: PauseCause::Gate | PauseCause::MinOffTime | PauseCause::Resuming,
             } if self.resolution.closed.is_empty()
+                && boot_lock_released(self.link.snapshot())
                 && self.vehicle_connected(now_ms) == Some(false) =>
             {
                 ChargeStatus::Disconnected

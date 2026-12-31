@@ -6,7 +6,7 @@
 - [x] 1.2 `evse-core`, `firmware`: D2. Check: one test per scenario, the property of the rest [L1]
 - [x] 1.3 `web-ui`: D3, guides. Check: tests of the page, layout tests of the Charge screen in a browser, pictures looked at, size difference noted here: +5 B, 15 B left (two setup texts shortened) [L1]
 - [ ] 1.4 `build.sh release esp32` passes its gate; the L2 tests of the areas touched pass [L2]
-- [ ] 1.5 One code review. Check: no high finding left
+- [x] 1.5 One code review. Check: no high finding left. Result: four findings, all fixed: a car under the boot lock was shown as gone, a resume time without a pause, L2 checks and two specs to follow
 
 ## 2. Hardware
 

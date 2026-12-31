@@ -911,7 +911,7 @@ fn scenario_pause_from_state_a_starts_the_off_time() {
     let fs_at = h.sent[fs].at_ms;
     h.advance(10_000);
     h.command(Command::SetMode(Mode::Normal)).unwrap();
-    assert_eq!(h.ch.state(h.now).resume_at_ms, Some(fs_at + MIN_OFF_MS));
+    assert_eq!(h.status(), ChargeStatus::Disconnected, "no vehicle");
     h.advance(fs_at + MIN_OFF_MS - 1 - h.now);
     assert_eq!(h.count(from, "FE"), 0);
     h.advance(2000);

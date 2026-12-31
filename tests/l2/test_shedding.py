@@ -35,8 +35,8 @@ from mqtt_support import (BASE, CLIENT_ID, MEASUREMENTS, MQTT, STACK_BOUND, TOPI
                           main_stack_high_water, measurements, nvs_args, put, put_resource, readings_of, settings,
                           status_of, wait_reading, wait_state)
 from ota_chain import (NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, SWITCHING, ChainEmu, after_last_banner, control_frames,
-                       last_note, login_token, nova_pause_until, post_json, relay_state, sim_state, wait_confirmed,
-                       wait_lock_released)
+                       is_nova_pause, last_note, login_token, nova_pause_until, post_json, relay_state, sim_state,
+                       wait_confirmed, wait_lock_released)
 from shedding_support import (L1, L2, L3, LIMIT, LIMIT_W, METER, POWER, SIGNAL, VOLT, VOLTS, Pace, Plant, Pub,
                               Relay, brief, cap_of, put_shedding, samples, sim_get, sim_post, wait_for, wait_uptime)
 from test_http import http_request, wait_until
@@ -353,8 +353,8 @@ def test_scenario_recovery_after_a_stop(unit):
     plant.tick()
     live_at, s = wait_for(unit, lambda s: s["shedding"]["state"] == "active", "live after two readings", 5, step_s=0.1)
     assert cap_of(s) == _cap(5000), f"the restart waited for the filter: {brief(s)}"
-    assert s["closed_gates"] == [] and s["status"]["kind"] == "paused", brief(s)
-    assert s["resume_in_ms"] is not None and s["resume_in_ms"] > 25_000, brief(s)
+    # No resume time here: the simulator reports no vehicle asleep. The `$FE` below gives the dwell.
+    assert s["closed_gates"] == [] and is_nova_pause(s["status"]), brief(s)
 
     plant.running = True
     fe = relay.wait("FE", mark, 90)
