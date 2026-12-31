@@ -1,0 +1,39 @@
+# Tasks
+
+Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` before v1 is published.
+
+## 0. Probes and reviews
+
+- [x] 0.1 Host and link probes: chains of GitHub, buffer sizes, split messages, private authorities, image size, frames of the stack. Done 2026-12-31: facts A1 to A15, sources in `.local/probes/m6-tls-2026-12-31/`
+- [ ] 0.2 [L3] Owner, 4 MB dev board (v1.0, one core) and 16 MB dev board (v3.0): a throwaway image that opens 20 connections to GitHub Pages and 20 to a P-256 broker. Read the time of each cryptographic step, the painted stack, the lowest heap, the largest gap between two RAPI frames. Check: A16 and A17 filled in; a step over 500 ms opens the choice of the separate thread (Risks) before group 2
+- [ ] 0.3 Design review by a fresh `architect`, with the results of 0.2. Check: no open high finding
+
+## 1. `crates/tls-verify`
+
+- [ ] 1.1 [L1] RSA verification, PKCS#1 v1.5 and PSS. Check: Wycheproof vectors for 2048, 3072 and 4096 bits; a comparison with the `rsa` crate on random keys and damaged signatures; no panic on any key or signature bytes
+- [ ] 1.2 [L1] Algorithms for `rustls-webpki` (RSA, P-256) and the chain check: anchors, dates, usage, name or address. Check: each scenario of "The server is always verified" with a generated chain, and the real chain of GitHub Pages recorded as a fixture with a fixed clock
+- [ ] 1.3 [L1] The verifier of `embedded-tls`: borrowed chain, server key of at most 540 B, signature of the handshake. Check: copied certificate, wrong signature scheme, empty list, more than 4 intermediates
+- [ ] 1.4 [L1] The two authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
+- [ ] 1.5 [L1] Random, truncated and reordered records against the whole client. Check: no panic, one default-size run
+- [ ] 1.6 Review of the group by a read-only `senior-dev`, the RSA code line by line. Check: no open finding
+
+## 2. Firmware
+
+- [ ] 2.1 `tls.rs`: one owner at a time, fallible allocations, handshake behind `dyn Future`, 15 s bound, named errors, abort and release on every exit. Check: `release esp32` and `test esp32s3` link; heap balance of A2 written in `heap.rs`
+- [ ] 2.2 `build.sh`, `check-guard.sh`, `ci.yml` and `firmware.yml`: the new limits. Check: `check-guard.sh` refuses an oversized image of each kind
+- [ ] 2.3 Test route `POST /debug/tls` (test images only): opens a connection to a given host with a given authority and reports the result, times, heap and stack. Check: 404 on a release image
+- [ ] 2.4 Code review of the group. Check: no open finding
+
+## 3. Emulator
+
+- [ ] 3.1 [L2] A local TLS server with test authorities: each error of the spec, silent server, long chain, cut in the middle, low heap, 50 failures in a row. Check: scenarios of `tls-client`
+- [ ] 3.2 [L2] Off, RAPI gap and stack during repeated handshakes, on two cores and with the single-core image. Check: 1000 ms, 2000 ms, 24,576 B
+- [ ] 3.3 `tools/check.sh` on the merged tree. Check: every job passes
+
+## 4. Board
+
+- [ ] 4.1 [L3] Owner, both dev boards, final image: the readings of 0.2 again through `/debug/tls`. Check: result noted here
+
+## 5. End
+
+- [ ] 5.1 Correct the study of 27 December and the roadmap M6. Archive with `README.md` in the same commit

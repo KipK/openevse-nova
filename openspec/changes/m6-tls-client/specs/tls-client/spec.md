@@ -1,0 +1,114 @@
+# tls-client Specification
+
+## ADDED Requirements
+
+### Requirement: One TLS profile
+Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept server and chain signatures made with SHA-256 by RSA keys of 2048 to 4096 bits or by ECDSA P-256 keys, and no other.
+
+#### Scenario: Server limited to TLS 1.2
+- **WHEN** Nova connects to a server that offers TLS 1.2 only
+- **THEN** the connection ends with `tls_handshake` and no application data is sent
+
+#### Scenario: P-384 chain
+- **WHEN** a certificate of the chain is signed by a P-384 key
+- **THEN** the connection ends with `tls_certificate`
+
+### Requirement: The server is always verified
+Before it sends any application data, Nova SHALL verify that the server's certificate leads to an authority trusted for that connection, that every certificate sent by the server and used on that path is within its dates, that the certificate is meant for a server and names the host that was asked for among its alternative names, and that the server holds its private key.
+
+#### Scenario: Valid server
+- **WHEN** the chain leads to a trusted authority and the certificate names the host
+- **THEN** the connection opens
+
+#### Scenario: Another host name
+- **WHEN** the certificate is valid but names another host
+- **THEN** the connection ends with `tls_certificate` and no application data is sent
+
+#### Scenario: Name in the common name only
+- **WHEN** the certificate names the host only in its common name, without alternative names
+- **THEN** the connection ends with `tls_certificate`
+
+#### Scenario: Expired certificate
+- **WHEN** Nova's clock is after the end date of the server's certificate
+- **THEN** the connection ends with `tls_certificate`
+
+#### Scenario: Unknown authority
+- **WHEN** the chain leads to an authority that is not trusted for that connection
+- **THEN** the connection ends with `tls_certificate`
+
+#### Scenario: Copied certificate
+- **WHEN** a server presents the valid certificate of the host without holding its private key
+- **THEN** the connection ends with `tls_handshake`
+
+#### Scenario: Broker reached by address
+- **WHEN** the host is an IPv4 address and the certificate lists that address among its alternative names
+- **THEN** the connection opens
+
+### Requirement: The verification cannot be turned off
+No setting, route or image that can be shipped SHALL turn the verification of the server off. The only other proof accepted SHALL be the exact certificate that an installer stored for that server.
+
+#### Scenario: Release image
+- **WHEN** a client looks for a setting or a route of a release image that accepts any certificate
+- **THEN** there is none
+
+### Requirement: No encrypted connection without the time
+While the wall clock is unset, Nova SHALL accept no server whose certificate dates must be checked, SHALL send it no application data, and SHALL report `clock_not_set`.
+
+#### Scenario: Start without a time server
+- **WHEN** Nova has started, no time server has answered, and a connection is asked for
+- **THEN** the connection does not open and the error is `clock_not_set`
+
+#### Scenario: Time received
+- **WHEN** the clock is set afterwards and the connection is asked for again
+- **THEN** the connection opens
+
+### Requirement: A connection has a bounded cost
+At most one TLS connection SHALL be open at a time. It SHALL take at most 16,384 B of heap, TCP buffers included, only while it exists, and SHALL be refused with `no_memory` when less than the HTTP heap floor would stay free. While no connection is open, TLS SHALL hold no heap.
+
+#### Scenario: Low heap
+- **WHEN** opening a connection would leave less than 32,768 B free
+- **THEN** it is refused with `no_memory`, what was taken is freed, and the unit does not reset
+
+#### Scenario: Repeated failures
+- **WHEN** 50 connections in a row fail at different steps of the handshake
+- **THEN** the free heap returns to its value before the first one
+
+### Requirement: Oversized data ends the connection
+A record or a handshake message that does not fit the 6,144 B reception buffer SHALL end the connection with an error. A connection cut without a TLS close SHALL be reported as an error, never as the end of the data.
+
+#### Scenario: Long chain
+- **WHEN** a server sends 9,000 B of certificates
+- **THEN** the connection ends with `tls_handshake`, and Nova goes on working
+
+#### Scenario: Cut in the middle of an answer
+- **WHEN** the TCP connection closes without a TLS close
+- **THEN** the caller gets an error
+
+#### Scenario: Malformed records
+- **WHEN** a server sends random or truncated records at any step
+- **THEN** the connection ends with an error, and Nova neither panics nor resets
+
+### Requirement: A handshake never delays the charger
+While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 1000 ms, and no cryptographic step SHALL keep core 0 for more than 500 ms. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
+
+#### Scenario: Off during a handshake
+- **WHEN** a user sets mode Off while Nova verifies a chain of RSA certificates on a single-core board
+- **THEN** the Off is stored within 1000 ms
+
+#### Scenario: Silent server
+- **WHEN** a server accepts the TCP connection and never answers
+- **THEN** the connection ends with `timeout` within 15 s, and its memory is freed
+
+### Requirement: The stack keeps its margin with TLS
+The main stack used with a TLS handshake, two event streams and an MQTT session SHALL be at most 24,576 B.
+
+#### Scenario: Longest chain accepted
+- **WHEN** Nova verifies a chain of three RSA certificates up to an RSA 4096 authority
+- **THEN** the main stack used is at most 24,576 B
+
+### Requirement: Nothing secret in the log
+The log SHALL give the host, the step and the error of a failed connection, and never a key, a password or the data exchanged.
+
+#### Scenario: Refused certificate
+- **WHEN** a connection ends with `tls_certificate`
+- **THEN** the log holds the host and the reason, such as expired or wrong name
