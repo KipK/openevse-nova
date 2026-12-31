@@ -15,13 +15,6 @@ The HTTP connections, the DHCP server and the name server of the provisioning ac
 - **WHEN** the access point stops while a request received through it is being served
 - **THEN** the request is not cut by the release of the memory, and the memory is freed once the connection has ended, within 60 s
 
-### Requirement: HTTP clients leave room for the access point
-While the services of the access point hold no memory, an allocation made for an HTTP client SHALL be refused when it would leave less than the HTTP heap floor plus the memory of these services. Once they hold it, the HTTP heap floor alone SHALL apply.
-
-#### Scenario: Many clients while the access point is off
-- **WHEN** clients of the station open connections and event streams until they are refused, and the access point then starts
-- **THEN** its services get their memory at the first try
-
 ### Requirement: A running access point is always served
 Within 5 s of its start, when the memory is there, the provisioning access point SHALL answer DHCP, name and HTTP requests, with as many HTTP connections as before this requirement (3), whatever made it start. When the memory for one of these services is short, Nova SHALL NOT reset, SHALL start the services it can, and SHALL try the missing ones again at least every second while the access point runs.
 

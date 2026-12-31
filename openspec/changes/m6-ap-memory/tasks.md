@@ -8,7 +8,7 @@ Branch `m6-tls`, before `m6-tls-client`.
 
 ## 1. Firmware
 
-- [ ] 1.1 `http.rs`, `events.rs`: the limit of client allocations, with or without the room of the access point, as one pure function; a list of every `try_buffer` and `try_box_with` call with its limit. Check: [L1] test of the function
+- [ ] 1.1 No room kept for the access point (D3): the limit of client allocations stays `HEAP_FLOOR_BYTES`. Check: `try_buffer`, `try_box_with` and the reserves of the storage cache as on `main`
 - [ ] 1.2 `http.rs`: `serve` ends between two clients when the access point is off; the station's tasks unchanged. The three tasks take and free their block (D1 to D3). Check: `release esp32`, `test esp32` and `test esp32s3` link
 - [ ] 1.3 `ap_dhcp.rs`: DHCP and DNS in one block, dropped at once. Check: no static buffer left in the symbols
 - [ ] 1.4 `heap.rs`: `MAIN_BYTES` for both chips and image kinds. Check: main stack margin as before; static RAM and image size noted here

@@ -8,7 +8,7 @@ The services of the provisioning access point (three HTTP connections, DHCP, DNS
 
 - These services take their memory from the heap when the access point starts, and give it back when it stops.
 - While it runs, nothing changes for the user: same address, same page, same number of connections.
-- That memory stays kept for it: HTTP clients cannot take it. If it is short all the same, Nova tries again until the access point is served.
+- If memory is short when it starts, Nova tries again until the access point is served.
 - A new firmware that is reached only through the access point is confirmed only if the access point serves its page.
 
 ## Capabilities

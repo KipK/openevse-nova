@@ -29,13 +29,18 @@ DHCP and DNS hold nothing between two packets: their future is dropped at once.
 
 If the access point comes back before a service has ended, the service goes on with the same block.
 
-### D3. The memory is kept for it
+### D3. No memory is kept for it
 
-The access point is the way back into a charger, so HTTP clients must not take its room. While its services hold no memory, every allocation made for a client leaves `HEAP_FLOOR_BYTES` **plus the size of the four blocks**; once they hold it, `HEAP_FLOOR_BYTES` alone. The clients therefore see the limit they have today. TLS connections will follow the same rule. What is gained is room for the rest: the MQTT session, the rest state, an update.
+The services take their blocks down to `HEAP_FLOOR_BYTES`, 32,768 B, like every other allocation that may be refused: below it the radio and the control turn are at risk, and their failed allocations reset the unit. A refusal is tried again every 250 ms while the access point is on, with one warning in the log.
 
-The services take their blocks down to `HEAP_FLOOR_BYTES`, 32,768 B, the limit below which the radio and the control turn are at risk: their failed allocations reset the unit. A refusal is tried again every 250 ms while the access point is on, with one warning in the log.
+Nothing more is needed, because the access point and the pages of the station hardly ever need memory together (owner, 2026-12-31):
 
-*Rejected*: a lower limit for the access point (its own requests are refused under 32,768 B anyway, and it would eat the reserve of the radio); one connection kept static; one session task that owns the network stack too, as in the branch `m2-ap-heap-on-demand` (shelved by the owner on 2026-12-19 until needed): it frees 3,920 B more but asks for a block of about 20 KB or a stack rebuilt at each start.
+- no network stored: the station has no client;
+- network lost: the access point starts after 60 s, and a connection without an answer is closed after 45 s, so the pages opened through the station have given their memory back;
+- after a join: the access point was there first, and holds its blocks;
+- button window: the only case where pages may be open beside it. The heap has room for both (E7, plus what this change frees), and if it is short the services start as soon as a page is closed.
+
+*Rejected*: HTTP clients that leave the room of the four blocks while the access point is off (first version of this change). It refused memory to an update or an encrypted connection at all times, for the button window alone. Also rejected: a lower limit for the access point (its own requests are refused under 32,768 B anyway, and it would eat the reserve of the radio); one connection kept static; one session task that owns the network stack too, as in the branch `m2-ap-heap-on-demand` (shelved by the owner on 2026-12-19 until needed): it frees 3,920 B more but asks for a block of about 20 KB or a stack rebuilt at each start.
 
 ### D3b. An update is confirmed only by an access point that serves
 
