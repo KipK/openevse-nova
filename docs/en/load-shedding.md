@@ -87,19 +87,20 @@ While the signal is on:
 
 - A meter value over the limit lowers the current by the right amount, as usual.
 - If none arrives within **Delay before 6 A** (15 seconds), charging drops to 6 A.
+- If one arrives, the delay starts again, once. If the signal is still on at its end, charging drops to 6 A.
 - At 6 A, charging goes on while the meter sends recent values within the limit. If the signal is still on after the same delay again and there is no recent value, charging pauses until the signal goes off, even if the meter comes back at once.
 - The current never rises.
 
-Once the signal is off, the usual rules apply. A paused charge first waits for **Wait before raising the current** (60 seconds).
+Once the signal is off, the usual rules apply. A charge that the signal had paused first waits for **Wait before raising the current** (60 seconds). It then restarts at 6 A, stays there at least as long again, and speeds up.
 
 An `ON` counts for 15 minutes at most, unless it is sent again.
 
 **Which delay?** Keep 15 seconds. Example with a 7.4 kW car:
 
-| The car is at 6 A after at most | 15 seconds | 10 seconds |
+| Car at 6 A at the latest, with a delay of | 15 seconds | 10 seconds |
 |---|---|---|
-| no meter value over the limit | 23 seconds | 18 seconds |
-| one arrives late, barely over the limit | 38 seconds | 28 seconds |
+| no meter value over the limit | after 23 seconds | after 18 seconds |
+| one arrives late, barely over the limit | after 38 seconds | after 28 seconds |
 
 On a 6 kVA contract already fully used, the meter can trip after about 24 seconds (computed). There, 10 seconds gives more margin, at the price of a few drops to 6 A that were not needed.
 

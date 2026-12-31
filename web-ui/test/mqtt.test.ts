@@ -371,7 +371,7 @@ it('gives the reason of a refused base topic', async () => {
   await start();
   await fireEvent.input(field(/Base topic/), { target: { value: 'homeassistant' } });
   await save();
-  expect(screen.getByText(/no “homeassistant” first nor “set” last/)).toBeTruthy();
+  expect(screen.getByText(/no “homeassistant\/…” nor “…\/set”/)).toBeTruthy();
 });
 
 it('shows the two options and the broker text in French', async () => {

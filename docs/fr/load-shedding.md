@@ -87,19 +87,20 @@ Tant que le signal est actif :
 
 - Une valeur du compteur au-dessus de la limite baisse le courant juste ce qu’il faut, comme d’habitude.
 - S’il n’en arrive aucune avant la fin du **Délai avant 6 A** (15 secondes), la charge passe à 6 A.
+- S’il en arrive une, le délai repart, une seule fois. Si le signal est toujours actif à la fin, la charge passe à 6 A.
 - À 6 A, la charge continue tant que le compteur envoie des valeurs récentes sous la limite. Si le signal dure encore le même délai et qu’il n’y a pas de valeur récente, la charge se met en pause jusqu’à la fin du signal, même si le compteur revient aussitôt.
 - Le courant n’augmente jamais.
 
-Quand le signal s’arrête, les règles habituelles reprennent. Une charge en pause attend d’abord le temps d’**Attente avant d’augmenter le courant** (60 secondes).
+Quand le signal s’arrête, les règles habituelles reprennent. Une charge mise en pause par le signal attend d’abord le temps d’**Attente avant d’augmenter le courant** (60 secondes). Elle repart ensuite à 6 A, y reste au moins aussi longtemps, puis accélère.
 
 Un `ON` compte 15 minutes au plus, sauf s’il est renvoyé.
 
 **Quel délai ?** Gardez 15 secondes. Exemple avec une voiture de 7,4 kW :
 
-| La voiture est à 6 A au plus tard après | 15 secondes | 10 secondes |
+| Voiture à 6 A au plus tard, avec un délai de | 15 secondes | 10 secondes |
 |---|---|---|
-| aucune valeur du compteur au-dessus de la limite | 23 secondes | 18 secondes |
-| une valeur arrive tard, à peine au-dessus | 38 secondes | 28 secondes |
+| aucune valeur du compteur au-dessus de la limite | après 23 secondes | après 18 secondes |
+| une valeur arrive tard, à peine au-dessus | après 38 secondes | après 28 secondes |
 
 Avec un abonnement de 6 kVA déjà entièrement utilisé, le compteur peut couper après environ 24 secondes (calculé). Dans ce cas, 10 secondes laisse plus de marge, au prix de quelques passages à 6 A inutiles.
 

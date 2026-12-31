@@ -293,9 +293,9 @@ For a battery that should be charged first, the `battery` line can look like thi
 
 ## Send the limit exceeded signal
 
-Optional. Use it if your meter says when your subscribed power is exceeded. What Nova does with it: [The limit exceeded signal](load-shedding.md#the-limit-exceeded-signal).
+Optional. Use it if your meter says when your subscribed power is exceeded. It only acts while load shedding is on. What Nova does with it: [The limit exceeded signal](load-shedding.md#the-limit-exceeded-signal).
 
-1. In **Settings** > **Measurements**, open **Limit exceeded signal** (under **Other measurements**), choose its **Source** and **Save**.
+1. In **Settings** > **Measurements**, open **Other measurements**. Under **Limit exceeded signal**, choose the **Source**. For MQTT, enter the **MQTT topic**, for example `nova/meter/grid_overrun`. Then **Save**.
 2. Over MQTT send `ON` or `OFF` (`true`/`false` and `1`/`0` work too). Over HTTP send `true`, `false`, or `null` if the value is lost.
 3. Check that the row shows **Yes** or **No**, with a recent age.
 
@@ -306,7 +306,7 @@ Rules:
 - **Not retained.** Nova ignores a retained signal.
 - **One sender only.** With two, the last message wins.
 
-With Home Assistant, add this at the end of the `actions` of the [meter automation](#home-assistant-automation). It suits a Linky in standard mode read by a ZLinky (`status_register_breakout`, `depassement_ref_pow`). For another meter, replace `(trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow')` with `trigger.payload_json.get('name')`, where `name` is the value your meter sends for "limit exceeded". It must be in every message:
+With Home Assistant, add this at the end of the `actions` of the [meter automation](#home-assistant-automation). It suits a Linky in standard mode read by a ZLinky (`status_register_breakout`, `depassement_ref_pow`). For another meter, replace `(trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow')`, in both places, with `trigger.payload_json.get('name')`, where `name` is the name of the "limit exceeded" value in your meter's messages. That value must be in every message:
 
 ```yaml
   - if:

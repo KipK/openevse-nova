@@ -156,9 +156,13 @@ A pause is under the signal if the signal was on during it, or if it began withi
 - **WHEN** the rise filter is 0, 10 or 30 s, the signal or a reading received while it is on paused the charge, the signal goes off, and readings show room for 32 A
 - **THEN** `$FE` is sent with 6 A in force, and the cap rises above 6000 mA only after it, 40 s after the end of the pause at the earliest
 
+#### Scenario: Short rise filter and a new stop during the 6 A time
+- **WHEN** the rise filter is 0 s, a pause under the signal ends at 0 s, a reading over the limit stops the charge again at 3 s, and readings show room from 23 s on
+- **THEN** the cap is at most 6000 mA until 40 s, and `$FE` may be sent above 6 A after that, as without the signal
+
 #### Scenario: Stops again and again after one signal
 - **WHEN** the rise filter is 60 s, the signal is on once for 20 s and lowers the cap, and then the house is over the power limit for 10 s every 50 s for 3 hours
-- **THEN** the shedding cap is at 6000 mA for 2 minutes at most in these 3 hours, and every later restart is at the computed cap
+- **THEN** the shedding cap is at 6000 mA for 2 minutes at most in these 3 hours, and every restart after these 2 minutes is at the computed cap
 
 ## MODIFIED Requirements
 

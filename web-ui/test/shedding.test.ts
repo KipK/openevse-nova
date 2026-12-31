@@ -146,7 +146,7 @@ describe('Load shedding section', () => {
       const text = await shown(signal(6000, null));
       expect(panel().querySelector('strong')!.textContent).toBe(name());
       expect(text).toContain('6 A');
-      expect(text).not.toContain(is('Watching the house supply', 'Surveillance du réseau'));
+      expect(text).not.toContain(is('Watching the house supply', 'Nova surveille la consommation de la maison'));
       expect(text).not.toContain(is('Resumes', 'Reprise'));
     });
 
@@ -161,7 +161,9 @@ describe('Load shedding section', () => {
     it('promises no resume before a start', async () => {
       const waiting = signal(0, null);
       waiting.closed_gates = ['below_minimum', 'manual_start'];
-      expect(await shown(waiting)).not.toContain(resumes());
+      const text = await shown(waiting);
+      expect(panel().querySelector('strong')!.textContent).toBe(name());
+      expect(text).not.toContain(resumes());
     });
   });
 
@@ -346,7 +348,7 @@ describe('Load shedding section', () => {
     if (held === 'mode off') snapshot.mode = 'off';
     else snapshot.status.paused_by = held;
     await section(stored, snapshot);
-    expect(panel().textContent).toContain('it will not restart by itself');
+    expect(panel().textContent).toContain('Once there is room, press Resume');
     expect(panel().textContent).not.toContain('resumes by itself');
   });
 

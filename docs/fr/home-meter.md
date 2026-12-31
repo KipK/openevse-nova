@@ -293,9 +293,9 @@ Pour une batterie à charger en premier, la ligne `battery` peut s’écrire ain
 
 ## Envoyer le signal de dépassement
 
-Facultatif. Utile si votre compteur signale que la puissance de votre abonnement est dépassée. Ce que Nova en fait : [Le signal de dépassement](load-shedding.md#le-signal-de-dépassement).
+Facultatif. Utile si votre compteur signale que la puissance de votre abonnement est dépassée. Il n’agit que si le délestage est activé. Ce que Nova en fait : [Le signal de dépassement](load-shedding.md#le-signal-de-dépassement).
 
-1. Dans **Réglages** > **Mesures**, ouvrez **Signal de dépassement** (sous **Autres mesures**), choisissez sa **Source** puis **Enregistrer**.
+1. Dans **Réglages** > **Mesures**, ouvrez **Autres mesures**. Sous **Signal de dépassement**, choisissez la **Source**. Pour MQTT, saisissez le **Topic MQTT**, par exemple `nova/meter/grid_overrun`. Puis **Enregistrer**.
 2. Par MQTT, envoyez `ON` ou `OFF` (`true`/`false` et `1`/`0` conviennent aussi). En HTTP, envoyez `true`, `false`, ou `null` si la valeur est perdue.
 3. Vérifiez que la ligne affiche **Oui** ou **Non**, avec un âge récent.
 
@@ -306,7 +306,7 @@ Les règles :
 - **Sans message retenu.** Nova ignore un signal retenu.
 - **Un seul émetteur.** Avec deux, le dernier message l’emporte.
 
-Avec Home Assistant, ajoutez ceci à la fin des `actions` de l’[automatisation du compteur](#automatisation-home-assistant). L’exemple convient à un Linky en mode standard lu par un ZLinky (`status_register_breakout`, `depassement_ref_pow`). Pour un autre compteur, remplacez `(trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow')` par `trigger.payload_json.get('nom')`, où `nom` est la valeur que votre compteur envoie pour « dépassement ». Elle doit être dans chaque message :
+Avec Home Assistant, ajoutez ceci à la fin des `actions` de l’[automatisation du compteur](#automatisation-home-assistant). L’exemple convient à un Linky en mode standard lu par un ZLinky (`status_register_breakout`, `depassement_ref_pow`). Pour un autre compteur, remplacez `(trigger.payload_json.get('status_register_breakout') or {}).get('depassement_ref_pow')`, aux deux endroits, par `trigger.payload_json.get('nom')`, où `nom` est le nom de la valeur « dépassement » dans les messages de votre compteur. Cette valeur doit être dans chaque message :
 
 ```yaml
   - if:
