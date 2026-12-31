@@ -11,7 +11,7 @@ Crates touched: `config` (option, validation), `nvs-map` (certificate sectors), 
 | C1 | A record holds at most 560 B, and the MQTT record can already be near it. A certificate does not fit | `m5-overrun-signal` task 0.2; `session-history` design |
 | C2 | The history uses the first 8 KiB of the 128 KiB data partition; the rest is free | `nvs-map/src/history.rs` |
 | C3 | The session runs `poll()` in a `select` and drops it when a publish is due | `firmware/esp32/src/mqtt.rs:886, 961` |
-| C4 | Dropping a TLS read loses bytes with `embedded-tls` 0.19.0, and nothing with its next version (`m6-tls-client` A15, A25). Dropping `poll()` of `minimq` is not known to be safe | `crates/tls-client`, tests; `minimq` **unverified** |
+| C4 | Dropping a TLS read loses bytes with `embedded-tls` 0.19.0, and nothing with its next version (`m6-tls-client` A15, A25). `poll()` of `minimq` can be dropped when the read under it can | `crates/tls-client`, tests; `firmware/esp32/src/mqtt.rs`, "Cancellation"; both together **unverified**, 0.1 |
 | C5 | `minimq` costs 28,896 B; built twice, for a clear and an encrypted connection, it could cost that twice | `firmware/esp32/Cargo.toml` |
 | C6 | `rustls-webpki` refuses a self-signed certificate used by the broker itself (`CaUsedAsEndEntity`). This is what one `openssl req -x509` command makes | host probe |
 | C7 | Private authorities with P-256, RSA 2048 and RSA 4096 keys are accepted, by name or by address | host probe, A10 |
@@ -53,7 +53,9 @@ It is read into memory only while a connection opens.
 
 One type of connection with two cases, clear and encrypted, so `minimq` is built once (C5).
 
-Because of C3 and C4, what a `select` may drop is only the wait for data, never the read itself: wait until the socket has data or a deadline comes, then run `poll()` to its end under the existing 5 s bound. This holds for both cases, so there is one path to test.
+The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the next published version of `embedded-tls`, whose reads can be dropped (C3, C4), so the encrypted session is written after `m6-tls-client` 1.8. Nova is not published with TLS before that version anyway.
+
+*Rejected* (review of 2026-12-31): to wait for data on the socket, then run `poll()` to its end. Two messages in one record leave the second one in TLS while the socket is empty, and a record without data leaves `poll()` waiting: both need more code of our own around the library.
 
 The end of a session keeps its order: `offline`, disconnect, TLS close, within the existing second.
 

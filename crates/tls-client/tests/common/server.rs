@@ -119,7 +119,6 @@ pub fn records(mut stream: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// One connection, seen from the server.
-#[derive(Clone)]
 pub struct Session {
     pub client_hello: Vec<u8>,
     transcript: Vec<u8>,
@@ -152,11 +151,6 @@ impl Session {
         }
     }
 
-    /// A copy, to make a message without saying it.
-    pub fn fork(&self) -> Self {
-        self.clone()
-    }
-
     fn hash(&self) -> [u8; 32] {
         Sha256::digest(&self.transcript).into()
     }
@@ -179,6 +173,7 @@ impl Session {
         let public = secret.public_key().to_encoded_point(false);
         let mut hello = Hello {
             version: 0x0303,
+            random: [0x11; 32],
             session_id: vec![],
             cipher_suite: 0x1301,
             compression: 0,
@@ -341,6 +336,7 @@ impl Session {
 
 pub struct Hello {
     pub version: u16,
+    pub random: [u8; 32],
     pub session_id: Vec<u8>,
     pub cipher_suite: u16,
     pub compression: u8,
@@ -356,7 +352,7 @@ impl Hello {
             .collect();
         let body = [
             &self.version.to_be_bytes()[..],
-            &[0x11; 32],
+            &self.random,
             &[self.session_id.len() as u8],
             &self.session_id,
             &self.cipher_suite.to_be_bytes(),

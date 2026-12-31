@@ -22,6 +22,8 @@
 //!   then its proof;
 //! - a handshake message split over several records, a key update and a second ClientHello are
 //!   not supported;
+//! - the version, the cipher and the session that the ServerHello names are not checked against what
+//!   was offered: the client goes on with its own, and the server still has to prove its key;
 //! - a server that asks for a client certificate gets an empty one, and may refuse later;
 //! - its list of offered signatures cannot be narrowed to what the verifier takes;
 //! - its errors say little: most refusals of the protocol are [`TlsError::Protocol`].
@@ -48,11 +50,11 @@ pub enum TlsError {
     ClockNotSet,
     /// The host is neither a name nor an address that a certificate can hold.
     InvalidHost,
-    /// The generator is not ready, or gave numbers that cannot be used. Nothing was sent.
+    /// The generator is not ready, or gave numbers that cannot be used. No data was sent.
     Random,
     /// The server answered the first message with this alert (RFC 8446, section 6).
     Alert(u8),
-    /// The server said something that is refused: not well formed, out of place, not offered.
+    /// The server said something that is refused: not well formed, or out of place.
     Protocol,
     /// A record that cannot be decrypted.
     BadRecordMac,

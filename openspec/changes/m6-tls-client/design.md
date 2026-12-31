@@ -63,7 +63,7 @@ The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-
 
 Three P-384 signatures take 0.83 s (A16). Meanwhile the control thread runs (A24); the page, MQTT and the settings wait. This is within the 1000 ms allowed to store an Off.
 
-A socket that already holds the whole answer never waits, so the library would check the certificates and the proof of the key in one go. The socket given to it therefore lets the other tasks run before each read, that is between two records. A server that puts everything in one record, with three P-384 signatures and a P-384 key, would still take about 1.1 s (0.83 + 0.27, by A16). Only a server whose certificates are accepted gets that far, and GitHub needs two signatures with the four authorities of the image: accepted. The former design, one signature at a time with a pause between two, needs a verifier that can wait, which the library does not have (#194).
+A socket that already holds the whole answer never waits, so the library would check the certificates and the proof of the key in one go. The socket given to it therefore lets the other tasks run before each read, that is between two records. Each pause gives every waiting task one turn, and storing an Off takes several turns. With three P-384 signatures and a P-384 key, an Off may therefore still wait about 1.1 s (0.83 + 0.27, by A16), and always does when everything comes in one record. Only a server whose certificates are accepted gets that far, and GitHub needs two signatures with the four authorities of the image: accepted. The former design, one signature at a time with a pause between two, needs a verifier that can wait, which the library does not have (#194).
 
 ### D2. RSA and P-384: verification only, in `tls-verify`
 

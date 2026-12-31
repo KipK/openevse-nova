@@ -596,7 +596,7 @@ fn buffers_of_any_size() {
         block_on(connection.open(&mut verifier, Some(NOW), same_random))
     };
     let mut opened = 0;
-    // 128 and less is refused by a panic of the library, see `TlsConnection::new`.
+    // With 128 and less the library panics in a debug build, see `TlsConnection::new`.
     for size in 129..400 {
         match open(6144, size) {
             Ok(()) => opened += 1,

@@ -6,9 +6,10 @@
 mod common;
 
 use common::certificates::{Certificate, Key};
-use common::server::{message, Session, ALERT, CHANGE_CIPHER, DATA, HANDSHAKE};
+use common::server::{message, Session, Wire, ALERT, CHANGE_CIPHER, DATA, HANDSHAKE};
 use common::{Outcome, Setup, HOST};
 use proptest::prelude::*;
+use sha2::{Digest, Sha256};
 use tls_client::TlsError;
 
 /// The good session, on which every breach is built.
@@ -477,4 +478,75 @@ fn an_alert_during_the_handshake_is_reported() {
     assert_eq!(error, TlsError::Protocol);
     let error = refused(|_, s| s.clear(ALERT, &[2, 70]));
     assert_eq!(error, TlsError::Alert(70));
+}
+
+/// The library cannot answer it: the connection ends, and no second hello is sent.
+#[test]
+fn a_server_that_asks_for_another_hello() {
+    // The random number that says so, and a curve in place of a key (RFC 8446, section 4.1.4).
+    let retry = Sha256::digest(b"HelloRetryRequest").into();
+    let error = refused(|setup, s| {
+        let hello = s.hello_with(|hello| {
+            hello.random = retry;
+            hello.extensions[1] = (51, vec![0, 0x18]);
+        });
+        s.clear(HANDSHAKE, &hello);
+        s.flight(&setup.chain, &setup.key);
+    });
+    assert_eq!(error, TlsError::Protocol);
+}
+
+/// As if an earlier session was resumed, which needs no certificate. Nova never offers it.
+#[test]
+fn a_server_that_resumes_a_session() {
+    let error = refused(|_, s| {
+        let hello = s.hello_with(|hello| hello.extensions.push((41, vec![0, 0])));
+        s.clear(HANDSHAKE, &hello);
+        let flight = [s.encrypted_extensions(), s.finished()].concat();
+        s.seal(HANDSHAKE, &flight);
+        s.open();
+    });
+    assert_eq!(error, TlsError::InvalidSignature);
+}
+
+#[test]
+fn certificates_in_clear() {
+    let error = refused(|setup, s| {
+        s.server_hello();
+        let flight = [s.encrypted_extensions(), s.certificate(&setup.chain)].concat();
+        s.clear(HANDSHAKE, &flight);
+        let flight = [s.certificate_verify(&setup.key), s.finished()].concat();
+        s.seal(HANDSHAKE, &flight);
+        s.open();
+    });
+    assert_eq!(error, TlsError::Protocol);
+}
+
+/// What a good server may send before its data.
+#[test]
+fn tickets_and_empty_data_before_the_data() {
+    let setup = Setup::good();
+    let ticket = message(4, &[0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 1, 7, 0, 0]);
+    let outcome = setup.run(|s| {
+        setup.answer(s);
+        s.seal(HANDSHAKE, &ticket);
+        s.seal(DATA, b"");
+        s.seal(HANDSHAKE, &ticket);
+        s.seal(DATA, b"hello");
+    });
+    assert_eq!(outcome.read, Ok(b"hello".to_vec()));
+}
+
+/// The network cuts where it wants, and makes every other call wait.
+#[test]
+fn a_session_in_small_pieces() {
+    let setup = Setup::good();
+    for chunk in [1, 3, 100] {
+        let mut wire = Wire::new(|s| {
+            setup.answer(s);
+            s.seal(DATA, b"hello");
+        });
+        (wire.chunk, wire.slow) = (chunk, true);
+        assert_eq!(setup.run_on(wire).read, Ok(b"hello".to_vec()), "{chunk}");
+    }
 }

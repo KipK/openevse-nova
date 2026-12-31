@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: One TLS profile
-Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept certificates signed by RSA keys of 2048 to 4096 bits (PKCS#1 v1.5 with SHA-256, SHA-384 or SHA-512, or PSS with SHA-256) or by ECDSA P-256 or P-384 keys with SHA-256 or SHA-384, and no other.
+Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept certificates signed by RSA keys of 2048 to 4096 bits (PKCS#1 v1.5 with SHA-256, SHA-384 or SHA-512, or PSS with SHA-256) or by ECDSA P-256 or P-384 keys with SHA-256 or SHA-384, and no other. The exact certificate stored for a server is the exception: only its key has to be of one of these kinds.
 
 #### Scenario: Server limited to TLS 1.2
 - **WHEN** Nova connects to a server that offers TLS 1.2 only
@@ -37,7 +37,7 @@ Nova SHALL send no application data unless, in this very connection, the server 
 - **THEN** the connection ends, and the unit does not reset
 
 ### Requirement: The server is always verified
-Before it sends any application data, Nova SHALL verify that the server's certificate leads to an authority trusted for that connection, that every certificate sent by the server and used on that path is within its dates, that the certificate is not limited to another use than a server and names the host that was asked for among its alternative names, and that the server holds its private key.
+Before it sends any application data, Nova SHALL verify that the server holds the private key of its certificate. Unless that certificate is the exact one stored for this server, Nova SHALL also verify that it leads to an authority trusted for that connection, that every certificate sent by the server and used on that path is within its dates, and that the certificate is not limited to another use than a server and names the host that was asked for among its alternative names.
 
 #### Scenario: Valid server
 - **WHEN** the chain leads to a trusted authority and the certificate names the host

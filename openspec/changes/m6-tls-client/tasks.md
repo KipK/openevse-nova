@@ -21,8 +21,8 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 - [x] 1.5 [L1] A hostile server that encrypts correctly: random, truncated, empty, repeated and reordered messages at each step, and random bytes, against the whole client. Check: no panic, one default-size run
 - [x] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code and the changes to the protocol line by line. Check: no open finding. First round 2026-12-31: no high finding, two medium (random bytes repeated by a caller, signatures refused), six low; all fixed the same day with tests (client 84, signatures 35)
 - [x] 1.7 [L1] D1: `crates/tls-client` on `embedded-tls` 0.19.0, without the protocol copy. Kept: the verifier, the authorities, the named errors, the tests that still apply. Added: nothing sent before the proof of the key, 3 signatures at most. Check: the hostile server without certificate receives nothing; forged chain; OpenSSL; the two panics have a test marked as expected until 1.8. Done 2026-12-31: 1,018 lines instead of 2,234; the other tasks run between two records (D1b)
-- [ ] 1.8 Next published version of `embedded-tls` with #215, #220 and #243 corrected. Check: the tests of 1.7 without any expected panic; image size (A26). Needed before Nova is published with TLS
-- [ ] 1.9 Review of 1.7 by a read-only `senior-dev`. Check: no open finding
+- [ ] 1.8 Next published version of `embedded-tls` with #215, #220 and #243 corrected. A dropped `read` then keeps the connection (`m6-mqtt-tls` D5). Check: the tests of 1.7 without any expected panic; reads dropped at each wait lose nothing; image size (A26). Needed before Nova is published with TLS
+- [x] 1.9 Review of 1.7 by a read-only `senior-dev`. Check: no open finding. Done 2026-12-31: no way found to get data out before the proof; one medium finding, moved to `m6-mqtt-tls` D5 (its session needs 1.8), seven low ones corrected, five tests added
 
 ## 2. Firmware
 
@@ -34,7 +34,7 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 ## 3. Emulator
 
 - [ ] 3.1 [L2] A local TLS server with test authorities: each error of the spec, silent server, long chain, cut in the middle, low heap, 50 failures in a row. Check: scenarios of `tls-client`
-- [ ] 3.2 [L2] Off, RAPI gap and stack during repeated handshakes, on two cores and with the single-core image. Check: 1000 ms, 2000 ms, 24,576 B
+- [ ] 3.2 [L2] Off, RAPI gap and stack during repeated handshakes, with three P-384 signatures and a P-384 key among them, on two cores and with the single-core image. Check: 1000 ms, 2000 ms, 24,576 B
 - [ ] 3.3 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 4. Board

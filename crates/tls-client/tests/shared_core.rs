@@ -5,12 +5,24 @@ mod common;
 
 use std::future::Future;
 use std::pin::pin;
-use std::task::{Context, Poll, Waker};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake};
 
 use common::certificates::NOW;
 use common::server::{Session, Wire, HANDSHAKE};
 use common::{same_random, Setup, HOST};
 use tls_client::{authority, TlsConnection, Trust, Verifier};
+
+/// Counts how many times the task is asked to run again.
+#[derive(Default)]
+struct Count(AtomicUsize);
+
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
 
 /// How many times the opening let the other tasks run, on a socket that never waits.
 fn breaks(setup: &Setup, answer: impl Fn(&mut Session)) -> usize {
@@ -25,12 +37,15 @@ fn breaks(setup: &Setup, answer: impl Fn(&mut Session)) -> usize {
     let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
     let mut connection = TlsConnection::new(&mut wire, &mut reception, &mut emission);
     let mut open = pin!(connection.open(&mut verifier, Some(NOW), same_random));
-    let mut context = Context::from_waker(Waker::noop());
+    let woken = Arc::new(Count::default());
+    let waker = woken.clone().into();
+    let mut context = Context::from_waker(&waker);
     for count in 0..1000 {
         if let Poll::Ready(opened) = open.as_mut().poll(&mut context) {
             opened.unwrap();
             return count;
         }
+        assert_eq!(woken.0.load(Relaxed), count + 1, "the task would sleep");
     }
     panic!("the handshake never ends");
 }

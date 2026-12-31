@@ -21,6 +21,11 @@ use crate::TlsError;
 /// was dropped is therefore over: every later call returns [`TlsError::NotOpen`], and the socket
 /// must be aborted.
 ///
+/// # Time
+///
+/// No call has a time limit of its own, [`close`](Self::close) included: a server that no longer
+/// answers can hold any of them. The caller sets one, and drops the call.
+///
 /// # Errors
 ///
 /// The first error of any call ends the connection in the same way. The end of the stream is
@@ -44,10 +49,8 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
     /// `record_write_buf` holds one record to send, up to 128 bytes of it being kept by TLS; the
     /// first message needs about 200 bytes and the name of the server.
     ///
-    /// # Panics
-    ///
-    /// With a `record_write_buf` of 128 bytes or less: the library refuses it so. Its size is a
-    /// choice of the caller, never of the network.
+    /// Without room for the first message, [`open`](Self::open) fails. The library also panics, in
+    /// a debug build, with a `record_write_buf` of 128 bytes or less.
     pub fn new(
         socket: Socket,
         record_read_buf: &'a mut [u8],
@@ -69,8 +72,6 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
     /// `fill_random` is called once, before anything is sent: it fills the bytes from a generator
     /// that cannot be guessed, or returns `false` if there is none yet. The same bytes given twice
     /// would let someone replay the answers of an earlier connection.
-    ///
-    /// There is no time limit here: the caller sets one and drops the call.
     pub async fn open(
         &mut self,
         verifier: &mut Verifier<'_>,

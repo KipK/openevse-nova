@@ -4,7 +4,7 @@ After `m6-ap-memory` and `m6-tls-client`. Independent of `m6-github-update`, but
 
 ## 0. Probes and reviews
 
-- [ ] 0.1 [L1] `minimq` over an encrypted connection with the wait outside of the read (D5). Check: messages arriving during publishes, one byte at a time, for 10 minutes against Mosquitto; no lost session; the keepalive still goes out
+- [ ] 0.1 [L1] After `m6-tls-client` 1.8: `minimq` over an encrypted connection, `poll()` dropped at any time (D5). Check: messages arriving during publishes, one byte at a time, for 10 minutes against Mosquitto; no lost session; the keepalive still goes out
 - [ ] 0.2 [L1] Largest record sent by Mosquitto, EMQX and HiveMQ with 200 messages per second, MQTT 5 and 3.1.1. Check: C9 filled in, reception and TCP buffers confirmed or changed
 - [ ] 0.3 [L1] The new entry of the MQTT record: longest record against 560 B, and the text shown when it does not fit. Check: written in the design
 - [x] 0.4 Owner: decision on the free memory. Done 2026-12-31, written in the proposal
@@ -24,7 +24,7 @@ After `m6-ap-memory` and `m6-tls-client`. Independent of `m6-github-update`, but
 
 ## 3. Firmware
 
-- [ ] 3.1 One connection type for the session, wait outside of the read, on the clear connection first. Check: L2 MQTT tests unchanged; size recorded
+- [ ] 3.1 One connection type for the session, on the clear connection first. Check: L2 MQTT tests unchanged; size recorded
 - [ ] 3.2 The encrypted case: admission of the memory, handshake, orderly close, wipe, waits after an error. Check: size against 1,572,864 B, stack, `HELD_BYTES` exact
 - [ ] 3.3 Code review by a read-only `senior-dev` and safety review of the group. Check: no open finding
 
