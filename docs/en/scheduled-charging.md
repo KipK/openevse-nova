@@ -11,6 +11,8 @@ Set up to six time slots without a password.
 3. Check **Time zone**, tap **Save** and check the displayed charger time.
 4. On the **Charging** screen, choose **Scheduled**.
 
+![The Schedule page: every night from 22:00 to 06:00, with a random start and a goal of 20 kWh](../images/en/schedule.png)
+
 Plug in whenever you like. The screen shows the next start time. Charging starts within a minute of the time shown and stops at the end of the slot. An end time at or before the start time means the slot ends the next day.
 
 ## Not everyone at the same minute

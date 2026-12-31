@@ -24,6 +24,8 @@ Your settings can also [allow extra grid power](#accepted-grid-power), even at n
 
 ## Messages on the Charging screen
 
+![The Charging screen in Solar mode: 2.5 kW, following the sun up to 11 A](../images/en/solar.png)
+
 | What you see | What it means |
 |---|---|
 | `Following the sun: up to …` | The car charges with the surplus |

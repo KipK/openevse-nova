@@ -17,6 +17,8 @@ Node >= 22.18. Run from `web-ui/`.
 | Fixtures as contract samples, validated by `api/check.sh` (needs Python 3.10+ and network the first time) | `npm run fixtures:check` |
 | Browser checks in Chromium, Firefox and WebKit against the built files with the firmware’s Content Security Policy. Covers the loading screen, the icons, two static assets, tokens, Charge layout with navigation, keyboard access, live Status and axe. CI and `tools/check.sh` run Chromium only; run all three before a release | `npm run build && npm run test:e2e` |
 
+After a visible change of the UI, take the pictures of the README and the guides (`docs/images/`) again, in both languages: `npm run build && PICTURES=1 npx playwright test pictures --project=chromium`. Look at them before committing.
+
 Install browsers with `npx playwright install chromium firefox webkit`. Playwright artifacts go in `test-results/playwright/`.
 
 The size line is early feedback. The gate is the firmware host test, which uses the firmware's own compressor.

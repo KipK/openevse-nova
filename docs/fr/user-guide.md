@@ -158,6 +158,8 @@ L’onglet **Historique** liste vos 50 dernières charges, la plus récente en p
 
 Le 4 mai 2027 à 1 h 30 du matin, vous avez branché ; la voiture a pris 12,4 kWh en 2 heures et 5 minutes de charge.
 
+![L’onglet Historique : une ligne par charge, avec la date, l’énergie et la durée](../images/fr/history.png)
+
 - **Les charges de moins de 0,1 kWh ne sont pas gardées**, pour qu’une prise défaillante qui se connecte et se déconnecte ne remplisse pas la liste.
 - **Date inconnue** : Nova n’a pas connu l’heure avant la fin de la charge, par exemple parce que votre box est restée éteinte après une coupure de courant. La charge en cours pendant la mise à jour qui a apporté l’historique n’a pas de date non plus.
 - **Après une coupure de courant**, au plus les 5 dernières minutes de comptage sont perdues. Une charge terminée juste avant la coupure peut manquer dans la liste, ou afficher un peu moins d’énergie.

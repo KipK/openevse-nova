@@ -24,6 +24,8 @@ Votre installation peut aussi [autoriser un complément du réseau](#puissance-r
 
 ## Les messages de l’écran Charge
 
+![L’écran Charge en mode Solaire : 2,5 kW, suit le soleil jusqu’à 11 A](../images/fr/solar.png)
+
 | Ce que vous voyez | Signification |
 |---|---|
 | `Suit le soleil : jusqu’à …` | La voiture charge avec le surplus |
