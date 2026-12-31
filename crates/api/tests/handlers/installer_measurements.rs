@@ -19,7 +19,7 @@ use crate::samples::{error_exchange, exchange, sample, Exchange};
 
 const PATH: &str = "/api/v1/installer/measurements";
 
-/// Field name, quantity and a topic of each measurement, all distinct.
+/// Field name, quantity and a topic of each measurement with a number, all distinct.
 const EIGHT: [(&str, Quantity, &str); 8] = [
     ("grid_power_topic", Quantity::GridPower, "meter/power"),
     ("grid_current_l1_topic", Quantity::GridCurrentL1, "meter/l1"),
@@ -314,7 +314,7 @@ fn no_earlier_reading_is_reported_after_the_200_of_either_put() {
     let mut rig = rig();
     store(&mut rig, &eight());
     let cells = ReadingCells::new();
-    let empty = r#""readings":{"grid_power":null,"grid_current_l1":null,"grid_current_l2":null,"grid_current_l3":null,"grid_voltage":null,"grid_power_limit":null,"battery_power":null,"solar_power":null}"#;
+    let empty = r#""readings":{"grid_power":null,"grid_current_l1":null,"grid_current_l2":null,"grid_current_l3":null,"grid_voltage":null,"grid_power_limit":null,"battery_power":null,"solar_power":null,"grid_overrun":null}"#;
     for connection in [false, true] {
         let mut old = SessionRx::new(cells.rev(), false);
         let l1 = [("meter/l1", Quantity::GridCurrentL1)];
@@ -544,12 +544,17 @@ fn a_put_while_busy_or_resetting_is_503() {
 
 #[test]
 fn the_widest_document_fits_its_buffer() {
-    // What a PUT can store: `MAX_BODY` bounds its escaped bytes, and the three optional topics,
+    // What a PUT can store: `MAX_BODY` bounds its escaped bytes, and the four optional topics,
     // each stored by an earlier PUT, come on top. Every reading at its widest.
     let mut rig = rig();
-    for (n, (field, _, _)) in EIGHT.iter().enumerate().skip(5) {
-        let kept = format!(r"\u000{n}").repeat(52);
-        store(&mut rig, &topics([(*field, kept.as_str())]));
+    let optional = EIGHT[5..].iter().map(|(field, _, _)| *field);
+    // Characters that JSON has no short escape for.
+    for (n, field) in [5, 6, 7, 14]
+        .into_iter()
+        .zip(optional.chain(["grid_overrun_topic"]))
+    {
+        let kept = format!(r"\u{n:04x}").repeat(52);
+        store(&mut rig, &topics([(field, kept.as_str())]));
     }
     // Five distinct topics of 52 bytes, filling the body: 23 bytes of 6 characters each.
     let five: Vec<String> = (1..=5)
@@ -558,7 +563,7 @@ fn the_widest_document_fits_its_buffer() {
     let body = topics(core::array::from_fn::<_, 5, _>(|i| {
         (EIGHT[i].0, five[i].as_str())
     }));
-    let mut body = with(&body, r#","use_retained":false"#);
+    let mut body = with(&body, r#","use_retained":false,"grid_overrun_delay_s":60"#);
     // The rest of the body in more 6-character bytes.
     while body.len() + 5 <= api::guard::MAX_BODY {
         body = body.replacen('x', r"\u0006", 1);
@@ -570,7 +575,9 @@ fn the_widest_document_fits_its_buffer() {
     store(&mut rig, &body);
     let cells = ReadingCells::new();
     let settings = stored(&rig);
-    let list = subscribed(&settings);
+    let mut list = subscribed(&settings);
+    list.push((&settings.measurements.overrun.topic, Quantity::GridOverrun));
+    // The longest of its two forms is the error, which this payload is.
     for (t, _) in &list {
         // The widest number (longer than any error), live: `false` is wider than `true`.
         let mut rx = SessionRx::new(cells.rev(), false);
@@ -584,12 +591,14 @@ fn the_widest_document_fits_its_buffer() {
     let ex = get_with(&mut rig, session, &cells, u64::MAX);
     assert_eq!(ex.status, 200);
     assert_eq!(ex.body.matches("-2147483648").count(), 8);
-    assert_eq!(ex.body.matches(r#""retained":false"#).count(), 8);
-    assert_eq!(ex.body.matches(r"\u000").count(), {
-        body.matches(r"\u000").count() + 3 * 52
+    assert_eq!(ex.body.matches(r#""retained":false"#).count(), 9);
+    assert!(ex
+        .body
+        .contains(r#""grid_overrun":{"error":"not_a_number""#));
+    assert_eq!(ex.body.matches(r"\u00").count(), {
+        body.matches(r"\u00").count() + 4 * 52
     });
-    // The figure `api::render::STATE_BUF` quotes.
-    assert_eq!(ex.body.len(), 2_828);
+    assert_eq!(ex.body.len(), 3_251);
 }
 
 // ---- m2-solar-divert 4.1, 4.2 ----

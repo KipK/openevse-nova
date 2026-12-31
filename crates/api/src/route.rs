@@ -766,16 +766,20 @@ impl fmt::Debug for MqttUpdate {
 }
 
 /// The measurement part of a PUT, validated by `config` as far as it can be alone. An absent
-/// `grid_power_limit_topic`, `battery_power_topic` or `solar_power_topic` (the `keep_` flags) and an
-/// absent `http_inputs` are filled in with the stored ones by
-/// [`crate::mqtt::resource::stage_measurements`]; until then `measurements.http_inputs` is 0.
+/// `grid_power_limit_topic`, `battery_power_topic`, `solar_power_topic` or `grid_overrun_topic`
+/// (the `keep_` flags), `grid_overrun_delay_s` and `http_inputs` are filled in with the stored ones
+/// by [`crate::mqtt::resource::stage_measurements`]; until then no input is over HTTP.
 #[derive(Clone, Debug)]
 pub struct MeasurementsUpdate {
     pub measurements: MqttMeasurements,
     pub keep_power_limit_topic: bool,
     pub keep_battery_power_topic: bool,
     pub keep_solar_power_topic: bool,
-    pub http_inputs: Option<u8>,
+    pub keep_overrun_topic: bool,
+    /// `None` keeps the stored delay.
+    pub overrun_delay_s: Option<u8>,
+    /// The mask of the record, and whether the overrun signal is listed.
+    pub http_inputs: Option<(u8, bool)>,
 }
 
 /// The vehicle settings of a PUT, as [`MeasurementsUpdate`]:
@@ -1043,16 +1047,27 @@ fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
         grid_power_limit_topic: r.grid_power_limit_topic.as_deref().unwrap_or_default(),
         battery_power_topic: r.battery_power_topic.as_deref().unwrap_or_default(),
         solar_power_topic: r.solar_power_topic.as_deref().unwrap_or_default(),
-        // Not in the resource yet: the stored signal is kept at staging.
-        grid_overrun_topic: "",
+        grid_overrun_topic: r.grid_overrun_topic.as_deref().unwrap_or_default(),
     })
     .map_err(invalid_field)?;
+    // The record holds the signal apart from the mask of the other readings.
+    let signal = 1 << Quantity::GridOverrun.index();
+    let names = r.http_inputs.map(|ReadingNames(set)| {
+        let listed = set.is_some_and(|set| set & signal != 0);
+        (ReadingNames(set.map(|set| set & !signal)), listed)
+    });
+    let (names, signal_listed) = names.unzip();
     Ok(MeasurementsUpdate {
         measurements,
         keep_power_limit_topic: r.grid_power_limit_topic.is_none(),
         keep_battery_power_topic: r.battery_power_topic.is_none(),
         keep_solar_power_topic: r.solar_power_topic.is_none(),
-        http_inputs: http_inputs(r.http_inputs, Quantity::GridPower)?,
+        keep_overrun_topic: r.grid_overrun_topic.is_none(),
+        // Out of the range of the record is out of the bounds too: the store names them.
+        overrun_delay_s: r
+            .grid_overrun_delay_s
+            .map(|s| u8::try_from(s).unwrap_or(u8::MAX)),
+        http_inputs: http_inputs(names, Quantity::GridPower)?.zip(signal_listed),
     })
 }
 

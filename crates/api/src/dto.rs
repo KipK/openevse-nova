@@ -344,6 +344,8 @@ body! {
         pub grid_power_limit_w: Option<Option<Milli>> = optional,
         pub battery_power_w: Option<Option<Milli>> = optional,
         pub solar_power_w: Option<Option<Milli>> = optional,
+        /// `true`, `false` or `null` only.
+        pub grid_overrun: Option<Option<bool>> = optional,
     }
 
     /// `POST inputs/vehicle`, as [`MeasurementsReport`].
@@ -495,6 +497,10 @@ body! {
         /// Absent keeps the stored topic, `""` clears it, as for the limit (m2-solar-divert D8).
         pub battery_power_topic: Option<Text<72>> = optional,
         pub solar_power_topic: Option<Text<72>> = optional,
+        /// The overrun signal (`m5-overrun-signal` D6): absent keeps the stored value, `""` clears
+        /// the topic.
+        pub grid_overrun_topic: Option<Text<72>> = optional,
+        pub grid_overrun_delay_s: Option<u32> = optional,
         /// Absent is `false`, the safe default: a client that does not know the option turns it off
         /// rather than keeping it silently (D11).
         pub use_retained: bool = default,

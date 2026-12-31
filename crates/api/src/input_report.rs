@@ -10,7 +10,7 @@
 use core::fmt;
 
 use config::ConfigManager;
-use evse_core::measurement::{Quantity, RangeUnit};
+use evse_core::measurement::{on_off_milli, Quantity, RangeUnit};
 use serde::Serialize;
 
 use crate::dto::{MeasurementsReport, VehicleReport};
@@ -18,7 +18,7 @@ use crate::error::ApiError;
 use crate::input_token::{authorize, InputAuthorized, ShownToken};
 use crate::installer::resetting;
 use crate::json::Milli;
-use crate::mqtt::dispatch::{http_bits, InputGroup, ReadingCells, Revisions};
+use crate::mqtt::dispatch::{http_bits, meter_http_bits, InputGroup, ReadingCells, Revisions};
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
 use crate::route::parse;
@@ -85,8 +85,7 @@ impl ReadBody {
     ) -> Result<Values, ApiError> {
         match self {
             ReadBody::Measurements(report) => {
-                let http_inputs = config.mqtt().measurements.http_inputs;
-                measurements(report?, http_bits(http_inputs, Quantity::GridPower))
+                measurements(report?, meter_http_bits(&config.mqtt().measurements))
             }
             ReadBody::Vehicle(report) => {
                 let vehicle = config.vehicle();
@@ -138,7 +137,8 @@ pub fn render_accepted(buf: &mut [u8]) -> Result<Reply, BufferFull> {
 struct Values {
     /// The inputs that come over HTTP, one bit per [`Quantity::index`].
     selected: u16,
-    list: heapless::Vec<(Quantity, Option<i32>), 8>,
+    /// Room for every measurement, the most that one report holds.
+    list: heapless::Vec<(Quantity, Option<i32>), { Quantity::COUNT - Quantity::VEHICLE.len() }>,
 }
 
 impl Values {
@@ -208,6 +208,8 @@ fn measurements(r: MeasurementsReport, selected: u16) -> Result<Values, ApiError
     values.add("grid_power_limit_w", GridPowerLimit, r.grid_power_limit_w, 0, POWER)?;
     values.add("battery_power_w", BatteryPower, r.battery_power_w, -POWER, POWER)?;
     values.add("solar_power_w", SolarPower, r.solar_power_w, -POWER, POWER)?;
+    let signal = r.grid_overrun.map(|v| v.map(|on| Milli(Some(on_off_milli(on)))));
+    values.add("grid_overrun", GridOverrun, signal, 0, on_off_milli(true))?;
     values.not_empty()
 }
 

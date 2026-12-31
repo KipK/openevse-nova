@@ -635,7 +635,12 @@ fn shedding_doc(status: SheddingStatus, view: &SheddingView, now_ms: u64) -> She
     SheddingDoc {
         state,
         fallback,
-        reason,
+        // The meter values would else be blamed for what the signal does (`m5-overrun-signal` D7).
+        reason: if status.overrun_signal {
+            Some("overrun_signal")
+        } else {
+            reason
+        },
         power_limit_w: status.power_limit_w,
         inputs: SheddingInputsDoc {
             grid_power,

@@ -530,6 +530,8 @@ fn solar_shedding_and_schedule_topics_follow_their_options() {
         retained: false,
     });
     assert_eq!(rig.payload(Topic::GridPowerW), "None");
+    rig.snapshot.state.shedding.overrun_signal = true;
+    assert_eq!(rig.payload(Topic::SheddingReason), "overrun_signal");
 }
 
 /// A value of its own for every source: a topic that reads the source of another one fails.

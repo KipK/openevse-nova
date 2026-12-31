@@ -1202,7 +1202,25 @@ fn every_shedding_name_and_input_reaches_its_own_member() {
             ));
         }
     }
-    for (n, (state, names)) in states.into_iter().enumerate() {
+    let mut states: Vec<(SheddingState, bool, String)> = states
+        .into_iter()
+        .map(|(state, names)| (state, false, names))
+        .collect();
+    // The overrun signal takes the place of any other reason (`m5-overrun-signal` D7).
+    states.push((
+        SheddingState::Active,
+        true,
+        r#""active","fallback":null,"reason":"overrun_signal""#.to_string(),
+    ));
+    states.push((
+        SheddingState::Fallback {
+            kind: Fallback::Min,
+            reason: Reason::InputStale,
+        },
+        true,
+        r#""fallback","fallback":"min","reason":"overrun_signal""#.to_string(),
+    ));
+    for (n, (state, overrun_signal, names)) in states.into_iter().enumerate() {
         let mut ctx = context();
         let mut members = Vec::new();
         for (i, member) in MEMBERS.into_iter().enumerate() {
@@ -1222,7 +1240,7 @@ fn every_shedding_name_and_input_reaches_its_own_member() {
         s.shedding = SheddingStatus {
             state,
             power_limit_w: Some(9_000),
-            overrun_signal: false,
+            overrun_signal,
         };
         let mut buf = [0u8; STATE_BUF];
         let snapshot = Snapshot {

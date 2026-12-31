@@ -1799,7 +1799,8 @@ paths:
         One or more values, for the inputs listed in `http_inputs` of `installer/measurements`. Each is a
         JSON number in the unit of the MQTT topic of the same quantity, with or without decimals (kept
         in thousandths, the rest dropped; at most 32 characters, no exponent), or `null` for a value that
-        the sender lost. A value left out keeps its reading and its age.
+        the sender lost. A value left out keeps its reading and its age. `grid_overrun` is the exception:
+        `true`, `false` or `null`.
 
         All the values are taken together with one receive time, or none is. The 200 tells that they are
         in memory, not that they changed the charge. They are never written to flash, so a restart loses
@@ -3439,6 +3440,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: connected
@@ -3451,6 +3454,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 retained_reading:
                   summary: "Retained reading marked"
                   value:
@@ -3462,6 +3466,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: true
                     http_inputs: []
                     mqtt_state: connected
@@ -3474,6 +3480,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 http_inputs:
                   summary: "Different sources"
                   value:
@@ -3485,6 +3492,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: [grid_power, grid_current_l1]
                     mqtt_state: connected
@@ -3497,6 +3506,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 dynamic_power_limit:
                   summary: "Dynamic power limit reading"
                   value:
@@ -3508,6 +3518,8 @@ paths:
                     grid_power_limit_topic: home/meter/power_limit
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: connected
@@ -3520,6 +3532,7 @@ paths:
                       grid_power_limit: { value_milli: 4000000, age_ms: 5000, retained: true }
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 yielded:
                   summary: "Measurements during an upload"
                   value:
@@ -3531,6 +3544,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: yielded
@@ -3543,6 +3558,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 reading_error:
                   summary: The last payload was not a number
                   value:
@@ -3554,6 +3570,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: connected
@@ -3566,6 +3584,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3582,7 +3601,8 @@ paths:
         included) and the client reconnects. The stored MQTT connection settings are kept
         (`/api/v1/installer/mqtt`). An empty topic clears it; `grid_power_limit_topic` absent keeps
         the stored topic, as `battery_power_topic` and `solar_power_topic` absent do, and
-        `use_retained` absent stores `false`. `http_inputs` absent keeps the stored choice; a measurement
+        `use_retained` absent stores `false`. `grid_overrun_topic` and `grid_overrun_delay_s` absent
+        keep the stored values. `http_inputs` absent keeps the stored choice; a measurement
         in it must have an empty topic, the kept one included, else 422 `invalid_field` naming
         `http_inputs`, as for a name that is unknown or twice there. A topic also set as a vehicle
         topic (`/api/v1/installer/vehicle`) or under the stored base
@@ -3662,6 +3682,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: connecting
@@ -3674,6 +3696,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 power_limit_topic_omitted:
                   summary: "Topic omitted in a PUT"
                   value:
@@ -3685,6 +3708,8 @@ paths:
                     grid_power_limit_topic: home/meter/power_limit
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: connecting
@@ -3697,6 +3722,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
                 retained_option_omitted:
                   summary: "Retained option omitted"
                   value:
@@ -3708,6 +3734,8 @@ paths:
                     grid_power_limit_topic: ""
                     battery_power_topic: ""
                     solar_power_topic: ""
+                    grid_overrun_topic: ""
+                    grid_overrun_delay_s: 15
                     use_retained: false
                     http_inputs: []
                     mqtt_state: connecting
@@ -3720,6 +3748,7 @@ paths:
                       grid_power_limit: null
                       battery_power: null
                       solar_power: null
+                      grid_overrun: null
         "400":
           description: |
             Not JSON, an unknown or missing field, a wrong type, or a string far beyond its bound.
@@ -6125,7 +6154,7 @@ components:
     InputMalformed:
       description: |
         No reading changed. Not a JSON object, an empty one, an unknown or repeated member, a value
-        that is neither a number nor `null`, an exponent, a number over 32 characters, or both
+        that is neither a number nor `null` (for `grid_overrun`, neither a boolean nor `null`), an exponent, a number over 32 characters, or both
         members of the range. Or, whatever the token, a body that is cut short or whose length cannot be
         trusted: `Transfer-Encoding`, or a repeated or malformed `Content-Length`.
       content:
@@ -9000,9 +9029,13 @@ components:
           description: The fallback in force, null unless `state` is `fallback`.
         reason:
           type: [string, "null"]
-          enum: [no_source, input_missing, input_stale, input_error, waiting_readings, settings_unreadable, null]
+          enum: [no_source, input_missing, input_stale, input_error, waiting_readings, settings_unreadable, overrun_signal, null]
           description: |
-            Why the fallback applies, null otherwise. Each limit that is set needs its inputs:
+            `overrun_signal`: the "limit exceeded" signal holds the charge. It takes the place of any
+            other reason in `active` while the signal is on or the pause it made still waits for the
+            rise filter time, and in `fallback` only while the signal allows less than the fallback does
+            (so never with the fallback `stop`). Otherwise, why the fallback applies, and null in
+            `active`. Each limit that is set needs its inputs:
             `no_source` when none of them has a source (a topic has none while MQTT is off), `input_missing` when only
             some are. With several causes, the first of
             `settings_unreadable`, `no_source`, `input_missing`, `input_error`, `input_stale`,
@@ -9846,6 +9879,15 @@ components:
           minimum: -500000
           maximum: 500000
           description: The solar power for the car.
+        grid_overrun:
+          type: [boolean, "null"]
+          description: |
+            The "limit exceeded" signal. `true` can only lower the current: a reading over the limit
+            still cuts by the exact amount, and without one the charge goes to 6 A after
+            `grid_overrun_delay_s`, then pauses after that delay again unless the meter is live.
+            `false` ends it, and so does `null`, for a sender that lost it. A `true` counts for
+            900 s: send it again, with each meter message. A number or a text is 400. A body with
+            one bad member is refused whole, so send the signal in a request of its own.
     InputVehicle:
       type: object
       additionalProperties: false
@@ -10438,6 +10480,8 @@ components:
         - grid_power_limit_topic
         - battery_power_topic
         - solar_power_topic
+        - grid_overrun_topic
+        - grid_overrun_delay_s
         - use_retained
         - http_inputs
         - mqtt_state
@@ -10467,23 +10511,32 @@ components:
         solar_power_topic:
           type: string
           maxLength: 52
+        grid_overrun_topic:
+          type: string
+          maxLength: 52
+          description: The topic of the "limit exceeded" signal.
+        grid_overrun_delay_s:
+          type: integer
+          minimum: 10
+          maximum: 60
+          description: The delay of the signal before 6 A, and again before a pause.
         use_retained:
           type: boolean
           description: Retained messages are accepted as readings, marked `retained`.
         http_inputs:
           type: array
-          maxItems: 8
+          maxItems: 9
           uniqueItems: true
           items:
             type: string
-            enum: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit, battery_power, solar_power]
+            enum: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit, battery_power, solar_power, grid_overrun]
           description: The measurements that come over HTTP, in the order of `readings`. Their topics are empty.
         mqtt_state:
           $ref: "#/components/schemas/MqttState"
         readings:
           type: object
           additionalProperties: false
-          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit, battery_power, solar_power]
+          required: [grid_power, grid_current_l1, grid_current_l2, grid_current_l3, grid_voltage, grid_power_limit, battery_power, solar_power, grid_overrun]
           properties:
             grid_power:
               oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
@@ -10504,6 +10557,9 @@ components:
             solar_power:
               oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
               description: Solar power for the car (milliwatts).
+            grid_overrun:
+              oneOf: [{ $ref: "#/components/schemas/MqttReading" }, { type: "null" }]
+              description: The "limit exceeded" signal, `value_milli` 1000 for on and 0 for off.
     InstallerMeasurementsUpdate:
       type: object
       additionalProperties: false
@@ -10514,8 +10570,9 @@ components:
         - grid_current_l3_topic
         - grid_voltage_topic
       description: |
-        The topics, whole; only `grid_power_limit_topic`, `battery_power_topic` and
-        `solar_power_topic` may be absent (each then keeps its stored value), and `use_retained`
+        The topics, whole; only `grid_power_limit_topic`, `battery_power_topic`,
+        `solar_power_topic`, `grid_overrun_topic` and `grid_overrun_delay_s` may be absent (each then
+        keeps its stored value), and `use_retained`
         (absent means `false`). The schema states type-level bounds
         only; a topic a little over its bound or one that breaks a rule in a `description` is
         422 `invalid_field` naming the field, and one far beyond it is 400. Lengths are UTF-8
@@ -10565,6 +10622,21 @@ components:
           description: |
             The solar power that the car may use, a raw number in watts. At most 52 bytes; empty
             clears the stored topic, absent keeps it. Same rules as `grid_power_topic`.
+        grid_overrun_topic:
+          type: string
+          maxLength: 72
+          description: |
+            The "limit exceeded" signal: `on`, `true`, `1`, `off`, `false` or `0`, any letter case.
+            Anything else is an error, so not on. At most 52 bytes; empty clears the stored topic,
+            absent keeps it. Same topic rules as `grid_power_topic`. A retained message on it is
+            dropped whatever `use_retained`. An on that is not repeated counts for 900 s. A refused
+            subscription keeps the session, with the last error `refused`.
+        grid_overrun_delay_s:
+          type: integer
+          description: |
+            10 to 60, else 422 `invalid_field` with these bounds; absent keeps the stored value (15
+            at first). Without a reading over the limit, a charge goes to 6 A this long after the
+            signal came on, and pauses after this long again unless the meter is live.
         use_retained:
           type: boolean
           description: |

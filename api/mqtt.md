@@ -127,6 +127,28 @@ The values of the vehicle are those that its own messages or HTTP reports brough
 | `session_limit_soc_pct` | % | session limit by state of charge; `0`: none | state of charge source set | value | yes |
 | `session_limit_range` | km or mi | session limit by range; `0`: none; `None`: a limit in the other unit | range source set | value | yes |
 
+## Inputs
+
+The topics that Nova reads for the meter, the battery, the panels and the vehicle are chosen in the
+settings (`/api/v1/installer/measurements` and `/api/v1/installer/vehicle` of `openapi.yaml`), each a
+raw number at QoS 0. One is not a number.
+
+### The "limit exceeded" signal
+
+`grid_overrun_topic`, from whoever measures the supply. It can only lower the current, and never
+replaces a power reading.
+
+- Payload: `on`, `true`, `1`, `off`, `false` or `0`, in any letter case, spaces and line ends around
+  it ignored, at most 32 bytes. Anything else (`unavailable`, `unknown`, JSON) is an error, which
+  ends the signal.
+- While it is on, a reading over the limit lowers the current by the exact amount. Without one after
+  the delay (15 s, 10 to 60), the charge goes to 6 A. After the same delay again it pauses, unless
+  the meter is live. Nothing rises while it is on. `shedding_reason` is then `overrun_signal`.
+- A retained message is dropped, whatever "use retained values" says.
+- An on counts for 900 s. Send the signal with every meter message, on and off alike, not retained,
+  from the message of the device that measures. Do not repeat the last state from a timer: a sensor
+  that died while on would stay on.
+
 ## Commands
 
 Nova accepts commands only while the installer option "accept commands" is on. It then subscribes to

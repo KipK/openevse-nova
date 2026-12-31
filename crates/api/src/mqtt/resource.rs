@@ -27,7 +27,7 @@ use serde::Serialize;
 
 use crate::error::ApiError;
 use crate::installer::{resetting, stage_error};
-use crate::mqtt::dispatch::{http_bits, ReadingCells};
+use crate::mqtt::dispatch::{http_bits, meter_http_bits, ReadingCells};
 use crate::mqtt::reconnect::ErrorKind;
 use crate::queue::Slots;
 use crate::render::{self, BufferFull, Reply};
@@ -150,9 +150,11 @@ pub(crate) fn reading_name(quantity: Quantity) -> &'static str {
     })
 }
 
-/// The `http_inputs` of a record as its document lists them. `first`: the quantity of its bit 0.
-fn http_input_names(http_inputs: u8, first: Quantity) -> heapless::Vec<&'static str, 8> {
-    let set = http_bits(http_inputs, first);
+/// As many as one resource has readings.
+type InputNames = heapless::Vec<&'static str, { Quantity::COUNT - Quantity::VEHICLE.len() }>;
+
+/// The `http_inputs` of a record as its document lists them: the names of the bits of `set`.
+fn http_input_names(set: u16) -> InputNames {
     let selected = |q: &Quantity| set & (1 << q.index()) != 0;
     let quantities = Quantity::ALL.into_iter().filter(selected);
     quantities.map(reading_name).collect()
@@ -209,10 +211,11 @@ pub fn stage_mqtt(
 }
 
 /// `PUT installer/measurements`, run by the task that owns `config`: the router's topics, with
-/// the stored dynamic power limit, battery power and solar power topics and `http_inputs` each kept
-/// when their field was absent. The stored connection stays. Refused as [`stage_mqtt`] is (503,
-/// 409), then 422 naming a topic under the base topic or equal to a kept one, `http_inputs` for one
-/// that has a topic, or `texts_too_long`.
+/// the stored dynamic power limit, battery power, solar power and overrun signal topics, the delay
+/// of the signal and `http_inputs` each kept when their field was absent. The stored connection
+/// stays. Refused as [`stage_mqtt`] is (503, 409), then 422 naming a topic under the base topic or
+/// equal to a kept one, `http_inputs` for one that has a topic, `grid_overrun_delay_s` outside its
+/// bounds, or `texts_too_long`.
 pub fn stage_measurements(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -226,6 +229,8 @@ pub fn stage_measurements(
         keep_power_limit_topic,
         keep_battery_power_topic,
         keep_solar_power_topic,
+        keep_overrun_topic,
+        overrun_delay_s,
         http_inputs,
     } = update;
     let stored = &config.mqtt().measurements;
@@ -244,8 +249,13 @@ pub fn stage_measurements(
             .solar_power_topic
             .clone_from(&stored.solar_power_topic);
     }
-    measurements.http_inputs = http_inputs.unwrap_or(stored.http_inputs);
-    measurements.overrun.clone_from(&stored.overrun);
+    let signal = &mut measurements.overrun;
+    if keep_overrun_topic {
+        signal.topic.clone_from(&stored.overrun.topic);
+    }
+    signal.delay_s = overrun_delay_s.unwrap_or(stored.overrun.delay_s);
+    (measurements.http_inputs, signal.http) =
+        http_inputs.unwrap_or((stored.http_inputs, stored.overrun.http));
     config
         .stage_mqtt_measurements(measurements)
         .map_err(stage_error)
@@ -303,6 +313,7 @@ struct ReadingsDoc {
     grid_power_limit: Option<ReadingDoc>,
     battery_power: Option<ReadingDoc>,
     solar_power: Option<ReadingDoc>,
+    grid_overrun: Option<ReadingDoc>,
 }
 
 #[derive(Serialize)]
@@ -349,8 +360,10 @@ struct MeasurementsDoc<'a> {
     grid_power_limit_topic: &'a str,
     battery_power_topic: &'a str,
     solar_power_topic: &'a str,
+    grid_overrun_topic: &'a str,
+    grid_overrun_delay_s: u8,
     use_retained: bool,
-    http_inputs: heapless::Vec<&'static str, 8>,
+    http_inputs: InputNames,
     mqtt_state: &'static str,
     readings: ReadingsDoc,
 }
@@ -371,7 +384,7 @@ struct VehicleDoc<'a> {
     range_unit: &'static str,
     charge_time_left_topic: &'a str,
     charge_limit_topic: &'a str,
-    http_inputs: heapless::Vec<&'static str, 8>,
+    http_inputs: InputNames,
     mqtt_state: &'static str,
     readings: VehicleReadingsDoc,
     refused: heapless::Vec<&'static str, { Quantity::VEHICLE.len() }>,
@@ -429,6 +442,7 @@ fn readings_doc(v: &MqttView<'_>) -> ReadingsDoc {
         grid_power_limit: reading(Quantity::GridPowerLimit),
         battery_power: reading(Quantity::BatteryPower),
         solar_power: reading(Quantity::SolarPower),
+        grid_overrun: reading(Quantity::GridOverrun),
     }
 }
 
@@ -478,8 +492,10 @@ pub fn render_measurements(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply,
         grid_power_limit_topic: &m.grid_power_limit_topic,
         battery_power_topic: &m.battery_power_topic,
         solar_power_topic: &m.solar_power_topic,
+        grid_overrun_topic: &m.overrun.topic,
+        grid_overrun_delay_s: m.overrun.delay_s,
         use_retained: m.use_retained,
-        http_inputs: http_input_names(m.http_inputs, Quantity::GridPower),
+        http_inputs: http_input_names(meter_http_bits(m)),
         mqtt_state: view.session.state.as_str(),
         readings: readings_doc(view),
     };
@@ -513,7 +529,7 @@ pub fn render_vehicle(view: &VehicleResource<'_>, buf: &mut [u8]) -> Result<Repl
         range_unit: s.range_unit.as_str(),
         charge_time_left_topic: &s.charge_time_left_topic,
         charge_limit_topic: &s.charge_limit_topic,
-        http_inputs: http_input_names(s.http_inputs, Quantity::VehicleSoc),
+        http_inputs: http_input_names(http_bits(s.http_inputs, Quantity::VehicleSoc)),
         mqtt_state: view.session.state.as_str(),
         readings: VehicleReadingsDoc {
             soc: reading(Quantity::VehicleSoc),

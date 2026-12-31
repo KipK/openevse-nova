@@ -289,6 +289,10 @@ pub struct InstallerMeasurementsUpdate {
     pub battery_power_topic: Option<Text<72>>,
     #[serde(default, deserialize_with = "present")]
     pub solar_power_topic: Option<Text<72>>,
+    #[serde(default, deserialize_with = "present")]
+    pub grid_overrun_topic: Option<Text<72>>,
+    #[serde(default, deserialize_with = "present")]
+    pub grid_overrun_delay_s: Option<u32>,
     #[serde(default)]
     pub use_retained: bool,
     #[serde(default, deserialize_with = "present")]

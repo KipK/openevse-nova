@@ -20,8 +20,8 @@ use evse_core::shedding::Settings as Shedding;
 use evse_core::solar::Settings as Solar;
 use proptest::prelude::*;
 use Quantity::{
-    BatteryPower, GridCurrentL1, GridCurrentL2, GridPower, GridPowerLimit, GridVoltage,
-    VehicleRange, VehicleSoc,
+    BatteryPower, GridCurrentL1, GridCurrentL2, GridOverrun, GridPower, GridPowerLimit,
+    GridVoltage, VehicleRange, VehicleSoc,
 };
 
 use crate::charger_support::vehicle::Message;
@@ -56,8 +56,8 @@ const NAMES: [&str; Quantity::COUNT] = [
     "charge_limit",
 ];
 
-/// Every quantity that the settings documents give a source to: not the overrun signal yet.
-pub const SELECTABLE: u16 = !(1 << Quantity::GridOverrun.index()) & ((1 << Quantity::COUNT) - 1);
+/// Every quantity: the settings documents give each of them a source.
+pub const SELECTABLE: u16 = (1 << Quantity::COUNT) - 1;
 
 pub fn bits(quantities: &[Quantity]) -> u16 {
     (quantities.iter()).fold(0, |bits, quantity| bits | 1 << quantity.index())
@@ -142,7 +142,7 @@ impl Unit {
 
     /// `PUT installer/measurements`: these inputs over HTTP, these over MQTT, the others over none.
     pub fn select_meter(&mut self, http: u16, mqtt: u16) {
-        let body = format!("{{{}}}", sources(&Quantity::ALL[..8], http, mqtt));
+        let body = format!("{{{}}}", sources(&Quantity::ALL[..9], http, mqtt));
         let ex = installer_measurements::put_with(&mut self.rig, &body, true, &self.cells);
         assert_eq!(ex.status, 200, "{}", ex.body);
     }
@@ -207,7 +207,7 @@ impl Unit {
     }
 
     /// The same in the session `rx`, whose subscriptions are every topic.
-    fn receive_in(
+    pub fn receive_in(
         &self,
         rx: &mut SessionRx,
         quantity: Quantity,
@@ -235,6 +235,7 @@ impl Unit {
         let grid = h.grid.get_or_insert_with(|| Grid::new(Shedding::DISABLED));
         (grid.settings, grid.solar) = (self.shedding, self.solar);
         (grid.rev, grid.configured) = (snapshot.meter_rev, snapshot.configured);
+        grid.overrun_delay_s = snapshot.overrun_delay_s;
         grid.readings = snapshot.readings;
         if std::mem::replace(&mut self.handed_rev, snapshot.rev) != snapshot.rev {
             h.vehicle.store(snapshot.range_unit);
@@ -808,6 +809,15 @@ fn each_source_has_the_bit_of_its_quantity() {
     let mut mqtt = unit.rig.config.mqtt().clone();
     mqtt.enabled = false;
     assert_eq!(configured_bits(&mqtt), 0b0101_0101);
+    // The overrun signal, from its own fields.
+    let signal = bits(&[GridOverrun]);
+    let over_http = Unit::new(&[GridOverrun], &[]);
+    assert_eq!(over_http.cells.snapshot().configured, signal);
+    let over_mqtt = Unit::new(&[], &[GridOverrun]);
+    assert_eq!(over_mqtt.cells.snapshot().configured, signal);
+    let mut mqtt = over_mqtt.rig.config.mqtt().clone();
+    mqtt.enabled = false;
+    assert_eq!(configured_bits(&mqtt), 0);
 }
 
 // ---- The property of task 3.2 -------------------------------------------------------------------
@@ -833,14 +843,25 @@ fn a_body() -> impl Strategy<Value = (&'static str, String, Option<u16>)> {
             "grid_current_l1_a",
             "grid_power_limit_w",
             "solar_power_w",
+            "grid_overrun",
         ],
-        0..=4,
+        0..=5,
     );
     let car = prop::sample::subsequence(vec!["soc_pct", "range_km", "charge_limit_pct"], 0..=3);
     let members = prop_oneof![meter.prop_map(|m| (METER, m)), car.prop_map(|m| (CAR, m))];
-    (members, prop::collection::vec(value, 4)).prop_map(|((path, members), values)| {
-        let used = &values[..members.len()];
-        let body: Vec<String> = (members.iter().zip(used))
+    (members, prop::collection::vec(value, 5)).prop_map(|((path, members), values)| {
+        // The signal is a boolean: a number or a text is a malformed body.
+        let used: Vec<(String, Option<u16>)> = (members.iter().zip(&values))
+            .map(|(member, (value, fault))| match (*member, value.as_str()) {
+                ("grid_overrun", "null") => (value.clone(), *fault),
+                ("grid_overrun", text) => match text.parse::<u32>() {
+                    Ok(n) if n <= 100 => ((n % 2 == 0).to_string(), None),
+                    _ => ("1".to_owned(), Some(400)),
+                },
+                _ => (value.clone(), *fault),
+            })
+            .collect();
+        let body: Vec<String> = (members.iter().zip(&used))
             .map(|(member, (value, _))| format!(r#""{member}":{value}"#))
             .collect();
         let faults = || used.iter().filter_map(|(_, fault)| *fault);
@@ -859,6 +880,7 @@ fn quantity_of(member: &str) -> Quantity {
         "grid_current_l1_a" => GridCurrentL1,
         "grid_power_limit_w" => GridPowerLimit,
         "solar_power_w" => Quantity::SolarPower,
+        "grid_overrun" => GridOverrun,
         "soc_pct" => VehicleSoc,
         "range_km" => VehicleRange,
         "charge_limit_pct" => Quantity::VehicleChargeLimit,
@@ -871,6 +893,7 @@ fn with_http_inputs(flash: &BTreeMap<u8, Vec<u8>>, http: u16) -> BTreeMap<u8, Ve
     let mut flash = flash.clone();
     let mut mqtt = decode_mqtt(&flash[&(RecordKey::Mqtt as u8)]).unwrap();
     mqtt.measurements.http_inputs = http as u8;
+    mqtt.measurements.overrun.http = http & bits(&[GridOverrun]) != 0;
     let mut car = decode_vehicle(&flash[&(RecordKey::Vehicle as u8)]).unwrap();
     car.http_inputs = (http >> VehicleSoc.index()) as u8;
     for record in [Record::Mqtt(mqtt), Record::Vehicle(car)] {

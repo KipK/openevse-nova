@@ -28,11 +28,11 @@
 
 ## 3. Hand-off and API
 
-- [ ] 3.1 [L1] `mqtt/dispatch.rs`: ninth topic, retained messages dropped on it whatever the option, delay in the snapshot. Check: retained `ON` and `OFF` never change it, `grid_readings_built_by_dispatch.rs` and `mqtt_never_acts.rs` still hold and cover it (S6, S7).
-- [ ] 3.2 [L1] `input_report`: member `grid_overrun`, true, false or null. Check: number and text give 400, wrong source gives 422, a refused report changes nothing, nine members fit, and the same trace over MQTT and HTTP gives the same caps.
-- [ ] 3.3 [L1] Measurements resource: topic, delay, reading, `http_inputs`. Check: omitted fields kept, empty topic clears, 9 and 61 refused with bounds, revision rule unchanged.
-- [ ] 3.4 [L1] Reason `overrun_signal`. Check: in `active` while the signal is on, in the fallback `min` only while the signal puts the cap below it, never in the fallback `stop`, on HTTP, the stream and MQTT; `STATE_BUF` and the figures of `ota.rs` unchanged; widest measurements document and longest PUT fit.
-- [ ] 3.5 [L1] `api/openapi.yaml` and `api/mqtt.md`: fields, payloads, reason, retained rule, 900 s. Check: `api/check.sh`.
+- [x] 3.1 [L1] `mqtt/dispatch.rs`: ninth topic, retained messages dropped on it whatever the option, delay in the snapshot. Check: retained `ON` and `OFF` never change it, `grid_readings_built_by_dispatch.rs` and `mqtt_never_acts.rs` still hold and cover it (S6, S7).
+- [x] 3.2 [L1] `input_report`: member `grid_overrun`, true, false or null. Check: number and text give 400, wrong source gives 422, a refused report changes nothing, nine members fit, and the same trace over MQTT and HTTP gives the same caps.
+- [x] 3.3 [L1] Measurements resource: topic, delay, reading, `http_inputs`. Check: omitted fields kept, empty topic clears, 9 and 61 refused with bounds, revision rule unchanged.
+- [x] 3.4 [L1] Reason `overrun_signal`. Check: in `active` while the signal is on, in the fallback `min` only while the signal puts the cap below it, never in the fallback `stop`, on HTTP, the stream and MQTT; `STATE_BUF` and the figures of `ota.rs` unchanged; widest measurements document and longest PUT fit.
+- [x] 3.5 [L1] `api/openapi.yaml` and `api/mqtt.md`: fields, payloads, reason, retained rule, 900 s. Check: `api/check.sh`.
 
 ## 4. Firmware
 

@@ -273,3 +273,35 @@ proptest! {
         }
     }
 }
+
+/// `m5-overrun-signal`: a boolean or `null`, nothing else, from a sender that has it.
+#[test]
+fn the_overrun_signal_is_true_false_or_null() {
+    for (value, milli) in [("true", Some(1_000)), ("false", Some(0)), ("null", None)] {
+        let body = format!(r#"{{"grid_overrun":{value}}}"#);
+        assert_eq!(meter(&body), Ok(vec![(GridOverrun, milli)]), "{body}");
+    }
+    for value in ["1", "0", "1000", r#""on""#, r#""true""#, "{}", "[]"] {
+        let body = format!(r#"{{"grid_overrun":{value}}}"#);
+        assert_eq!(meter(&body), Err(ApiError::InvalidBody), "{body}");
+    }
+    let without = ALL & !(1 << GridOverrun.index());
+    let body = br#"{"grid_overrun":true,"grid_power_w":1}"#;
+    assert_eq!(
+        listed(meter_values(body, without)),
+        Err(refused("grid_overrun"))
+    );
+}
+
+/// Every measurement in one report.
+#[test]
+fn nine_members_fit_in_one_report() {
+    let numbers = FIELDS[..8]
+        .iter()
+        .map(|(member, _, least, _)| format!(r#""{member}":{}"#, decimal((*least).max(0))));
+    let members: Vec<String> = numbers
+        .chain([String::from(r#""grid_overrun":true"#)])
+        .collect();
+    let values = meter(&format!("{{{}}}", members.join(","))).unwrap();
+    assert_eq!(values.len(), 9);
+}

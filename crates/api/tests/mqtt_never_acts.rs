@@ -447,7 +447,7 @@ fn planted_faults_are_caught() {
         "let c = Command::Pause;",
         "use super::command::Commands;",
     ] {
-        let src = plant(&dispatch, "    let value = parse_raw(payload);", planted);
+        let src = plant(&dispatch, "    let value = if signal {", planted);
         assert!(!violations("dispatch.rs", &src).is_empty(), "{planted}");
     }
 

@@ -26,6 +26,7 @@ mod installer_shedding;
 mod installer_solar;
 mod installer_system;
 mod installer_vehicle;
+mod overrun;
 mod queue;
 mod reset;
 mod revision;

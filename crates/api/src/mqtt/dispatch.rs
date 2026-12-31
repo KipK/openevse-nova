@@ -22,13 +22,16 @@
 //! car often says nothing for hours, and its values wait for no other message. With it on it is
 //! stored as `Received::Retained` (I12), unless a live message of the same session already stored this
 //! quantity (I13: the order of a replay and a live message is not relied on). `live_stored`
-//! counts live stores only (S2).
+//! counts live stores only (S2). The overrun signal is apart: a replay has no age, so it is dropped
+//! whatever the option (`m5-overrun-signal` D2).
 
 use core::cell::RefCell;
 
-use config::{MqttSettings, VehicleSettings};
+use config::{MqttMeasurements, MqttSettings, VehicleSettings, OVERRUN_DELAY_DEFAULT_S};
 use critical_section::Mutex;
-use evse_core::measurement::{parse_raw, PayloadError, Quantity, RangeUnit, RawReading, Received};
+use evse_core::measurement::{
+    parse_on_off, parse_raw, PayloadError, Quantity, RangeUnit, RawReading, Received,
+};
 
 use crate::input_token::InputAuthorized;
 
@@ -74,6 +77,8 @@ pub struct Snapshot {
     pub configured: u16,
     /// The unit of [`Quantity::VehicleRange`].
     pub range_unit: RangeUnit,
+    /// The delay of the overrun signal, stored with its source: for `Charger::observe_grid`.
+    pub overrun_delay_s: u8,
     /// By [`Quantity::index`]; every value of the car was received under `rev`, every other reading
     /// under `meter_rev`.
     pub readings: [Option<RawReading>; Quantity::COUNT],
@@ -134,6 +139,7 @@ struct Inner {
     meter_rev: u32,
     configured: u16,
     range_unit: RangeUnit,
+    overrun_delay_s: u8,
     readings: [Option<RawReading>; Quantity::COUNT],
     counters: Counters,
 }
@@ -144,6 +150,14 @@ impl Inner {
             rev: self.rev,
             meter_rev: self.meter_rev,
         }
+    }
+
+    fn meter_changed(&mut self, configured: u16) -> u32 {
+        self.configured = configured;
+        self.readings = [None; Quantity::COUNT];
+        self.meter_rev = self.meter_rev.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
+        self.rev
     }
 }
 
@@ -174,6 +188,7 @@ impl ReadingCells {
                 meter_rev: 0,
                 configured: 0,
                 range_unit: RangeUnit::Km,
+                overrun_delay_s: OVERRUN_DELAY_DEFAULT_S,
                 readings: [None; Quantity::COUNT],
                 counters: Counters {
                     live_stored: [0; Quantity::COUNT],
@@ -209,13 +224,7 @@ impl ReadingCells {
     /// source ([`configured_bits`] and [`vehicle_bits`]) and bump both revs, atomically. Returns the
     /// new rev. Called by the applier whatever the task is doing, `yielded` included.
     pub fn settings_changed(&self, configured: u16) -> u32 {
-        self.with(|i| {
-            i.configured = configured;
-            i.readings = [None; Quantity::COUNT];
-            i.meter_rev = i.meter_rev.wrapping_add(1);
-            i.rev = i.rev.wrapping_add(1);
-            i.rev
-        })
+        self.with(|i| i.meter_changed(configured))
     }
 
     /// New vehicle settings were stored, or read at the start: clear the values of the car, keep
@@ -236,9 +245,13 @@ impl ReadingCells {
     }
 
     /// The MQTT record was stored, or read at the start: [`ReadingCells::settings_changed`] with the
-    /// sources of both records.
+    /// sources of both records, and the delay of the overrun signal in the same critical section.
     pub fn mqtt_stored(&self, mqtt: &MqttSettings, vehicle: &VehicleSettings) -> u32 {
-        self.settings_changed(configured_bits(mqtt) | stored_vehicle_bits(vehicle))
+        let configured = configured_bits(mqtt) | stored_vehicle_bits(vehicle);
+        self.with(|i| {
+            i.overrun_delay_s = mqtt.measurements.overrun.delay_s;
+            i.meter_changed(configured)
+        })
     }
 
     /// The vehicle record was stored, or read at the start: [`ReadingCells::vehicle_changed`].
@@ -254,6 +267,7 @@ impl ReadingCells {
             meter_rev: i.meter_rev,
             configured: i.configured,
             range_unit: i.range_unit,
+            overrun_delay_s: i.overrun_delay_s,
             readings: i.readings,
         })
     }
@@ -336,8 +350,13 @@ impl ReadingCells {
 pub fn configured_bits(settings: &MqttSettings) -> u16 {
     // `topics()` is in `Quantity` order: the same pairing as the subscribe list.
     let topics = settings.topics().into_iter().map(|(_, topic)| topic);
-    let topics = bits_of(topics.zip(Quantity::ALL));
-    let http = http_bits(settings.measurements.http_inputs, Quantity::GridPower);
+    let signal = settings.measurements.overrun.topic.as_str();
+    let topics = bits_of(
+        topics
+            .zip(Quantity::ALL)
+            .chain([(signal, Quantity::GridOverrun)]),
+    );
+    let http = meter_http_bits(&settings.measurements);
     let grid_over_http = http & (1 << Quantity::GridPower.index()) != 0;
     let counted = if settings.enabled {
         topics
@@ -347,6 +366,13 @@ pub fn configured_bits(settings: &MqttSettings) -> u16 {
         0
     };
     counted | http
+}
+
+/// The measurements that come over HTTP, one bit per [`Quantity::index`]: the mask of the record,
+/// and the overrun signal, which has a field of its own.
+pub(crate) fn meter_http_bits(m: &MqttMeasurements) -> u16 {
+    let signal = u16::from(m.overrun.http) << Quantity::GridOverrun.index();
+    http_bits(m.http_inputs, Quantity::GridPower) | signal
 }
 
 /// The `http_inputs` of a record, one bit per [`Quantity::index`]. `first`: the quantity of its bit 0.
@@ -391,15 +417,21 @@ pub fn dispatch(
     };
     let seen = &mut rx.live_seen[quantity.index()];
     // Kept whatever the option: a dynamic limit can only lower (I1 amended), and a value of the car
-    // is shown without an age.
-    let allowed = rx.use_retained
-        || quantity == Quantity::GridPowerLimit
-        || Quantity::VEHICLE.contains(&quantity);
+    // is shown without an age. An old "on" or "off" of the overrun signal would act, or end it.
+    let signal = quantity == Quantity::GridOverrun;
+    let allowed = !signal
+        && (rx.use_retained
+            || quantity == Quantity::GridPowerLimit
+            || Quantity::VEHICLE.contains(&quantity));
     if retain && (!allowed || *seen) {
         cells.count_retained_dropped();
         return Dispatched::RetainedDropped;
     }
-    let value = parse_raw(payload);
+    let value = if signal {
+        parse_on_off(payload)
+    } else {
+        parse_raw(payload)
+    };
     let reading = if retain {
         RawReading::retained(value, now_ms)
     } else {

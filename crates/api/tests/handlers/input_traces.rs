@@ -725,7 +725,7 @@ struct Step {
     then_ms: u64,
 }
 
-fn a_value(quantity: Quantity) -> impl Strategy<Value = Option<String>> {
+fn a_value(quantity: Quantity) -> BoxedStrategy<Option<String>> {
     let (min, max) = match quantity {
         GridPower => (-8_000_000, 12_000_000),
         GridCurrentL1 | GridCurrentL2 | GridCurrentL3 => (-10_000, 60_000),
@@ -738,12 +738,17 @@ fn a_value(quantity: Quantity) -> impl Strategy<Value = Option<String>> {
         VehicleRange => (0, 2_000_000),
         VehicleChargeTimeLeft => (0, 604_800_000),
     };
+    // `true` and `false` read the same over both transports.
+    if quantity == GridOverrun {
+        return prop_oneof![1 => Just(None), 8 => any::<bool>().prop_map(|on| Some(on.to_string()))]
+            .boxed();
+    }
     let text = |milli: i32| {
         let sign = if milli < 0 { "-" } else { "" };
         let milli = milli.unsigned_abs();
         format!("{sign}{}.{:03}", milli / 1_000, milli % 1_000)
     };
-    prop_oneof![1 => Just(None), 8 => (min..=max).prop_map(move |v| Some(text(v)))]
+    prop_oneof![1 => Just(None), 8 => (min..=max).prop_map(move |v| Some(text(v)))].boxed()
 }
 
 fn a_batch() -> impl Strategy<Value = Batch> {
@@ -921,7 +926,11 @@ proptest! {
     ) {
         let mut traced = Traced::new(SELECTABLE, 1, &options);
         for step in &steps {
-            traced.step(step);
+            // The end of the overrun signal lifts what it held, by design (`m5-overrun-signal`
+            // D4): it is no source whose loss this is about.
+            let mut step = step.clone();
+            step.batch.retain(|(quantity, _)| *quantity != GridOverrun);
+            traced.step(&step);
         }
         let Traced { mut unit, http } = traced;
         if steady {
