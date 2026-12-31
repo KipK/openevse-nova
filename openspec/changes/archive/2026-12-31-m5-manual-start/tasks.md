@@ -74,4 +74,6 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
   Owner decision, 2026-12-31: accepted without a real front button; `$AN 0` is covered by the emulated chain (6.1). A problem would come back as an issue.
 
-- [ ] 8.4 A development board on the bench, away from the mains: the reset cause logged after a full cut of its supply, after short dips (as short as still restarts it) and after a press on its reset button. Check: 1 or 15 each time, the codes written in F31; any other code goes back to D11 [L3, owner]
+- [x] 8.4 A development board on the bench, away from the mains: the reset cause logged after a full cut of its supply, after short dips (as short as still restarts it) and after a press on its reset button. Check: 1 or 15 each time, the codes written in F31; any other code goes back to D11 [L3, owner]
+
+  Owner decision, 2026-12-31: accepted without the bench check. The reset cause that a short dip gives on a real board stays unverified; if it is neither 1 nor 15, a started charge held by load shedding at the moment of the dip would stay paused, as by the user, until Resume (D11).

@@ -488,7 +488,7 @@ At every boot the firmware SHALL read the hand-over note and the reset cause and
 
 #### Scenario: Power-on
 - **WHEN** the unit is powered on
-- **THEN** the note reads as zero and no hand-over applies
+- **THEN** the note reads as zero and no hand-over by the note applies; for a started charge see `manual-start`, "A dip that restarts only Nova does not hold a started charge"
 
 #### Scenario: Note used by one boot only
 - **WHEN** a boot found a valid note and the unit resets again before a new one was set
@@ -504,7 +504,7 @@ At every boot the firmware SHALL read the hand-over note and the reset cause and
 
 #### Scenario: Another reset cause
 - **WHEN** the reset cause is neither 3 nor 7, and the words still hold a correct note
-- **THEN** the note is not accepted, and a sleeping controller is "paused by Nova (user pause)"
+- **THEN** the note is not accepted, and a sleeping controller is "paused by Nova (user pause)", except for a started charge after cause 1 or 15 (`manual-start`)
 
 ### Requirement: A restart into a new image during a charge behaves as the installer restart
 When a Nova update switches while the controller charges (an upload accepted with the link down, whose hold could not act), the restart that follows SHALL behave as the installer restart does.

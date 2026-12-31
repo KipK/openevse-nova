@@ -48,7 +48,7 @@ Each resolution SHALL report the binding cap (source and value in mA) and the li
 - **THEN** the same binding source is reported on every evaluation of these inputs
 
 ### Requirement: Permission gates are AND-ed
-Charging SHALL be allowed only when every gate is open. Gates: mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, permitted current below 6000 mA, firmware update, session limit reached, waiting for the schedule, RFID access required. Every closed gate SHALL be reported. No cap or request SHALL reopen a closed gate.
+Charging SHALL be allowed only when every gate is open. Gates: mode Off, controller fault, heartbeat unavailable, unsupported controller, installer configuration invalid, permitted current below 6000 mA, firmware update, session limit reached, waiting for the schedule, RFID access required, waiting for a manual start. Every closed gate SHALL be reported. No cap or request SHALL reopen a closed gate.
 
 #### Scenario: Mode Off and controller fault together
 - **WHEN** the mode is Off and the controller reports a GFCI fault
@@ -77,6 +77,10 @@ Charging SHALL be allowed only when every gate is open. Gates: mode Off, control
 #### Scenario: Missing permission
 - **WHEN** only the RFID gate is closed and the permitted current is 16000 mA
 - **THEN** the permitted current stays 16000 mA and the target is pause
+
+#### Scenario: Manual start and load shedding
+- **WHEN** a car waits for a manual start while load shedding allows 0 mA
+- **THEN** both gates are reported, a start opens only the manual one, and the target stays pause
 
 ### Requirement: Per-source freshness
 Each measured input (controller maximum, cable cap, controller fault state) SHALL carry its observation time and a per-source maximum age. A stale input SHALL be replaced by its source's safe value: for the controller maximum and cable cap, the lower of 6000 mA and the last observed value (6000 mA if never observed); "fault present" for the fault state. Refreshing one source SHALL NOT refresh another.

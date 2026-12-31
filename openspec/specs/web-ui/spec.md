@@ -215,7 +215,7 @@ The limit control SHALL edit a draft in whole amperes from 6 A to the installer 
 - **THEN** the temporary option is disabled with an explanation
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" during a user pause, "Resume without limit" when the session limit is reached without such a pause, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing, never a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" during a user pause, "Resume without limit" when the session limit is reached without such a pause, whatever else waits, "Start" awaiting a manual start, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing: no clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
@@ -248,6 +248,10 @@ The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova r
 #### Scenario: Badge required
 - **WHEN** a connected car waits for a badge in mode Normal
 - **THEN** "Start without badge" is offered with remote start on, and no start is offered with it off
+
+#### Scenario: Waiting for a start
+- **WHEN** a connected car waits by `manual-start` in mode Normal, with or without room left by load shedding
+- **THEN** "Start" is offered and sends the resume command; with any further gate closed no action is offered
 
 ### Requirement: Durations use one format
 Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language, except the time of a session limit, its used part and its rest, the duration chosen for a limit or a Boost, and the time left of a Boost: they SHALL be shown in hours and minutes, as "45 min", "2 h" or "1 h 10".
@@ -2324,7 +2328,7 @@ While the schedule is on, the Schedule section SHALL offer the random start wind
 - **THEN** the document sent has `random_start_min` 0
 
 ### Requirement: Light settings
-The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that this time also applies to a screen written by Nova, that the light goes to rest after it and comes back on a change or a fault, and that only chargers with a colour light on their Wi-Fi board have one. A save SHALL NOT ask for a restart.
+The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that this time also applies to a screen written by Nova, and that the light goes to rest after it and comes back on a change or a fault. A save SHALL NOT ask for a restart.
 
 #### Scenario: Light off at rest
 - **WHEN** the user sets the brightness at rest to 0 %
@@ -2481,7 +2485,7 @@ Charge SHALL explain a badge wait, unknown badge or access error in both languag
 - **THEN** the action makes both consequences clear before the user presses it
 
 ### Requirement: Wake options on the Vehicle page
-The Vehicle page SHALL offer both options, each as one switch with a short text: the first may help a vehicle that does not start after a pause; the second charges for 30 s at plug-in, also without sun or outside the slots. No text SHALL promise that a vehicle will wake. The switches SHALL NOT depend on MQTT.
+The Vehicle page SHALL offer the two wake options and the option of `manual-start`, each as one switch with a short text: the first may help a vehicle that does not start after a pause; the second charges for 30 s at plug-in, also without sun or outside the slots; the third makes the car wait for Start in mode Normal. No text SHALL promise that a vehicle will wake. The switches SHALL NOT depend on MQTT.
 
 #### Scenario: Turned on
 - **WHEN** the installer turns a switch on and saves
@@ -2489,7 +2493,7 @@ The Vehicle page SHALL offer both options, each as one switch with a short text:
 
 #### Scenario: MQTT not set
 - **WHEN** MQTT is not set
-- **THEN** both switches can still be changed and saved
+- **THEN** the switches can still be changed and saved
 
 ### Requirement: The Charge screen tells about the wake
 The Charge screen SHALL say that Nova is waking the vehicle while `vehicle_wake` is `waking`, and for `no_answer` that the vehicle asks for no current: it may be full, wait for its own timer, or be asleep. For `short` it SHALL say that a short charge at 8 A runs, in place of what limits the current, and show the permitted current as the allowed maximum.
@@ -2740,3 +2744,25 @@ With a live state and a known vehicle presence, the status block SHALL say "Plug
 #### Scenario: Unknown presence
 - **WHEN** `vehicle_connected` is null, or the controller link is down
 - **THEN** there is no badge
+
+### Requirement: The wait for a start is not a fault
+While a car waits by `manual-start` the Charge screen SHALL say in both languages that charging starts with Start. It SHALL NOT count this wait among the other items, nor colour the state as a problem.
+
+#### Scenario: Plain wait
+- **WHEN** a car waits by `manual-start` and nothing else is closed
+- **THEN** the screen shows that sentence, no "other items" and no warning colour
+
+### Requirement: No start is offered without a car
+While `closed_gates` holds `manual_start` and `vehicle_connected` is false, the Charge screen SHALL offer neither "Start" nor "Resume", with or without a user pause or a reached limit. An unknown presence (null) SHALL NOT remove them.
+
+#### Scenario: No car to start
+- **WHEN** `closed_gates` holds `manual_start` and `vehicle_connected` is false
+- **THEN** no action is offered, and the screen says that charging starts with Start
+
+#### Scenario: Paused without a car
+- **WHEN** the same holds during a user pause
+- **THEN** "Resume" is not offered
+
+#### Scenario: Presence unknown
+- **WHEN** `closed_gates` holds only `manual_start` and `vehicle_connected` is null
+- **THEN** "Start" is offered

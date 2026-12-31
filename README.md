@@ -347,6 +347,7 @@ features have also been checked in the emulator or on hardware.
 - [x] A controller is recognised by its version number, whatever its build (9.4.3 included), and lowering its maximum current never puts the old current back; checked by host tests, the display on a charger with 9.4.3
 - [x] An overrun signal from the electricity meter (optional, over MQTT or HTTP): when the readings are late, the car goes down to 6 A after 15 s, and pauses only if no good reading shows that this is enough; checked on a real charger with a car (6 A within 20 s, back by itself), the pause in the emulator
 - [x] The Charge screen always says whether the car is plugged in, and the light and the charger's screen wake as soon as it is unplugged; checked on a real charger with a car
+- [x] Manual start (optional): a car that is plugged in waits for Start, from the page, Home Assistant or the front button, and a started charge goes on by itself after a power cut; the wait and Start checked on a real charger with a car, the power cuts and the front button in the emulator
 - [ ] Security review of the integrated firmware and its interfaces
 - [ ] Long-run tests of charge control, reconnection, memory and flash wear
 - [ ] User and installer documentation, migration guide from upstream

@@ -167,7 +167,7 @@ A link cut alone SHALL NOT change who paused the controller. Each resume decisio
 - **THEN** exactly one `$FE` is sent, the status becomes "paused by Nova (user pause)", and a later resume command sends one more `$FE`
 
 ### Requirement: Minimum off time before a resume
-Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 30000 ms of the start of the off time, whatever the path (command, button, badge, Boost, mode change, slot start, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change from Off, a badge start and a Boost SHALL be accepted and their resume deferred. Pausing SHALL never wait.
+Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, within 30000 ms of the start of the off time, whatever the path (command, button, badge, Boost, mode change, slot start, automatic resume). A resume command inside that time SHALL be refused with the remaining seconds; a mode change from Off, a badge start, a manual start and a Boost SHALL be accepted and their resume deferred. Pausing SHALL never wait.
 
 #### Scenario: Resume right after a pause
 - **WHEN** the user sends pause at t = 0 and resume at t = 10000 ms with every gate open
@@ -184,6 +184,10 @@ Nova SHALL NOT send `$FE`, nor release the boot lock while a pause is held, with
 #### Scenario: Pause-resume flood
 - **WHEN** a client alternates pause and resume every 100 ms for 600000 ms
 - **THEN** at most 20 `$FE` frames are sent
+
+#### Scenario: Manual start inside the off time
+- **WHEN** a car waits by `manual-start` and a resume arrives at t = 10000 ms of the off time
+- **THEN** it is accepted, the state shows a resume time of t = 30000 ms, and `$FE` is not sent before it
 
 ### Requirement: The off time starts when the relay may open
 The off time SHALL start at Nova's start; at a `$FS` sent while the controller was last known in state 0x01 to 0x03 (the re-send after `$AB` included); at an observed 0x02/0x03 → 0xFE transition; at a 0xFE reading that shows the relay closed; and at a controller reboot from state 0x02 or 0x03. Other `$FS` (to state 0x00 or sleeping) SHALL NOT restart it, except while a wake is watched. Inside the off time Nova SHALL NOT release the boot lock, even with no pause latched yet.
@@ -655,7 +659,7 @@ A controller held only by the minimum off time SHALL be reported as paused by No
 - **THEN** the status is "paused by Nova (gate)", and one `$FE` is sent when the surplus is steady
 
 ### Requirement: Pause and resume commands
-A pause command in any mode but Off SHALL pause at once until a resume and SHALL NOT be persisted. A resume command SHALL be refused while the mode is Off, any gate is closed (listed in the reason; exceptions: a wait for the sun or the schedule, a reached session limit) or the state is 0xFF, not from `vehicle-wake`. An accepted resume SHALL end a user pause and request an immediate resume, cancelled by an unexplained sleep, a pause or mode Off; a closing gate makes it Nova's own pause.
+A pause command in any mode but Off SHALL pause at once until a resume and SHALL NOT be persisted. A resume command SHALL be refused while the mode is Off, a gate is closed (listed; except the sun, the schedule, a reached session limit, a manual start for a car that may be there) or the state is 0xFF, not from `vehicle-wake`. If accepted it SHALL end a user pause and request a resume at once, cancelled by an unexplained sleep, a pause or mode Off; a closing gate makes it Nova's own pause.
 
 #### Scenario: User pause
 - **WHEN** the controller charges in mode Normal and the user sends pause
@@ -677,6 +681,10 @@ A pause command in any mode but Off SHALL pause at once until a resume and SHALL
 - **WHEN** the only closed gate is "session limit reached", the minimum off time has passed, and the user sends resume
 - **THEN** the command is accepted and the session limit ends
 
+#### Scenario: Resume that brings the start
+- **WHEN** the only closed gate is the manual start, the car is not known absent and the user sends resume
+- **THEN** the command is accepted by the rules of `manual-start`
+
 ### Requirement: The installer maximum changes in place
 Nova SHALL accept a new installer maximum at run time without losing its pause state. In the same call it SHALL clamp the user limits into 6000 mA to the new maximum and recompute the target, so a decrease is the next control command. A maximum below 6000 mA SHALL close the gate "installer configuration invalid" without fault.
 
@@ -693,7 +701,7 @@ Nova SHALL accept a new installer maximum at run time without losing its pause s
 - **THEN** nothing panics, the user limit is 6000 mA, and the closed gate "installer configuration invalid" is reported
 
 ### Requirement: A sleep that Nova cannot explain is a user pause
-Nova SHALL hold as a user pause every transition into sleeping (0xFE), and every first reading of it, that its own pause does not explain. An explained one follows a `$FS` of this controller boot that is pending, or unconfirmed or accepted with no state other than 0xFE read since, or a valid hand-over hint. A controller still asleep after an answered `$FE`, with no later `$FS`, SHALL be held so too. In Off the status SHALL be "mode Off".
+Nova SHALL hold as a user pause every transition into sleeping (0xFE), and every first reading of it, that its own pause does not explain. An explained one follows a `$FS` of this controller boot that is pending, or unconfirmed or accepted with no state other than 0xFE read since, a valid hand-over hint, or a dip during a started charge (`manual-start`). A controller still asleep after an answered `$FE`, with no later `$FS`, SHALL be held so too. In Off the status SHALL be "mode Off".
 
 #### Scenario: Local stop during charge
 - **WHEN** the controller charges at 16 A in mode Normal and reports state 0xFE on its own (its button is still enabled)
@@ -724,7 +732,7 @@ Nova SHALL hold as a user pause every transition into sleeping (0xFE), and every
 - **THEN** the status is "paused by Nova (user pause)", not "unknown"
 
 #### Scenario: Sleeping controller at Nova start
-- **WHEN** Nova starts in mode Normal without a hand-over hint and the resync finds the controller in state 0xFE
+- **WHEN** Nova starts in mode Normal without a hand-over hint, nor a started charge after a dip, and the resync finds the controller in state 0xFE
 - **THEN** the status is "paused by Nova (user pause)" and no `$FE` is sent
 
 #### Scenario: Local stop survives a link flap
@@ -876,7 +884,7 @@ Nova's charging core SHALL offer its pause for a hand-over only while the link i
 - **THEN** the new run reports "paused by Nova (user pause)" and sends no `$FE` until a resume
 
 ### Requirement: A Nova restart ends no user pause
-When the controller stays asleep across a Nova restart, planned or not, and a user pause or mode Off was in force at the restart, Nova SHALL send no `$FE` until a resume decision or a change from Off made after the restart.
+When the controller stays asleep across a Nova restart, planned or not, and a user pause or mode Off was in force at the restart, Nova SHALL send no `$FE` until a resume decision or a change from Off made after the restart. Exception: a started charge after a dip of the supply (`manual-start`).
 
 #### Scenario: User pause before a restart
 - **WHEN** the user pauses the charge during a load shedding stop, Nova restarts, and load shedding then allows 16000 mA
