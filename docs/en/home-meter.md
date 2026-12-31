@@ -15,6 +15,7 @@ Your home automation can send readings in two ways: over **MQTT**, or over **HTT
 - [Home battery or solar panels with Home Assistant](#send-battery-and-panel-values-from-home-assistant)
 - [Solar with zero export](#zero-export)
 - [Send over HTTP, without MQTT](#send-the-values-over-http)
+- [A meter that says "limit exceeded"](#send-the-limit-exceeded-signal)
 
 **MQTT** lets devices exchange messages. The **broker** forwards them. Each reading has a name, its **topic**, such as `nova/meter/grid_power`. The broker stores **retained** messages and sends them again on connection.
 
@@ -29,7 +30,7 @@ Your home automation can send readings in two ways: over **MQTT**, or over **HTT
 
 ## What to send
 
-**One plain number per topic**: `1240` or `230.5`. No unit, no text, no JSON, no decimal comma. Anything else is shown as an error.
+**One plain number per topic** (except the [limit exceeded signal](#send-the-limit-exceeded-signal)): `1240` or `230.5`. No unit, no text, no JSON, no decimal comma. Anything else is shown as an error.
 
 | Row in **Measurements** | Value |
 |---|---|
@@ -40,6 +41,7 @@ Your home automation can send readings in two ways: over **MQTT**, or over **HTT
 | **Solar power for the car** (solar charging) | see [Solar power for the car](#solar-power-for-the-car) |
 | **Voltage** (optional) | volts, see [Voltage](#voltage) |
 | **Power limit received** (optional) | see [Power limit received](#power-limit-received) |
+| **Limit exceeded signal** (optional) | `ON` or `OFF`, not a number: see [Send the limit exceeded signal](#send-the-limit-exceeded-signal) |
 
 A power limit needs **Grid power**. A current limit needs the current of each phase the charger uses. Leave the other rows empty.
 
@@ -289,6 +291,69 @@ For a battery that should be charged first, the `battery` line can look like thi
 
 **A forecast** changes less often than every 90 seconds. Give its line its own limit, a little more than the time between two of its updates (for hourly updates, `timedelta(minutes=70)`), and take a bigger margin. It remains an estimate.
 
+## Send the limit exceeded signal
+
+Optional. Use it if your meter says when your subscribed power is exceeded. What Nova does with it: [The limit exceeded signal](load-shedding.md#the-limit-exceeded-signal).
+
+1. In **Settings** > **Measurements**, open **Limit exceeded signal** (under **Other measurements**), choose its **Source** and **Save**.
+2. Over MQTT send `ON` or `OFF` (`true`/`false` and `1`/`0` work too). Over HTTP send `true`, `false`, or `null` if the value is lost.
+3. Check that the row shows **Yes** or **No**, with a recent age.
+
+Rules:
+
+- Take it **from the same message** as the meter values, and send it **with each one**, on and off alike.
+- **Never from a timer** that repeats the last state: a dead meter would look alive.
+- **Not retained.** Nova ignores a retained signal.
+- **One sender only.** With two, the last message wins.
+
+With Home Assistant, add this at the end of the `actions` of the [meter automation](#home-assistant-automation). Replace `over_limit` with the name of the value your meter sends for "limit exceeded"; it must be in every message:
+
+```yaml
+  - if:
+      - condition: template
+        value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/grid_overrun
+          payload: "{{ trigger.payload_json.over_limit }}"
+          qos: 0
+          retain: false
+```
+
+**Over HTTP**, send the signal **in a request of its own**: if it cannot be read, the power value still arrives. With the [token](#the-token) and `secrets.yaml` of [From Home Assistant](#from-home-assistant), add this command under `rest_command:` in `configuration.yaml`, then restart Home Assistant:
+
+```yaml
+  nova_grid_overrun:
+    url: "http://<charger address>/api/v1/inputs/measurements"
+    method: post
+    content_type: "application/json"
+    headers:
+      authorization: !secret nova_authorization
+    timeout: 5
+    payload: '{"grid_overrun": {{ value }}}'
+```
+
+Then this automation, which runs on each message of the meter:
+
+```yaml
+alias: Nova limit exceeded signal over HTTP
+mode: queued
+max: 5
+triggers:
+  - trigger: mqtt
+    topic: zigbee2mqtt/zlinky
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+actions:
+  - action: rest_command.nova_grid_overrun
+    data:
+      value: >-
+        {{ {'on': 'true', 'true': 'true', '1': 'true', 'off': 'false', 'false': 'false', '0': 'false'}
+           .get(trigger.payload_json.over_limit | string | lower, 'null') }}
+```
+
 ## Voltage
 
 Optional. It makes the energy figures more accurate, and load shedding uses it to turn your power limit into amps. Without it, Nova uses **Voltage per phase** from **Settings** > **Electrical installation**.
@@ -340,6 +405,7 @@ curl -X POST http://<charger address>/api/v1/inputs/measurements \
 | `grid_power_limit_w` | see [Power limit received](#power-limit-received) |
 | `battery_power_w` | positive: the battery supplies the house; negative: it charges |
 | `solar_power_w` | [solar power for the car](#solar-power-for-the-car) |
+| `grid_overrun` | `true` or `false`: the [limit exceeded signal](#send-the-limit-exceeded-signal) |
 
 - **Decimals are fine**: `2300.5`. A plain number, with a dot, no quotes and no unit.
 - **W, never kW.** For 2.3 kW send `2300`. If you send `2.3`, Nova believes the house uses 2 W: load shedding no longer protects your main breaker.

@@ -54,7 +54,7 @@ export function toUpdate({ current_limit_a, power_limit_w, refresh_delay_s, rise
   };
 }
 
-const reasons = ['no_source', 'input_missing', 'input_stale', 'input_error', 'waiting_readings', 'settings_unreadable'];
+const reasons = ['no_source', 'input_missing', 'input_stale', 'input_error', 'waiting_readings', 'settings_unreadable', 'overrun_signal'];
 /** A reason this build does not know still gets a plain sentence. */
 export const reasonName = (reason: string | null | undefined) => reason && reasons.includes(reason) ? reason : 'unknown';
 /** These end only when somebody changes the settings. */
@@ -75,7 +75,8 @@ export function pausedByShedding(state: State): boolean {
 export function sheddingBanner(state: State): { key: string; why?: string } | null {
   if (state.limits.binding !== 'load_shedding') return null;
   const shedding = state.shedding;
-  const fallback = shedding?.state === 'fallback';
+  const signal = shedding?.reason === 'overrun_signal';
+  const fallback = signal || shedding?.state === 'fallback';
   const why = fallback ? `shedding.why.${reasonName(shedding.reason)}` : undefined;
   if (!pausedByShedding(state)) {
     if (!fallback) return { key: 'shedding.banner.reduced' };
@@ -86,8 +87,8 @@ export function sheddingBanner(state: State): { key: string; why?: string } | nu
     return { key: 'shedding.banner.held', why: why ?? 'shedding.why.house' };
   }
   if (!fallback) return { key: 'shedding.banner.paused_house' };
-  if (shedding.fallback === 'min') return { key: 'shedding.banner.paused_min' };
-  return { key: needsInstaller.includes(shedding.reason ?? '') ? 'shedding.banner.paused_fix' : 'shedding.banner.paused', why };
+  if (!signal && shedding!.fallback === 'min') return { key: 'shedding.banner.paused_min' };
+  return { key: needsInstaller.includes(shedding!.reason ?? '') ? 'shedding.banner.paused_fix' : 'shedding.banner.paused', why };
 }
 
 /** Load shedding and solar charging close no gate of their own: their pause is a cap below 6 A, so they are named

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import en from '../src/locales/en.json';
 import fr from '../src/locales/fr.json';
 import App from '../src/App.svelte';
-import { setLang } from '../src/lib/i18n.svelte';
+import { setLang, t } from '../src/lib/i18n.svelte';
 import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
 
 const login = '/api/v1/auth/login';
@@ -122,6 +122,47 @@ describe('Load shedding section', () => {
     await section(stored, waiting);
     expect(panel().textContent).toContain('Watching the house supply');
     expect(panel().textContent).not.toContain('resumes by itself');
+  });
+
+  describe.each(['en', 'fr'] as const)('the limit exceeded signal (%s)', lang => {
+    const is = (a: string, b: string) => lang === 'en' ? a : b;
+    const name = () => is('Limit exceeded signal', 'Signal de dépassement');
+    const resumes = () => is('Paused: the limit exceeded signal. Resumes by itself.',
+      'Charge en pause : signal de dépassement. Reprise automatique.');
+    const signal = (cap: number, fallback: 'min' | null) => {
+      const snapshot = stateFixture('sheddingFallback');
+      snapshot.limits.permitted_ma = cap;
+      snapshot.limits.caps.load_shedding = cap;
+      Object.assign(snapshot.shedding, { state: fallback ? 'fallback' : 'active', fallback, reason: 'overrun_signal' });
+      return snapshot;
+    };
+    async function shown(snapshot: Json) {
+      setLang(lang);
+      await section(stored, snapshot);
+      return panel().textContent!.replace(/\s+/g, ' ');
+    }
+
+    it('takes the place of the state, beside the cap held at 6 A', async () => {
+      const text = await shown(signal(6000, null));
+      expect(panel().querySelector('strong')!.textContent).toBe(name());
+      expect(text).toContain('6 A');
+      expect(text).not.toContain(is('Watching the house supply', 'Surveillance du réseau'));
+      expect(text).not.toContain(is('Resumes', 'Reprise'));
+    });
+
+    it('is the cause of a pause without meter values, which resumes by itself', async () => {
+      const text = await shown(signal(0, 'min'));
+      expect(panel().querySelector('strong')!.textContent).toBe(name());
+      expect(text).toContain(resumes());
+      expect(text).not.toContain(is('Reason:', 'Cause :'));
+      expect(text).not.toContain(is('Waiting for new ones', 'en attend de nouvelles'));
+    });
+
+    it('promises no resume before a start', async () => {
+      const waiting = signal(0, null);
+      waiting.closed_gates = ['below_minimum', 'manual_start'];
+      expect(await shown(waiting)).not.toContain(resumes());
+    });
   });
 
   it('asks for the installer password without a session', async () => {
@@ -393,6 +434,36 @@ describe('Charge screen', () => {
     await tick();
     expect(banner()).toContain('Cannot charge now:');
     expect(banner()).not.toContain('Resumes');
+  });
+
+  describe.each(['en', 'fr'] as const)('the limit exceeded signal (%s)', lang => {
+    const is = (a: string, b: string) => lang === 'en' ? a : b;
+    const spaced = () => banner().replace(/\s+/g, ' ');
+const signal = (cap: number, fallback: 'min' | null) =>
+      paused(cap, { state: fallback ? 'fallback' : 'active', fallback, reason: 'overrun_signal' });
+    beforeEach(() => setLang(lang));
+
+    it.each([null, 'min'] as const)('names it during a reduction and a pause (fallback %s)', async fallback => {
+      const reduced = signal(6000, fallback);
+      reduced.status = { kind: 'charging', paused_by: null, fault_state: null };
+      await open('#charge', reduced);
+      expect(spaced()).toContain(is('Charging at 6 A: the limit exceeded signal.', 'Charge à 6 A : signal de dépassement.'));
+      fake.ws.last.sendState(signal(0, fallback));
+      await tick();
+      expect(spaced()).toContain(is('Paused: the limit exceeded signal. Resumes by itself.',
+        'Charge en pause : signal de dépassement. Reprise automatique.'));
+    });
+
+    it('promises no resume before a start, and offers Start', async () => {
+      const waiting = signal(0, 'min');
+      waiting.closed_gates = ['below_minimum', 'manual_start'];
+      waiting.vehicle_connected = true;
+      waiting.status = { kind: 'connected', paused_by: 'gate', fault_state: null };
+      await open('#charge', waiting);
+      expect(spaced()).toContain(is('Cannot charge now: the limit exceeded signal.', 'Charge impossible pour l’instant : signal de dépassement.'));
+      expect(spaced()).not.toContain(is('Resumes', 'Reprise'));
+      expect(document.querySelector('.main-action')!.textContent).toContain(t('boost.start'));
+    });
   });
 
   it('names shedding, not the minimum, when a resume is refused', async () => {

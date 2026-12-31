@@ -107,7 +107,7 @@ const pages: Record<string, [string, Topic][]> = {
     ['Help: Measurements', 'measurements'], ['Help: Grid power', 'grid_power'], ['Help: Voltage', 'grid_voltage'],
     ['Help: Grid current L1', 'grid_current'], ['Help: Grid current L2', 'grid_current'], ['Help: Grid current L3', 'grid_current'],
     ['Help: Power limit received', 'grid_power_limit'], ['Help: Use retained values', 'use_retained'],
-    ['Help: Battery power', 'battery_power'], ['Help: Solar power for the car', 'solar_power'],
+    ['Help: Battery power', 'battery_power'], ['Help: Solar power for the car', 'solar_power'], ['Help: Limit exceeded signal', 'grid_overrun'],
   ],
   '#mqtt': [['Help: Enable MQTT', 'mqtt'], ['Help: Home Assistant', 'home_assistant']],
   '#shedding': [

@@ -991,5 +991,11 @@
   "backup.off_first": "Choisissez d’abord Arrêt sur l’écran Charge.",
   "backup.changed": "Les réglages viennent de changer. Relisez la liste.",
   "backup.stopped": "Restauration arrêtée à {page}. {why}",
-  "backup.done": "Réglages restaurés. Vérifiez les mesures, puis choisissez le mode."
+  "backup.done": "Réglages restaurés. Vérifiez les mesures, puis choisissez le mode.",
+  "mqtt.grid_overrun": "Signal de dépassement",
+  "measurements.hint.grid_overrun": "Facultatif. ON ou OFF. Ne peut que baisser le courant.",
+  "source.hint_overrun": "Facultatif. Ne peut que baisser le courant.",
+  "measurements.overrun_delay": "Délai avant 6 A",
+  "measurements.overrun_delay_hint": "Puis une pause, sans valeur récente du compteur.",
+  "shedding.why.overrun_signal": "signal de dépassement"
 }

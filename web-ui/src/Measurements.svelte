@@ -1,6 +1,7 @@
 <script lang="ts">
   import { sunDecides } from './lib/solar';
   import { tick, untrack } from 'svelte';
+  import { amount } from './Amount.svelte';
   import Help from './Help.svelte';
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import PageLink from './PageLink.svelte';
@@ -59,13 +60,17 @@
     return power && milli ? t(directions[quantity]![milli > 0 ? 0 : 1], { value: text }) : text;
   }
 
+  const delays = Array.from({ length: 51 }, (_, index) => index + 10);
+
   function latest(quantity: Quantity) {
     if (!hasSource(doc!, quantity)) return t('shedding.input.missing');
     const reading = doc!.readings[quantity];
     const http = doc!.http_inputs.includes(quantity);
     if (!reading && http) return t('source.silent');
     if (!reading) return t('measurements.nothing') + (doc!.mqtt_state === 'connected' && !form!.http_inputs.includes(quantity) ? ' ' + t('measurements.ignored') : '');
-    const what = reading.value_milli === undefined ? t('mqtt.reading.' + reading.error) : value(quantity, reading.value_milli);
+    const overrun = quantity === 'grid_overrun';
+    const what = reading.value_milli === undefined ? t(overrun && reading.error === 'not_a_number' ? 'shedding.input.error' : 'mqtt.reading.' + reading.error)
+      : overrun ? t(reading.value_milli ? 'details.yes' : 'details.no') : value(quantity, reading.value_milli);
     return `${what} · ${t('mqtt.age', { duration: formatDuration((reading.age_ms + connection.elapsed(now, editor.view.docAtMs)) / 1000) })}`;
   }
 
@@ -100,6 +105,12 @@
   }
 </script>
 
+{#snippet delay()}
+      {@render amount(t('measurements.overrun_delay'), delays, 1, form!.grid_overrun_delay_s,
+        value => t('unit.seconds', { value }), value => form!.grid_overrun_delay_s = value, disabled)}
+      <small>{t('measurements.overrun_delay_hint')}</small>
+{/snippet}
+
 {#snippet row(quantity: Quantity)}
   {@const id = 'measurement-' + quantity}
   {@const field = `${quantity}_topic` as const}
@@ -107,8 +118,9 @@
   {@const used = usedBy(quantity)}
   <!-- The three current rows share one text. -->
   {@const topic = quantity.replace(/_l\d/, '') as
-    'grid_power' | 'grid_voltage' | 'grid_current' | 'grid_power_limit' | 'battery_power' | 'solar_power'}
-  {@const unit = units[unitKey[quantity]]}
+    'grid_power' | 'grid_voltage' | 'grid_current' | 'grid_power_limit' | 'battery_power' | 'solar_power' | 'grid_overrun'}
+  {@const overrun = quantity === 'grid_overrun'}
+  {@const unit = overrun ? 'true/false/null' : units[unitKey[quantity]]!}
   {@const http = form!.http_inputs.includes(quantity)}
   <div class="row">
     <div class="with-help">
@@ -122,10 +134,10 @@
     </div>
     {#if used}<strong>{t(used)}</strong>{/if}
     <small id={id + '-hint'}>{t(quantity === 'grid_power_limit' && http
-      ? 'source.hint_limit' : 'measurements.hint.' + topic)}</small>
-    <Source {id} kind="measurements" field="{quantity}_{unit!.toLowerCase()}" unit={unit!}
+      ? 'source.hint_limit' : overrun && http ? 'source.hint_overrun' : 'measurements.hint.' + topic)}</small>
+    <Source {id} kind="measurements" field={overrun ? quantity : quantity + '_' + unit.toLowerCase()} {unit}
       hint={id + '-hint'} {disabled} saved={editor.view.saved} {http}
-      bind:topic={form![field]} invalid={invalid === field} setHttp={on => overHttp(quantity, on)} />
+      bind:topic={form![field]} invalid={invalid === field} setHttp={on => overHttp(quantity, on)} chosen={overrun ? delay : undefined} />
   </div>
 {/snippet}
 

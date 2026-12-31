@@ -20,7 +20,7 @@ function documents(): Record<string, Json> {
     limits: { max_current_ma: 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false },
     voltage: { nominal_voltage_mv: 230000 },
     shedding: { enabled: true, power_limit_w: 9000, current_limit_ma: null, refresh_delay_s: 60, fallback: 'stop', rise_filter_s: 60 },
-    measurements: { ...topics(quantities), grid_power_topic: 'meter/power', use_retained: false, http_inputs: ['grid_voltage'],
+    measurements: { ...topics(quantities), grid_power_topic: 'meter/power', use_retained: false, http_inputs: ['grid_voltage'], grid_overrun_delay_s: 15,
       mqtt_state: 'connected', readings: { grid_power: { value_milli: 777777, age_ms: 1 } } },
     vehicle: { ...topics(vehicleInputs), range_unit: 'km', http_inputs: [], mqtt_state: 'connected', readings: { soc: { value_milli: 777777, age_ms: 1 } }, refused: [] },
     solar: { enabled: false, reference: 'grid', accepted_grid_power_w: 0, hold_s: 300, battery: 'none', refresh_delay_s: 60 },
@@ -56,6 +56,29 @@ describe('the file', () => {
     held.settings.wake!.manual_start = true;
     const older = fileOf(file => { delete file.wake.manual_start; file.wake.short_charge = true; });
     expect(compare(older, held)).toMatchObject([{ name: 'wake', body: { short_charge: true, manual_start: true } }]);
+  });
+
+  it.each([
+    ['over HTTP', ['grid_voltage', 'grid_overrun'], ''],
+    ['on a topic', ['grid_voltage'], 'meter/over'],
+  ])('keeps the overrun signal %s when the file is older than it', (_, http, topic) => {
+    const held = unit();
+    Object.assign(held.settings.measurements!, { http_inputs: http, grid_overrun_topic: topic, grid_overrun_delay_s: 20 });
+    const older = fileOf(file => {
+      delete file.measurements.grid_overrun_topic;
+      delete file.measurements.grid_overrun_delay_s;
+      file.measurements.grid_power_topic = 'meter/other';
+    });
+    expect(compare(older, held)).toMatchObject([{
+      name: 'measurements', fields: [['grid_power_topic', '"meter/power"', '"meter/other"']],
+      body: { http_inputs: http, grid_overrun_topic: topic, grid_overrun_delay_s: 20 },
+    }]);
+  });
+
+  it('clears the signal over HTTP when a file that knows it has none', () => {
+    const held = unit();
+    held.settings.measurements!.http_inputs = ['grid_voltage', 'grid_overrun'];
+    expect(compare(fileOf(), held)).toMatchObject([{ name: 'measurements', body: { http_inputs: ['grid_voltage'] } }]);
   });
 
   it('lists each field that changes, with the document to send', () => {

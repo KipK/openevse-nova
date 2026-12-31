@@ -137,7 +137,7 @@ describe.each(['en', 'fr'] as const)('readings over HTTP in Measurements (%s)', 
     await start({ hash: '#measurements', meter: meterDoc({ http_inputs: [...quantities] }) });
     const expected = { grid_power: 'grid_power_w, in W', grid_voltage: 'grid_voltage_v, in V', grid_current_l1: 'grid_current_l1_a, in A',
       grid_current_l2: 'grid_current_l2_a, in A', grid_current_l3: 'grid_current_l3_a, in A', grid_power_limit: 'grid_power_limit_w, in W',
-      battery_power: 'battery_power_w, in W', solar_power: 'solar_power_w, in W' };
+      battery_power: 'battery_power_w, in W', solar_power: 'solar_power_w, in W', grid_overrun: 'grid_overrun, in true/false/null' };
     for (const quantity of quantities) {
       expect(rowText(quantity), quantity).toContain(is(`Field ${expected[quantity]}.`, `Champ ${expected[quantity].replace(', in ', ', en ')}.`));
     }

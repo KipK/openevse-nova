@@ -77,6 +77,34 @@ Elle compte tout ce qui passe sur la phase, voiture comprise. Elle a besoin, dan
 
 **W ou VA.** Certains compteurs donnent des VA au lieu de W. Nova compte 1 VA pour 1 W. Ne convertissez rien.
 
+### Le signal de dépassement
+
+Facultatif. Certains compteurs envoient leur puissance en retard, mais savent dire tout de suite que la puissance de votre abonnement est dépassée. Avec ce signal oui/non, Nova ralentit plus tôt. Pour le mettre en place, voyez [Envoyer le signal de dépassement](home-meter.md#envoyer-le-signal-de-dépassement).
+
+Le signal ne peut que baisser le courant. **Il ne remplace pas le compteur** : la limite de puissance et les valeurs du compteur restent nécessaires. **Il ne garantit pas non plus que votre installation ne disjonctera pas.**
+
+Tant que le signal est actif :
+
+- Une valeur du compteur au-dessus de la limite baisse le courant juste ce qu’il faut, comme d’habitude.
+- S’il n’en arrive aucune avant la fin du **Délai avant 6 A** (15 secondes), la charge passe à 6 A.
+- À 6 A, la charge continue tant que le compteur envoie des valeurs récentes sous la limite. Si le signal dure encore le même délai et qu’il n’y a pas de valeur récente, la charge se met en pause jusqu’à la fin du signal, même si le compteur revient aussitôt.
+- Le courant n’augmente jamais.
+
+Quand le signal s’arrête, les règles habituelles reprennent. Une charge en pause attend d’abord le temps d’**Attente avant d’augmenter le courant** (60 secondes).
+
+Un `ON` compte 15 minutes au plus, sauf s’il est renvoyé.
+
+**Quel délai ?** Gardez 15 secondes. Exemple avec une voiture de 7,4 kW :
+
+| La voiture est à 6 A au plus tard après | 15 secondes | 10 secondes |
+|---|---|---|
+| aucune valeur du compteur au-dessus de la limite | 23 secondes | 18 secondes |
+| une valeur arrive tard, à peine au-dessus | 38 secondes | 28 secondes |
+
+Avec un abonnement de 6 kVA déjà entièrement utilisé, le compteur peut couper après environ 24 secondes (calculé). Dans ce cas, 10 secondes laisse plus de marge, au prix de quelques passages à 6 A inutiles.
+
+**La même limite des deux côtés.** Donnez à Nova la même **Limite de puissance** que celle que surveille le signal, en général votre abonnement. Si celle de Nova est plus haute, le dépassement peut durer pendant que la voiture charge à 6 A.
+
 ### Si Nova redémarre
 
 Si Nova avait mis la charge en pause, il s’en souvient, et la charge reprend toute seule quand il y a de la place. C’est vrai aussi après une coupure de courant.
@@ -102,6 +130,7 @@ Ces messages s’affichent sur l’écran **Charge**. Pour les autres, comme `En
 | `Charge en pause : le compteur n’a pas envoyé de valeur récente. Reprise automatique.` | Le compteur est éteint, ou envoie trop rarement | Sous **Ce que Nova voit**, regardez l’âge de chaque valeur. Plus rien n’arrive : vérifiez le compteur. Les valeurs arrivent lentement : augmentez **Valeur du compteur trop ancienne après (secondes)** |
 | `Charge en pause : Nova attend une deuxième mesure du compteur. Reprise automatique.` | Nova vient de redémarrer, ou les réglages du compteur ont été enregistrés | Attendez jusqu’à une minute et demie |
 | `Charge en pause : la maison consomme trop. Reprise automatique.` | Une voiture ne peut pas charger sous 6 A | Éteignez un appareil, ou attendez |
+| `Charge en pause : signal de dépassement. Reprise automatique.`, ou `Charge à 6 A : signal de dépassement.` | Votre compteur ou votre domotique signale que la limite de votre installation est dépassée | Éteignez un appareil, ou attendez. Si cela dure, regardez la valeur de **Signal de dépassement** dans **Mesures** |
 | La charge s’arrête et repart souvent | La place restante est proche de 6 A | Utilisez moins d’appareils pendant la charge |
 | `Charge en pause : une valeur du compteur n’est pas configurée.` ou `aucune valeur du compteur n’est configurée` | Une limite est réglée, mais sa valeur manque | La page **Délestage** dit laquelle. Ajoutez son topic dans **Mesures**, ou videz cette limite |
 | `Charge en pause : le compteur a envoyé une valeur illisible. Reprise automatique.` | Le compteur a envoyé un mot comme « unavailable », ou un nombre impossible | Vérifiez le compteur dans votre domotique |

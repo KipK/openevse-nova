@@ -991,5 +991,11 @@
   "backup.off_first": "Choose Off on the Charge screen first.",
   "backup.changed": "The settings have just changed. Check the list again.",
   "backup.stopped": "Restore stopped at {page}. {why}",
-  "backup.done": "Settings restored. Check the measurements, then choose the mode."
+  "backup.done": "Settings restored. Check the measurements, then choose the mode.",
+  "mqtt.grid_overrun": "Limit exceeded signal",
+  "measurements.hint.grid_overrun": "Optional. ON or OFF. It can only lower the current.",
+  "source.hint_overrun": "Optional. It can only lower the current.",
+  "measurements.overrun_delay": "Delay before 6 A",
+  "measurements.overrun_delay_hint": "Then a pause, without recent meter values.",
+  "shedding.why.overrun_signal": "the limit exceeded signal"
 }

@@ -61,6 +61,12 @@ export function compare(text: string, { circuit, settings }: Unit): Change[] | s
 
   const wanted: Settings = {};
   for (const name in settings) wanted[name] = { ...settings[name], ...rest[name] as Section };
+  // A file that knows the overrun signal holds its delay. An older one says nothing of its source: over HTTP it stays.
+  const meter = wanted.measurements as { http_inputs: string[] };
+  if (!(rest.measurements as Section | undefined)?.grid_overrun_delay_s
+    && (settings.measurements.http_inputs as string[]).includes('grid_overrun')) {
+    meter.http_inputs = [...new Set([...meter.http_inputs, 'grid_overrun'])];
+  }
   // Solar stores the delay that it shares with load shedding. The one in use stays until load shedding is turned off, last.
   wanted.solar.refresh_delay_s = (wanted.shedding.enabled ? wanted : settings).shedding.refresh_delay_s;
   const changes = Object.keys(sections).map(name => ({

@@ -12,6 +12,7 @@
   const health = $derived(connection.health);
   const cap = $derived(health.currentHidden ? null : snapshot?.limits.caps.load_shedding ?? null);
   const paused = $derived(!health.currentHidden && !!snapshot && pausedByShedding(snapshot));
+  const signal = $derived(shedding?.reason === 'overrun_signal');
   const action = $derived.by(() => {
     if (!snapshot || !shedding) return null;
     // No promise of a resume while only the user can restart the charge; a car waiting for Start gets no advice.
@@ -19,6 +20,7 @@
     if (paused && (held || snapshot.closed_gates.includes('manual_start')) && !needsInstaller.includes(shedding.reason ?? '')) {
       return held ? 'shedding.held' : null;
     }
+    if (signal) return paused ? 'shedding.banner.paused' : null;
     if (shedding.state === 'active') return paused ? 'shedding.banner.paused_house' : null;
     if (shedding.fallback !== 'min') return `shedding.stop.${reasonName(shedding.reason)}`;
     return paused ? 'shedding.banner.paused_min' : 'shedding.min_slowed';
@@ -28,11 +30,11 @@
 {#if shedding && shedding.state !== 'off'}
   <section aria-labelledby="shedding-status-title" class:historical={health.layer !== 'charger'}>
     <h2 id="shedding-status-title">{t('shedding.status')}</h2>
-    <p><strong>{t('shedding.state.' + shedding.state)}</strong></p>
-    {#if shedding.state === 'fallback'}
+    <p><strong>{t(signal ? 'mqtt.grid_overrun' : 'shedding.state.' + shedding.state)}</strong></p>
+    {#if shedding.state === 'fallback' && !signal}
       <p>{t('shedding.because', { why: t('shedding.why.' + reasonName(shedding.reason)) })}</p>
     {/if}
-    {#if action}<p>{t(action)}</p>{/if}
+    {#if action}<p>{t(action, { why: t('shedding.why.overrun_signal') })}</p>{/if}
     <dl>
       <dt>{t(paused ? 'shedding.room_left' : 'shedding.cap')}</dt>
       <dd>{cap === null ? t('charge.missing') : t('unit.amps', { value: formatNumber(cap / 1000) })}</dd>

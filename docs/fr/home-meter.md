@@ -15,6 +15,7 @@ Votre domotique peut envoyer les mesures de deux façons : par **MQTT**, ou en *
 - [Batterie ou panneaux avec Home Assistant](#envoyer-les-valeurs-de-batterie-et-de-panneaux-depuis-home-assistant)
 - [Installation sans injection sur le réseau](#zéro-injection)
 - [Envoyer en HTTP, sans MQTT](#envoyer-les-valeurs-en-http)
+- [Un compteur qui signale un dépassement](#envoyer-le-signal-de-dépassement)
 
 **MQTT** permet aux appareils d’échanger des messages. Le **broker** les transmet. Chaque mesure a un nom, son **topic**, par exemple `nova/meter/grid_power`. Un message **retenu** est conservé par le broker et renvoyé à la connexion.
 
@@ -29,7 +30,7 @@ Votre domotique peut envoyer les mesures de deux façons : par **MQTT**, ou en *
 
 ## Ce qu’il faut envoyer
 
-**Un seul nombre par topic** : `1240` ou `230.5`. Sans unité, sans texte, sans JSON, avec un point et non une virgule. Tout le reste est signalé comme une erreur.
+**Un seul nombre par topic** (sauf le [signal de dépassement](#envoyer-le-signal-de-dépassement)) : `1240` ou `230.5`. Sans unité, sans texte, sans JSON, avec un point et non une virgule. Tout le reste est signalé comme une erreur.
 
 | Ligne de **Mesures** | Valeur |
 |---|---|
@@ -40,6 +41,7 @@ Votre domotique peut envoyer les mesures de deux façons : par **MQTT**, ou en *
 | **Puissance solaire pour la voiture** (charge solaire) | voir [Puissance solaire pour la voiture](#puissance-solaire-pour-la-voiture) |
 | **Tension** (facultative) | volts, voir [Tension](#tension) |
 | **Limite de puissance reçue** (facultative) | voir [Limite de puissance reçue](#limite-de-puissance-reçue) |
+| **Signal de dépassement** (facultatif) | `ON` ou `OFF`, pas un nombre : voir [Envoyer le signal de dépassement](#envoyer-le-signal-de-dépassement) |
 
 Une limite de puissance a besoin de **Puissance réseau**. Une limite de courant a besoin du courant de chaque phase utilisée par la borne. Laissez les autres lignes vides.
 
@@ -289,6 +291,69 @@ Pour une batterie à charger en premier, la ligne `battery` peut s’écrire ain
 
 **Une prévision** change moins souvent que toutes les 90 secondes. Donnez à sa ligne sa propre limite, un peu plus longue que le temps entre deux de ses mises à jour (pour une mise à jour toutes les heures, `timedelta(minutes=70)`), et prenez une marge plus grande. Cela reste une estimation.
 
+## Envoyer le signal de dépassement
+
+Facultatif. Utile si votre compteur signale que la puissance de votre abonnement est dépassée. Ce que Nova en fait : [Le signal de dépassement](load-shedding.md#le-signal-de-dépassement).
+
+1. Dans **Réglages** > **Mesures**, ouvrez **Signal de dépassement** (sous **Autres mesures**), choisissez sa **Source** puis **Enregistrer**.
+2. Par MQTT, envoyez `ON` ou `OFF` (`true`/`false` et `1`/`0` conviennent aussi). En HTTP, envoyez `true`, `false`, ou `null` si la valeur est perdue.
+3. Vérifiez que la ligne affiche **Oui** ou **Non**, avec un âge récent.
+
+Les règles :
+
+- Prenez-le **dans le même message** que les valeurs du compteur, et envoyez-le **avec chacun**, actif ou non.
+- **Jamais par une temporisation** qui répète le dernier état : un compteur en panne paraîtrait vivant.
+- **Sans message retenu.** Nova ignore un signal retenu.
+- **Un seul émetteur.** Avec deux, le dernier message l’emporte.
+
+Avec Home Assistant, ajoutez ceci à la fin des `actions` de l’[automatisation du compteur](#automatisation-home-assistant). Remplacez `over_limit` par le nom de la valeur que votre compteur envoie pour « dépassement » ; elle doit être dans chaque message :
+
+```yaml
+  - if:
+      - condition: template
+        value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+    then:
+      - action: mqtt.publish
+        data:
+          topic: nova/meter/grid_overrun
+          payload: "{{ trigger.payload_json.over_limit }}"
+          qos: 0
+          retain: false
+```
+
+**En HTTP**, envoyez le signal **dans sa propre requête** : s’il est illisible, la puissance arrive quand même. Avec le [jeton](#le-jeton) et le `secrets.yaml` de [Depuis Home Assistant](#depuis-home-assistant), ajoutez cette commande sous `rest_command:` dans `configuration.yaml`, puis redémarrez Home Assistant :
+
+```yaml
+  nova_grid_overrun:
+    url: "http://<adresse de la borne>/api/v1/inputs/measurements"
+    method: post
+    content_type: "application/json"
+    headers:
+      authorization: !secret nova_authorization
+    timeout: 5
+    payload: '{"grid_overrun": {{ value }}}'
+```
+
+Puis cette automatisation, qui part à chaque message du compteur :
+
+```yaml
+alias: Signal de dépassement Nova en HTTP
+mode: queued
+max: 5
+triggers:
+  - trigger: mqtt
+    topic: zigbee2mqtt/zlinky
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload_json.get('over_limit') is not none }}"
+actions:
+  - action: rest_command.nova_grid_overrun
+    data:
+      value: >-
+        {{ {'on': 'true', 'true': 'true', '1': 'true', 'off': 'false', 'false': 'false', '0': 'false'}
+           .get(trigger.payload_json.over_limit | string | lower, 'null') }}
+```
+
 ## Tension
 
 Facultative. Elle rend les chiffres d’énergie plus justes, et le délestage s’en sert pour convertir votre limite de puissance en ampères. Sans elle, Nova utilise la **Tension par phase** de **Réglages** > **Installation électrique**.
@@ -340,6 +405,7 @@ curl -X POST http://<adresse de la borne>/api/v1/inputs/measurements \
 | `grid_power_limit_w` | voir [Limite de puissance reçue](#limite-de-puissance-reçue) |
 | `battery_power_w` | positif : la batterie alimente la maison ; négatif : elle se charge |
 | `solar_power_w` | [puissance solaire pour la voiture](#puissance-solaire-pour-la-voiture) |
+| `grid_overrun` | `true` ou `false` : le [signal de dépassement](#envoyer-le-signal-de-dépassement) |
 
 - **Les décimales sont acceptées** : `2300.5`. Un nombre seul, avec un point, sans guillemets ni unité.
 - **Des W, jamais des kW.** Pour 2,3 kW envoyez `2300`. Si vous envoyez `2.3`, Nova croit que la maison consomme 2 W : le délestage ne protège plus votre disjoncteur général.

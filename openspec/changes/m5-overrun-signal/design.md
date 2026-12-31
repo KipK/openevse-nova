@@ -262,7 +262,7 @@ Shortened:
 |---|---|---|---|
 | `installer.image_not_confirmed` | Not possible until this firmware is confirmed. Try again in a few minutes. If it is still refused, restart Nova. | Impossible tant que ce firmware n’est pas confirmé. Réessayez dans quelques minutes. En cas de nouveau refus, redémarrez Nova. | 19 B |
 | `shedding.banner.paused_min` | Paused: the last meter values left no room for the car. Waiting for new ones. | En pause : les dernières valeurs du compteur ne laissaient pas de place à la voiture. Nova en attend de nouvelles. | 6 B |
-| `shedding.held` | Charging is also off or paused, so it will not restart by itself. Press Resume, or Switch back to Normal if the mode is Off. | La charge est aussi arrêtée ou en pause : elle ne reprendra pas toute seule. Appuyez sur Reprendre, ou sur Repasser en mode Normal si le mode est Arrêt. | 49 B |
+| `shedding.held` | Charging is also off or paused, so it will not restart by itself. On the Charging screen, press Resume, or Switch back to Normal if the mode is Off. | La charge est aussi arrêtée ou en pause : elle ne reprendra pas toute seule. Sur l’écran Charge, appuyez sur Reprendre, ou sur Repasser en mode Normal si le mode est Arrêt. | less than in the probe: the screen is still named |
 | `mqtt.invalid_base_topic` | Refused: 1 to 32 characters, no + or #, no / at either end, no leading $, no “homeassistant” first nor “set” last. Measurement topics must not be under it. | Refusé : 1 à 32 caractères, sans + ni #, sans / au début ni à la fin, sans $ au début, ni « homeassistant » en premier, ni « set » en dernier. Les topics de mesure ne doivent pas être dessous. | 14 B |
 | `mqtt.try_311` | Some brokers only speak MQTT 3.1.1: try that protocol. | Certains brokers ne parlent que MQTT 3.1.1 : essayez ce protocole. | 17 B |
 | `installer.reset_check_failed` | Could not check the charger. Close this window and try again. | Impossible de vérifier la borne. Fermez cette fenêtre et réessayez. | 55 B |
@@ -284,7 +284,11 @@ New:
 | `measurements.overrun_delay_hint` | Then a pause, without recent meter values. | Puis une pause, sans valeur récente du compteur. |
 | `shedding.why.overrun_signal` | the limit exceeded signal | signal de dépassement |
 
-The two texts of the delay were changed after the probe, for a clearer reading; they are not longer, and 5.4 measures the package again. Existing texts carry the rest:
+The two texts of the delay were changed after the probe, for a clearer reading.
+
+Built (5.4, on `8a27c494`): 131,056 B, 16 B free, +101 B over `main`. The difference with the probe is `shedding.held` naming the screen, a signal alone not counting as a measurement source (the note of the MQTT page and the "MQTT is off" notice), and a settings file from before the signal keeping a source set over HTTP. A payload that is not on or off reads "Cannot be read"; the other errors keep their own text, which speaks of no number.
+
+Existing texts carry the rest:
 
 | Where | Key | English | French |
 |---|---|---|---|

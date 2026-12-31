@@ -1,14 +1,14 @@
 /** The installer MQTT and measurements documents of the Nova v1 API. */
 export const quantities = [
   'grid_power', 'grid_voltage', 'grid_current_l1', 'grid_current_l2', 'grid_current_l3', 'grid_power_limit',
-  'battery_power', 'solar_power',
+  'battery_power', 'solar_power', 'grid_overrun',
 ] as const;
 export type Quantity = typeof quantities[number];
 /** Unit message key per quantity (watts positive = import, amperes, volts line to neutral). */
 export const unitKey: Record<Quantity, string> = {
   grid_power: 'unit.watts', grid_voltage: 'unit.voltage', grid_current_l1: 'unit.amps', grid_current_l2: 'unit.amps',
   grid_current_l3: 'unit.amps', grid_power_limit: 'unit.watts',
-  battery_power: 'unit.watts', solar_power: 'unit.watts',
+  battery_power: 'unit.watts', solar_power: 'unit.watts', grid_overrun: '',
 };
 
 export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number' | 'out_of_range' | 'unavailable'; age_ms: number; retained?: boolean };
@@ -35,7 +35,7 @@ export type MqttSettings = {
 };
 export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
 
-export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean; http_inputs: Quantity[] };
+export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean; http_inputs: Quantity[]; grid_overrun_delay_s: number };
 export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
 
 /** A number input binds a number, or null when it is emptied; an empty port is sent as 0 and refused by the device. */
@@ -70,7 +70,10 @@ export function toTopics({ mqtt_state: _, readings: __, http_inputs, ...topics }
 
 export const hasSource = (stored: MeasurementSettings, quantity: Quantity) =>
   !!stored[`${quantity}_topic`] || stored.http_inputs.includes(quantity);
-export const hasNoSource = (stored: MeasurementsDocument) => !quantities.some(quantity => hasSource(stored, quantity));
+/** The overrun signal measures nothing: alone, it is not a measurement source. */
+const measures = (quantity: Quantity) => quantity !== 'grid_overrun';
+export const hasNoSource = (stored: MeasurementsDocument) =>
+  !quantities.some(quantity => measures(quantity) && hasSource(stored, quantity));
 
 /** Whether one of these values is set to come from a topic. */
 export const hasTopic = <N extends string>(settings: Record<`${N}_topic`, string>, names: readonly N[]) =>
@@ -78,7 +81,7 @@ export const hasTopic = <N extends string>(settings: Record<`${N}_topic`, string
 
 /** MQTT is off and a limit or a solar setting waits for it, or nothing comes over HTTP either. */
 export const mqttMissing = (meter: MeasurementsDocument, used: readonly Quantity[]) =>
-  meter.mqtt_state === 'disabled' && (!meter.http_inputs.length || hasTopic(meter, used));
+  meter.mqtt_state === 'disabled' && (!meter.http_inputs.some(measures) || hasTopic(meter, used));
 
 /** What a save of sources says. With HTTP alone there is no broker to speak of. */
 export const savedKey = <N extends string>(stored: Record<`${N}_topic`, string> & { http_inputs: N[]; mqtt_state: MqttState },

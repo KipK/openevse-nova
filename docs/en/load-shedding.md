@@ -77,6 +77,34 @@ It counts everything on the phase, car included. It needs the current of each ph
 
 **W or VA.** Some meters give VA instead of W. Nova counts 1 VA as 1 W. Convert nothing.
 
+### The limit exceeded signal
+
+Optional. Some meters send their power late, but can say at once that your subscribed power is exceeded. With this on/off signal, Nova slows down sooner. To set it up, see [Send the limit exceeded signal](home-meter.md#send-the-limit-exceeded-signal).
+
+The signal can only lower the current. **It does not replace the meter**: the power limit and the meter values are still needed. **Nor does it guarantee that your supply will not trip.**
+
+While the signal is on:
+
+- A meter value over the limit lowers the current by the right amount, as usual.
+- If none arrives within **Delay before 6 A** (15 seconds), charging drops to 6 A.
+- At 6 A, charging goes on while the meter sends recent values within the limit. If the signal is still on after the same delay again and there is no recent value, charging pauses until the signal goes off, even if the meter comes back at once.
+- The current never rises.
+
+Once the signal is off, the usual rules apply. A paused charge first waits for **Wait before raising the current** (60 seconds).
+
+An `ON` counts for 15 minutes at most, unless it is sent again.
+
+**Which delay?** Keep 15 seconds. Example with a 7.4 kW car:
+
+| The car is at 6 A after at most | 15 seconds | 10 seconds |
+|---|---|---|
+| no meter value over the limit | 23 seconds | 18 seconds |
+| one arrives late, barely over the limit | 38 seconds | 28 seconds |
+
+On a 6 kVA contract already fully used, the meter can trip after about 24 seconds (computed). There, 10 seconds gives more margin, at the price of a few drops to 6 A that were not needed.
+
+**Same limit for both.** Give Nova the same **Power limit** as the one the signal warns about, usually your contract. If Nova's is higher, the overrun can go on while the car charges at 6 A.
+
 ### If Nova restarts
 
 If Nova had paused the charge, it remembers, and charging resumes by itself when there is room. This is also true after a power cut.
@@ -102,6 +130,7 @@ These messages show on the **Charging** screen. For the others, such as `Paused.
 | `Paused: the meter has not sent a recent value. Resumes by itself.` | The meter is off, or sends too rarely | Under **What Nova sees**, check how old each value is. No new value: check the meter. Values arrive slowly: raise **Meter value is too old after (seconds)** |
 | `Paused: Nova is waiting for a second meter reading. Resumes by itself.` | Nova just restarted, or meter settings were saved | Wait up to a minute and a half |
 | `Paused: the house uses too much. Resumes by itself.` | A car cannot charge below 6 A | Switch something off, or wait |
+| `Paused: the limit exceeded signal. Resumes by itself.`, or `Charging at 6 A: the limit exceeded signal.` | Your meter or home automation says that your supply limit is exceeded | Switch something off, or wait. If it stays, check the value of **Limit exceeded signal** in **Measurements** |
 | Charging often stops and restarts | What is left is close to 6 A | Use fewer appliances while the car charges |
 | `Paused: a meter value is not set up.` or `no meter value is set up` | A limit is set, but its value is missing | The **Load shedding** page says which. Add its topic in **Measurements**, or empty that limit |
 | `Paused: the meter sent a value Nova cannot read. Resumes by itself.` | The meter sent a word such as "unavailable", or an impossible number | Check the meter in your home automation |

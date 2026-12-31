@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang, t } from '../src/lib/i18n.svelte';
-import { placeRows, quantities, type Quantity } from '../src/lib/mqtt';
+import { mqttMissing, placeRows, quantities, type MeasurementsDocument, type Quantity } from '../src/lib/mqtt';
 import { neededInputs } from '../src/lib/shedding';
 import { apiError, infoFixture, installFakeApi, json, networkError, stateFixture, type FakeApi, type Json } from './fake';
 
@@ -11,7 +11,7 @@ const path = '/api/v1/installer/measurements';
 const mqttPath = '/api/v1/installer/mqtt';
 const advance = vi.advanceTimersByTimeAsync;
 const noReadings = Object.fromEntries(quantities.map(quantity => [quantity, null]));
-const topics = Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, '']));
+const topics = { ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, ''])), grid_overrun_delay_s: 15 };
 const doc = (over: Record<string, Json> = {}, readings: Record<string, Json> = {}): Json =>
   ({ ...topics, grid_power_topic: 'meter/power', use_retained: false, http_inputs: [], mqtt_state: 'connected', ...over,
     readings: { ...noReadings, ...readings } });
@@ -507,6 +507,72 @@ describe.each(['en', 'fr'] as const)('Measurements page (%s)', lang => {
   });
 });
 
+describe.each(['en', 'fr'] as const)('the limit exceeded signal (%s)', lang => {
+  const is = (a: string, b: string) => lang === 'en' ? a : b;
+  const delay = () => screen.queryByRole('slider', { name: is('Delay before 6 A', 'Délai avant 6 A') });
+  beforeEach(() => setLang(lang));
+
+  it('is folded without a source, and offers no delay', async () => {
+    await start();
+    expect(folded('grid_overrun')).toBe(true);
+    expect(row('grid_overrun')!.querySelector('h3')!.textContent).toBe(is('Limit exceeded signal', 'Signal de dépassement'));
+    expect(rowText('grid_overrun')).toContain(is('Optional. ON or OFF. It can only lower the current.',
+      'Facultatif. ON ou OFF. Ne peut que baisser le courant.'));
+    expect(delay()).toBeNull();
+  });
+
+  it('offers the delay at 15 s with a source, and one save stores both', async () => {
+    fake.http.on('PUT', path, json(200, doc()));
+    await start();
+    await choose('grid_overrun', 'mqtt');
+    expect(delay()!.getAttribute('aria-valuetext')).toBe('15 s');
+    expect(rowText('grid_overrun')).toContain(is('Then a pause, without recent meter values.', 'Puis une pause, sans valeur récente du compteur.'));
+    expect([delay()!.getAttribute('max'), (delay() as HTMLInputElement).value]).toEqual(['50', '5']);
+    await type('grid_overrun', 'm/over');
+    await fireEvent.input(delay()!, { target: { value: '0' } });
+    await save();
+    expect(sent()).toEqual({ ...topics, grid_power_topic: 'meter/power', grid_overrun_topic: 'm/over', grid_overrun_delay_s: 10,
+      use_retained: false, http_inputs: [] });
+  });
+
+  it('names the field and the values of HTTP', async () => {
+    await start();
+    await choose('grid_overrun', 'http');
+    expect(row('grid_overrun')!.querySelector('code')!.textContent).toContain('/api/v1/inputs/measurements');
+    expect(rowText('grid_overrun')).toContain(is('Field grid_overrun, in true/false/null.', 'Champ grid_overrun, en true/false/null.'));
+    expect(rowText('grid_overrun')).toContain(is('Optional. It can only lower the current.', 'Facultatif. Ne peut que baisser le courant.'));
+    expect(rowText('grid_overrun')).not.toContain('ON');
+    expect(delay()).toBeTruthy();
+  });
+
+  it.each([
+    [{ value_milli: 1000, age_ms: 840000 }, 'Yes · 14:00 ago', 'Oui · il y a 14:00'],
+    [{ value_milli: 0, age_ms: 5000 }, 'No · 0:05 ago', 'Non · il y a 0:05'],
+    [{ error: 'not_a_number', age_ms: 5000 }, 'Cannot be read · 0:05 ago', 'Illisible · il y a 0:05'],
+    [{ error: 'unavailable', age_ms: 5000 }, 'The sender reported no value · 0:05 ago', 'L’émetteur n’a envoyé aucune valeur · il y a 0:05'],
+  ])('says the latest value %o', async (reading, en, fr) => {
+    await start({ reads: [json(200, doc({ grid_overrun_topic: 'm/over' }, { grid_overrun: reading }))] });
+    expect(folded('grid_overrun')).toBe(false);
+    expect(row('grid_overrun')!.querySelector('.with-help + div')!.textContent!.trim()).toBe(is(en, fr));
+  });
+});
+
+describe('a signal alone', () => {
+  const note = () => screen.queryByText(t('mqtt.no_measurement'), { exact: false });
+
+  it.each([[{ grid_overrun_topic: 'm/over' }], [{ http_inputs: ['grid_overrun'] }]])(
+    'is no measurement source for the MQTT page: %o', async over => {
+      await start({ hash: '#mqtt', reads: [json(200, doc({ grid_power_topic: '', ...over }))] });
+      expect(note()).toBeTruthy();
+    });
+
+  it('over HTTP does not stand for the meter values that wait for MQTT', () => {
+    const held = (over: Record<string, Json>) => doc({ mqtt_state: 'disabled', grid_power_topic: '', ...over }) as unknown as MeasurementsDocument;
+    expect(mqttMissing(held({ http_inputs: ['grid_overrun'] }), ['grid_power'])).toBe(true);
+    expect(mqttMissing(held({ http_inputs: ['grid_power'] }), ['grid_power'])).toBe(false);
+  });
+});
+
 describe('the MQTT form', () => {
   it('has no measurement field', async () => {
     await start({ hash: '#mqtt' });
@@ -529,9 +595,9 @@ describe.each(['en', 'fr'] as const)('entry points (%s)', lang => {
 });
 
 describe('what the first review found unproven', () => {
-  const six = Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `topic/of/${quantity}`]));
+  const six = { ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `topic/of/${quantity}`])), grid_overrun_delay_s: 15 };
 
-  it('shows and saves each of eight distinct topics under its own measurement', async () => {
+  it('shows and saves each of nine distinct topics under its own measurement', async () => {
     fake.http.on('PUT', path, json(200, doc(six)));
     await start({ reads: [json(200, doc(six))] });
     for (const quantity of quantities) {
@@ -543,18 +609,19 @@ describe('what the first review found unproven', () => {
     // What is typed in a row is stored for that measurement.
     for (const quantity of quantities) await type(quantity, `typed/${quantity}`);
     await save();
-    expect(sent(1)).toEqual({ ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `typed/${quantity}`])), use_retained: false, http_inputs: [] });
+    expect(sent(1)).toEqual({ ...Object.fromEntries(quantities.map(quantity => [`${quantity}_topic`, `typed/${quantity}`])), grid_overrun_delay_s: 15,
+      use_retained: false, http_inputs: [] });
   });
 
-  it('shows each of eight distinct readings under its own measurement', async () => {
+  it('shows each of nine distinct readings under its own measurement', async () => {
     const shown = { grid_power: '1,001 W', grid_voltage: '232 V', grid_current_l1: '3 A', grid_current_l2: '4 A', grid_current_l3: '5 A', grid_power_limit: '6,006 W',
-      battery_power: '7,007 W', solar_power: '8,008 W' };
+      battery_power: '7,007 W', solar_power: '8,008 W', grid_overrun: 'Yes' };
     const milli = { grid_power: 1001000, grid_voltage: 232000, grid_current_l1: 3000, grid_current_l2: 4000, grid_current_l3: 5000, grid_power_limit: 6006000,
-      battery_power: 7007000, solar_power: 8008000 };
+      battery_power: 7007000, solar_power: 8008000, grid_overrun: 1000 };
     await start({ reads: [json(200, doc(six, Object.fromEntries(quantities.map(quantity => [quantity, { value_milli: milli[quantity], age_ms: 1000 }]))))] });
     for (const quantity of quantities) {
       const line = input(quantity)!.closest('.row')!.querySelector('.with-help + div')!.textContent!;
-      expect(line.match(/[\d,]+ [AVW]/)![0], quantity).toBe(shown[quantity]);
+      expect(line.match(/[\d,]+ [AVW]|Yes/)![0], quantity).toBe(shown[quantity]);
     }
   });
 

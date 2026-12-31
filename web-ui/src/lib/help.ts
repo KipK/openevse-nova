@@ -7,7 +7,7 @@ export const topics = [
   'shedding', 'power_limit', 'current_limit', 'refresh_delay', 'fallback', 'rise_filter',
   'extra_host_names', 'solar', 'solar_reference', 'home_battery', 'accepted_grid_power', 'solar_hold', 'battery_power',
   'solar_power', 'vehicle', 'wake', 'session_limit', 'schedule', 'goal', 'time_zone', 'boost', 'badge',
-  'old_controller', 'input_token',
+  'old_controller', 'input_token', 'grid_overrun',
 ] as const;
 export type Topic = (typeof topics)[number];
 

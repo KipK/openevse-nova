@@ -92,7 +92,7 @@ test('French measurements after a damaged record, 360×640: every row unfolded',
   try {
     await open(page, '#measurements', true);
     await expect(page.locator('details')).toHaveCount(0);
-    await expect(page.locator('select[id$=-source]')).toHaveCount(8);
+    await expect(page.locator('select[id$=-source]')).toHaveCount(9);
     await expect(page.locator('input[id$=-topic]')).toHaveCount(2);
     await check(page, 'measurements-lost-fr-360');
   } finally {

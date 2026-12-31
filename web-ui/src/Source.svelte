@@ -1,10 +1,13 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { t } from './lib/i18n.svelte';
 
   // Where one value comes from: nowhere, a topic (MQTT) or the reports of a sender (HTTP).
-  let { id, kind, field, unit, http, topic = $bindable(), disabled, invalid, hint = '', saved, setHttp }: {
+  let { id, kind, field, unit, http, topic = $bindable(), disabled, invalid, hint = '', saved, setHttp, chosen }: {
     id: string; kind: 'measurements' | 'vehicle'; field: string; unit: string; http: boolean; topic: string;
     disabled: boolean; invalid: boolean; hint?: string; saved: boolean; setHttp: (http: boolean) => void;
+    /** More settings of the value, while it has a source. */
+    chosen?: Snippet;
   } = $props();
   const endpoint = $derived(`POST ${location.origin}/api/v1/inputs/${kind}`);
   // MQTT chosen with no topic yet, and the topic put aside by another choice: a successful save forgets both.
@@ -44,6 +47,8 @@
   <code>{endpoint}</code>
   <small>{t('source.field', { field, unit })}</small>
 {/if}
+
+{#if source !== 'off'}{@render chosen?.()}{/if}
 
 <style>
   code { overflow-wrap: anywhere; font-family: var(--font-mono); }
