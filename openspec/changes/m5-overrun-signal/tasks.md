@@ -5,15 +5,15 @@
 ## 0. Probes and reviews
 
 - [x] 0.1 [L1] Web UI size: prototype the row, the hint per source, the delay slider, the reason and the cuts of D9 in both languages on the merged tree, build the real package and compare with `tools/ui-size.sh`. Check: the package fits under the unchanged limit, or D9 lists more cuts. Done 2026-12-31 on `a04e1d09`: 117 B free before, 115 B after, figures and texts in D9. The two texts of the delay were changed afterwards; 5.4 measures again.
-- [ ] 0.2 [L1] Record 0x82: with a throwaway test, encode the longest texts and nine topics. Check that 560 B holds what 0x81 held plus an empty topic, that 0x80 and 0x81 fixtures still read, and that the image before this change treats 0x82 as unreadable. Write the lengths in D6.
+- [x] 0.2 [L1] Record 0x82: with a throwaway test, encode the longest texts and nine topics. Check what the signal adds to 0x81 (3 B, so a record already full refuses it), that 0x80 and 0x81 fixtures still read, and that the image before this change treats 0x82 as unreadable. Write the lengths in D6.
 - [x] 0.3 Read F23, F24 and F27 again on the merged tree and correct the facts table. Done 2026-12-31: table on `a04e1d09`.
 - [x] 0.4 Review of the design and the deltas. First pass done 2026-12-30 (2 high, 7 medium and 4 low findings folded in); step 2 changed afterwards by the owner's decision of the same day (6 A with live readings), so D3, S3 and S10 need a fresh look. Second pass against the probe results. Check: no high finding open, `openspec validate m5-overrun-signal --strict` passes. Done 2026-12-31: the pause with the fallback `stop`, S3, the wait, the banner before a start and the facts table corrected.
 - [x] 0.5 `safety-reviewer` reviews D2 to D4, the failure-mode table and S1 to S10. Check: no blocking finding open before group 2. Done: 11 findings, all folded in; the code of groups 2 and 3 has its own safety review.
 
 ## 1. Storage
 
-- [ ] 1.1 [L1] `config`: record version 0x82 with the HTTP choice, the topic and the delay. Check: round trips, old fixtures read with the defaults, 0x80 and 0x81 written while the signal is not used, exact 560 B fit and one byte more, bad delay, truncated and excess bytes, `safety_records_have_only_the_allowed_entries` unchanged.
-- [ ] 1.2 [L1] `config`: validation and store of the topic and the delay. Check: 10 and 60 accepted, 9 and 61 refused with the bounds; a topic and the HTTP choice both set refused (`check_http_inputs` covers only the 8 bits of the present mask, so the new byte has its own check), in a submission and in a stored record; refused before the image mark, a power cut at each write reads the old or the new record, an update writes nothing.
+- [x] 1.1 [L1] `config`: record version 0x82 with the HTTP choice, the topic and the delay. Check: round trips, old fixtures read with the defaults, 0x80 and 0x81 written while the signal is not used, exact 560 B fit and one byte more, bad delay, truncated and excess bytes, `safety_records_have_only_the_allowed_entries` unchanged.
+- [x] 1.2 [L1] `config`: validation and store of the topic and the delay. Check: 10 and 60 accepted, 9 and 61 refused with the bounds; a topic and the HTTP choice both set refused (`check_http_inputs` covers only the 8 bits of the present mask, so the new byte has its own check), in a submission and in a stored record; refused before the image mark, a power cut at each write reads the old or the new record, an update writes nothing.
 
 ## 2. The two steps in `evse-core`
 

@@ -176,7 +176,7 @@ Not a mode of its own. Shedding still needs a limit (F21) and its readings: with
 
 ### D6. Storage and API
 
-The topic, its HTTP choice and the delay go in the MQTT record, as fixed fields of a new version 0x82: the content of 0x81, then the HTTP choice (1 B), the topic and the delay (1 B). An optional entry is forbidden (F20), and the mask has no free bit (F19). 0x80 and 0x81 stay readable, and are still written while the signal has no source and the delay is 15 s. The limit of 560 B is unchanged; texts that do not fit are refused with the present error.
+The topic, its HTTP choice and the delay go in the MQTT record, as fixed fields of a new version 0x82: the content of 0x81, then the HTTP choice (1 B), the topic and the delay (1 B). An optional entry is forbidden (F20), and the mask has no free bit (F19). 0x80 and 0x81 stay readable, and are still written while the signal has no source and the delay is 15 s. The limit of 560 B is unchanged; texts that do not fit are refused with the present error. Measured (0.2): with the longest connection texts and empty topics, 242 B in 0x80, 243 B in 0x81, 246 B in 0x82; eight equal topics fit up to 39 B each, nine up to 34 B. A record already full to 3 B from the limit cannot take the signal: the submission is refused and the stored record stays. The image before this change reads 0x82 as a newer version.
 
 The delay sits beside its source so that an unreadable record loses both. It reaches core 1 in the snapshot of the readings, like `range_unit` (F16).
 
