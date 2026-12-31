@@ -89,6 +89,11 @@ fn assert_valid(rec: &Record) {
             assert!((1..=32).contains(&m.base_topic.len()));
             assert_topics(&m.topics());
             assert_http_inputs(m.measurements.http_inputs, &m.topics());
+            let signal = &m.measurements.overrun;
+            assert!((10..=60).contains(&signal.delay_s));
+            assert!(signal.topic.is_empty() || !signal.http);
+            let signal = ("grid_overrun_topic", signal.topic.as_str());
+            assert_topics(&[&m.topics()[..], &[signal]].concat());
         }
         // Its rules: `rfid.rs`.
         Record::Rfid(r) => assert!(!r.required() || r.badges().next().is_some()),
@@ -436,6 +441,12 @@ fn records_without_entries() -> Vec<Vec<u8>> {
         0b1110_0000,
     ));
     records.push(golden("vehicle_81.bin"));
+    records.push(with_overrun(
+        &without_entries(RecordKey::Mqtt),
+        0,
+        "meter/overrun",
+        15,
+    ));
     records
 }
 
@@ -679,7 +690,7 @@ proptest! {
     #[test]
     fn scenario_arbitrary_stored_bytes_with_valid_crc(
         key_byte in prop_oneof![1u8..=10, any::<u8>()],
-        version in prop_oneof![3 => Just(0x80u8), 2 => Just(0x81u8), 1 => any::<u8>()],
+        version in prop_oneof![3 => Just(0x80u8), 2 => Just(0x81u8), 2 => Just(0x82u8), 1 => any::<u8>()],
         payload in payload(),
     ) {
         let bytes = envelope(key_byte, version, &payload);

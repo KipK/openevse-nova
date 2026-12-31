@@ -1043,6 +1043,8 @@ fn parse_measurements(body: &[u8]) -> Result<MeasurementsUpdate, ApiError> {
         grid_power_limit_topic: r.grid_power_limit_topic.as_deref().unwrap_or_default(),
         battery_power_topic: r.battery_power_topic.as_deref().unwrap_or_default(),
         solar_power_topic: r.solar_power_topic.as_deref().unwrap_or_default(),
+        // Not in the resource yet: the stored signal is kept at staging.
+        grid_overrun_topic: "",
     })
     .map_err(invalid_field)?;
     Ok(MeasurementsUpdate {

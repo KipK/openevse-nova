@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::crc::crc32;
 use crate::error::{DecodeError, FieldError};
 use crate::record::RecordKey;
-use crate::schema::WithHttpInputs;
+use crate::schema::{WithHttpInputs, HTTP_INPUTS_VERSION};
 
 /// Largest record (envelope included); also the buffer size the backend must provide.
 pub const MAX_RECORD_LEN: usize = 560;
@@ -165,7 +165,7 @@ pub(crate) fn decode_with_http_inputs<'a, R: Stored + Deserialize<'a>>(
         let (fixed, entries) = parts(body)?;
         return Ok((fixed, 0, entries));
     }
-    let (fixed, entries) = parts(open(R::KEY, R::VERSION, bytes)?)?;
+    let (fixed, entries) = parts(open(R::KEY, HTTP_INPUTS_VERSION, bytes)?)?;
     let WithHttpInputs {
         record,
         http_inputs,
@@ -174,7 +174,7 @@ pub(crate) fn decode_with_http_inputs<'a, R: Stored + Deserialize<'a>>(
 }
 
 /// The fixed part and the entries of the body of a record.
-fn parts<'a, T: Deserialize<'a>, E: Entries + Default>(
+pub(crate) fn parts<'a, T: Deserialize<'a>, E: Entries + Default>(
     body: &'a [u8],
 ) -> Result<(T, E), DecodeError> {
     let (fixed, rest) = postcard::take_from_bytes(body).map_err(|_| DecodeError::Payload)?;
@@ -269,11 +269,11 @@ pub(crate) fn encode_with_http_inputs<R: Stored + Serialize>(
         record,
         http_inputs,
     };
-    encode_as::<R, _>(R::VERSION, &fixed, entries)
+    encode_as::<R, _>(HTTP_INPUTS_VERSION, &fixed, entries)
 }
 
 /// The record of the kind of `R`, in `version`, whose fixed part is `fixed`.
-fn encode_as<R: Stored, T: Serialize>(
+pub(crate) fn encode_as<R: Stored, T: Serialize>(
     version: u8,
     fixed: &T,
     entries: &R::Entries,
@@ -337,7 +337,12 @@ pub(crate) fn size_with_http_inputs<R: Stored + Serialize>(
     entries: &R::Entries,
 ) -> Result<usize, FieldError> {
     let http_inputs_len = usize::from(http_inputs != 0);
-    Ok(HEADER_LEN + value_size(record)? + http_inputs_len + entries.size()? + CRC_LEN)
+    Ok(size_of(record, entries)? + http_inputs_len)
+}
+
+/// The length [`encode_as`] needs for this fixed part and these entries.
+pub(crate) fn size_of<T: Serialize>(fixed: &T, entries: &dyn Entries) -> Result<usize, FieldError> {
+    Ok(HEADER_LEN + value_size(fixed)? + entries.size()? + CRC_LEN)
 }
 
 fn value_size<T: Serialize>(value: &T) -> Result<usize, FieldError> {

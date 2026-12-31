@@ -244,6 +244,7 @@ pub fn stage_measurements(
             .clone_from(&stored.solar_power_topic);
     }
     measurements.http_inputs = http_inputs.unwrap_or(stored.http_inputs);
+    measurements.overrun.clone_from(&stored.overrun);
     config
         .stage_mqtt_measurements(measurements)
         .map_err(stage_error)

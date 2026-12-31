@@ -2008,7 +2008,7 @@ impl ConfigManager {
         self.stage_mqtt(settings).map_err(|e| match e {
             // The stored topics passed every other rule when they were stored.
             StageError::Invalid(f)
-                if (self.mqtt.topics().iter())
+                if (self.mqtt.measurements.all_topics().iter())
                     .chain(&self.vehicle.topics())
                     .any(|(n, _)| *n == f.field) =>
             {

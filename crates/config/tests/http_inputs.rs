@@ -9,8 +9,8 @@ use common::rig::{load, unit, Flash, Rig};
 use common::*;
 use config::{
     decode_mqtt, decode_vehicle, encode, Completion, ConfigManager, DecodeError, FieldError,
-    MqttMeasurements, MqttSettings, MqttTopic, Record, RecordKey, RecordStatus, StageError,
-    VehicleSettings, MAX_RECORD_LEN,
+    MqttMeasurements, MqttSettings, MqttTopic, OverrunSignal, Record, RecordKey, RecordStatus,
+    StageError, VehicleSettings, MAX_RECORD_LEN,
 };
 use proptest::prelude::*;
 
@@ -205,7 +205,7 @@ fn a_record_without_its_http_inputs_or_of_another_version_is_unreadable() {
     assert_eq!(read(0x81, &longer), Some(DecodeError::Payload));
     // The mask is no entry of the first version.
     assert_eq!(read(0x80, payload), Some(DecodeError::Payload));
-    assert_eq!(read(0x82, payload), Some(DecodeError::NewerVersion(0x82)));
+    assert_eq!(read(0x83, payload), Some(DecodeError::NewerVersion(0x83)));
     assert_eq!(read(0x7F, payload), Some(DecodeError::EarlierVersion(0x7F)));
 
     let good = soc_over_http_bytes();
@@ -215,7 +215,7 @@ fn a_record_without_its_http_inputs_or_of_another_version_is_unreadable() {
     let cut = &payload[..payload.len() - 1];
     assert_eq!(read(0x81, cut), Some(DecodeError::Payload));
     assert_eq!(read(0x82, payload), Some(DecodeError::NewerVersion(0x82)));
-    // Only these two kinds have the second version.
+    // Only these two kinds have the version of the HTTP inputs.
     let user = user_bytes(false, 16_000, None);
     let newer = envelope(1, 0x81, &[payload_of(&user), &[0]].concat());
     assert_eq!(
@@ -484,6 +484,7 @@ proptest! {
             solar_power_topic: topic(&names[7]),
             use_retained: false,
             http_inputs: mqtt_mask,
+            overrun: OverrunSignal::default(),
         };
         prop_assert_eq!(stage(&mut m, measurements).is_ok(), read.is_ok());
         if let Ok(settings) = read {

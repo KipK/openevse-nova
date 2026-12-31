@@ -136,8 +136,8 @@ fn other_versions_and_layouts_are_unreadable() {
     assert!(decode_mqtt(&good).is_ok());
     // scenario_record_from_a_newer_firmware, and the layouts before version 0x80.
     assert_eq!(
-        decode_mqtt(&envelope(7, 0x82, p)),
-        Err(DecodeError::NewerVersion(0x82))
+        decode_mqtt(&envelope(7, 0x83, p)),
+        Err(DecodeError::NewerVersion(0x83))
     );
     for version in [0, 1, 5, 0x7F] {
         assert_eq!(
@@ -1619,6 +1619,7 @@ fn scenario_usual_lengths() {
             grid_power_limit_topic: &topics[5],
             battery_power_topic: &topics[6],
             solar_power_topic: &topics[7],
+            grid_overrun_topic: "",
             use_retained: true,
         },
         ..base()

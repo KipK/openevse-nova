@@ -75,8 +75,9 @@ fn a_damaged_date_makes_the_record_unreadable() {
 fn scenario_newer_version_of_each_kind_reads_as_unreadable() {
     for key in RecordKey::ALL {
         let current = match key {
-            // The records with an HTTP input: `http_inputs.rs`.
-            RecordKey::Mqtt | RecordKey::Vehicle => 0x81,
+            // The records with an HTTP input: `http_inputs.rs`, and `overrun_record.rs`.
+            RecordKey::Mqtt => 0x82,
+            RecordKey::Vehicle => 0x81,
             _ => 0x80,
         };
         assert_eq!(current_version(key), current, "{key:?}");

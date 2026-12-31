@@ -185,6 +185,32 @@ pub struct MqttMeasurements {
     /// The readings that come over HTTP, which have no topic: bit n for the n-th of
     /// [`Self::topics`].
     pub http_inputs: u8,
+    /// The "limit exceeded" signal of load shedding, which is not one of [`Self::topics`].
+    pub overrun: OverrunSignal,
+}
+
+/// Bounds and default of [`OverrunSignal::delay_s`] (`m5-overrun-signal` D6).
+pub const OVERRUN_DELAY_MIN_S: u8 = 10;
+pub const OVERRUN_DELAY_MAX_S: u8 = 60;
+pub const OVERRUN_DELAY_DEFAULT_S: u8 = 15;
+
+/// Where the overrun signal comes from, a topic or HTTP and never both, and how long load shedding
+/// waits for a reading behind it. The default, no source and 15 s, is not stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverrunSignal {
+    pub topic: MqttTopic,
+    pub http: bool,
+    pub delay_s: u8,
+}
+
+impl Default for OverrunSignal {
+    fn default() -> Self {
+        OverrunSignal {
+            topic: MqttTopic::new(),
+            http: false,
+            delay_s: OVERRUN_DELAY_DEFAULT_S,
+        }
+    }
 }
 
 impl MqttMeasurements {
@@ -205,6 +231,14 @@ impl MqttMeasurements {
             ("battery_power_topic", &self.battery_power_topic),
             ("solar_power_topic", &self.solar_power_topic),
         ]
+    }
+
+    /// [`Self::topics`], then the one of the overrun signal: every topic that the rules of a topic
+    /// hold for.
+    pub(crate) fn all_topics(&self) -> [(&'static str, &str); Self::TOPIC_COUNT + 1] {
+        let signal = ("grid_overrun_topic", self.overrun.topic.as_str());
+        let topics = self.topics();
+        core::array::from_fn(|n| topics.get(n).copied().unwrap_or(signal))
     }
 }
 
@@ -648,10 +682,7 @@ pub fn encode(record: &Record) -> Result<RecordBytes, FieldError> {
         Record::Credentials(c) => encode_credentials(c),
         Record::Provisioning(p) => encode_provisioning(p),
         Record::Energy(e) => encode_energy(e),
-        Record::Mqtt(m) => {
-            let (fixed, entries) = stored_mqtt(m)?;
-            codec::encode_with_http_inputs(&fixed, m.measurements.http_inputs, &entries)
-        }
+        Record::Mqtt(m) => encode_mqtt(m),
         Record::Vehicle(v) => encode_vehicle(v),
         Record::Rfid(r) => encode_rfid(r),
         Record::InputToken(v) => {
@@ -1132,19 +1163,74 @@ fn stored_mqtt(m: &MqttSettings) -> Result<(schema::Mqtt<'_>, MqttEntries), Fiel
     Ok((fixed, MqttEntries {}))
 }
 
+/// The fixed part of the version that holds the overrun signal. A signal at its default needs none.
+fn with_overrun<'a>(
+    m: &'a MqttSettings,
+    record: schema::Mqtt<'a>,
+) -> schema::WithOverrun<'a, schema::Mqtt<'a>> {
+    let signal = &m.measurements.overrun;
+    schema::WithOverrun {
+        record: schema::WithHttpInputs {
+            record,
+            http_inputs: m.measurements.http_inputs,
+        },
+        overrun_http: signal.http,
+        overrun_topic: &signal.topic,
+        overrun_delay_s: signal.delay_s,
+    }
+}
+
+#[inline(never)]
+fn encode_mqtt(m: &MqttSettings) -> Result<RecordBytes, FieldError> {
+    let (fixed, entries) = stored_mqtt(m)?;
+    if m.measurements.overrun == OverrunSignal::default() {
+        return codec::encode_with_http_inputs(&fixed, m.measurements.http_inputs, &entries);
+    }
+    let fixed = with_overrun(m, fixed);
+    codec::encode_as::<schema::Mqtt, _>(schema::OVERRUN_VERSION, &fixed, &entries)
+}
+
 /// The length the MQTT record of `m` would have, envelope and entries included, above
 /// [`MAX_RECORD_LEN`](crate::MAX_RECORD_LEN) or not: how much the texts are too long together
 /// (m2-solar-divert D8). An invalid `m` is refused as [`encode`] refuses it.
 #[inline(never)]
 pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
     let (fixed, entries) = stored_mqtt(m)?;
-    codec::size_with_http_inputs(&fixed, m.measurements.http_inputs, &entries)
+    if m.measurements.overrun == OverrunSignal::default() {
+        return codec::size_with_http_inputs(&fixed, m.measurements.http_inputs, &entries);
+    }
+    codec::size_of(&with_overrun(m, fixed), &entries)
 }
 
 /// The MQTT record. A record that breaks the validation rules is unreadable, like any other.
 #[inline(never)]
 pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
-    let (m, http_inputs, MqttEntries {}) = codec::decode_with_http_inputs::<schema::Mqtt>(bytes)?;
+    let (m, http_inputs, overrun) = match codec::intact(RecordKey::Mqtt, bytes)? {
+        (schema::OVERRUN_VERSION, body) => {
+            let (fixed, MqttEntries {}) = codec::parts(body)?;
+            let schema::WithOverrun::<schema::Mqtt> {
+                record,
+                overrun_http,
+                overrun_topic,
+                overrun_delay_s,
+            } = fixed;
+            let overrun = OverrunSignal {
+                topic: text(overrun_topic)?,
+                http: overrun_http,
+                delay_s: overrun_delay_s,
+            };
+            (record.record, record.http_inputs, overrun)
+        }
+        // An earlier version, or one that no image before this one wrote.
+        (version, _) if version > schema::OVERRUN_VERSION => {
+            return Err(DecodeError::NewerVersion(version))
+        }
+        _ => {
+            let (record, http_inputs, MqttEntries {}) =
+                codec::decode_with_http_inputs::<schema::Mqtt>(bytes)?;
+            (record, http_inputs, OverrunSignal::default())
+        }
+    };
     let settings = MqttSettings {
         enabled: m.enabled,
         host: text(m.host)?,
@@ -1167,6 +1253,7 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
             battery_power_topic: text(m.battery_power_topic)?,
             solar_power_topic: text(m.solar_power_topic)?,
             http_inputs,
+            overrun,
         },
     };
     validate_mqtt_fields(&settings).map_err(DecodeError::Invalid)?;

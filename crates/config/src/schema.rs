@@ -304,7 +304,7 @@ entries! { RecordKey::Energy, version FIRST_VERSION, Energy, EnergyEntries {
 // ---- keys 7 and 8: where the readings come from ----
 
 /// The version of the two records that may hold HTTP inputs.
-const HTTP_INPUTS_VERSION: u8 = FIRST_VERSION + 1;
+pub(crate) const HTTP_INPUTS_VERSION: u8 = FIRST_VERSION + 1;
 
 /// The fixed part of that version: the one of the first version, then one byte. Without an HTTP
 /// input the first version is written.
@@ -317,6 +317,20 @@ pub(crate) struct WithHttpInputs<T> {
 }
 
 // ---- key 7: the MQTT client ----
+
+/// The version of the MQTT record that holds the overrun signal (`m5-overrun-signal` D6).
+pub(crate) const OVERRUN_VERSION: u8 = HTTP_INPUTS_VERSION + 1;
+
+/// The fixed part of that version: the one of the HTTP inputs, mask included even when it is 0,
+/// then the signal. A signal at its default is written in an earlier version.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct WithOverrun<'a, T> {
+    pub record: WithHttpInputs<T>,
+    /// The signal comes over HTTP and has no topic.
+    pub overrun_http: bool,
+    pub overrun_topic: &'a str,
+    pub overrun_delay_s: u8,
+}
 
 /// The only record that can be too long: the texts share 560 bytes with its entries.
 #[derive(Serialize, Deserialize)]
@@ -354,7 +368,7 @@ pub(crate) enum MqttProtocol {
     V3_1_1,
 }
 
-entries! { RecordKey::Mqtt, version HTTP_INPUTS_VERSION, Mqtt<'_>, MqttEntries {} }
+entries! { RecordKey::Mqtt, version OVERRUN_VERSION, Mqtt<'_>, MqttEntries {} }
 
 // ---- key 8: what the car says of itself ----
 

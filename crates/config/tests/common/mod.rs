@@ -621,6 +621,19 @@ pub fn with_http_inputs(record: &[u8], mask: u8) -> Vec<u8> {
     envelope(record[0], 0x81, &[payload_of(record), &[mask]].concat())
 }
 
+/// The MQTT record of version 0x80 or 0x81 `record` with the overrun signal (m5-overrun-signal D6):
+/// the content of 0x81, then the HTTP choice, the topic and the delay.
+pub fn with_overrun(record: &[u8], http: u8, topic: &str, delay_s: u8) -> Vec<u8> {
+    let mut p = payload_of(record).to_vec();
+    if record[1] == 0x80 {
+        p.push(0);
+    }
+    p.push(http);
+    p.extend(string(topic));
+    p.push(delay_s);
+    envelope(record[0], 0x82, &p)
+}
+
 /// The broker host (second field) of an MQTT record, parsed without the crate's decoder; `None`
 /// when the CRC, key or version is wrong.
 pub fn mqtt_host(bytes: &[u8]) -> Option<String> {

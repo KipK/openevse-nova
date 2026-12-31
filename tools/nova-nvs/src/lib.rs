@@ -447,6 +447,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                     grid_power_limit_topic: power_limit,
                     battery_power_topic: battery,
                     solar_power_topic: solar,
+                    grid_overrun_topic: "",
                 },
             },
             [0; 3],

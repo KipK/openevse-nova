@@ -203,3 +203,23 @@ fn scenario_interrupted_switch() {
     assert_eq!(decode_vehicle(&after), Ok(over_http));
     cut_on_fresh_and_collecting_maps(RecordKey::Vehicle, &before, &[&after]);
 }
+
+/// Config spec "Power cut during the store" (m5-overrun-signal): storing the signal, a version of
+/// its own, and clearing it, the record of before or that of after.
+#[test]
+fn scenario_power_cut_during_a_store_of_the_overrun_signal() {
+    let without = settings("broker.lan", "meter/power");
+    let mut with = without.clone();
+    with.measurements.overrun.topic = "meter/overrun".try_into().expect("fits");
+    with.measurements.overrun.delay_s = 20;
+    let records = [&without, &with].map(|s| encode(&Record::Mqtt(s.clone())).expect("fits"));
+    assert_eq!((records[0][1], records[1][1]), (0x80, 0x82));
+    for (from, to, settings) in [(0, 1, &with), (1, 0, &without)] {
+        let after = staged(RecordKey::Mqtt, &records[from], |m| {
+            m.stage_mqtt_measurements(settings.measurements.clone())
+                .expect("staged")
+        });
+        assert_eq!(after, records[to][..]);
+        cut_on_fresh_and_collecting_maps(RecordKey::Mqtt, &records[from], &[&after]);
+    }
+}

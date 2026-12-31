@@ -22,8 +22,8 @@ use heapless::{String, Vec};
 
 use crate::error::FieldError;
 use crate::record::{
-    Installer, MqttMeasurements, MqttProtocol, MqttSettings, PinRecord, SystemConfig, UserRecord,
-    VehicleSettings,
+    Installer, MqttMeasurements, MqttProtocol, MqttSettings, OverrunSignal, PinRecord,
+    SystemConfig, UserRecord, VehicleSettings, OVERRUN_DELAY_MAX_S, OVERRUN_DELAY_MIN_S,
 };
 use crate::rfid::{RfidSettings, BADGE_NAME_MAX};
 use crate::secret::Secret;
@@ -598,6 +598,9 @@ pub struct MqttMeasurementsInput<'a> {
     /// Home battery power and solar power for the car (m2-solar-divert D8).
     pub battery_power_topic: &'a str,
     pub solar_power_topic: &'a str,
+    /// The topic of the overrun signal. Its HTTP selection and its delay are set on the validated
+    /// value, as the HTTP inputs are.
+    pub grid_overrun_topic: &'a str,
 }
 
 /// The rules the measurement part can be held to alone (m2-measurements-page D2): lengths, topic
@@ -607,7 +610,7 @@ pub fn validate_mqtt_measurements(
     i: &MqttMeasurementsInput<'_>,
 ) -> Result<MqttMeasurements, FieldError> {
     let measurements = bounded_measurements(i)?;
-    check_topics(&measurements.topics(), &[], None)?;
+    check_topics(&measurements.all_topics(), &[], None)?;
     Ok(measurements)
 }
 
@@ -705,14 +708,15 @@ pub(crate) fn check_vehicle_beside(
     v: &VehicleSettings,
     mqtt: &MqttSettings,
 ) -> Result<(), FieldError> {
-    check_topics(&v.topics(), &mqtt.topics(), Some(&mqtt.base_topic))?;
+    let measured = mqtt.measurements.all_topics();
+    check_topics(&v.topics(), &measured, Some(&mqtt.base_topic))?;
     check_http_inputs(v.http_inputs, &v.topics())
 }
 
 /// The topics of valid MQTT settings against the vehicle ones in force: names a measurement on a
 /// vehicle topic, else a vehicle topic that the base topic covers.
 pub(crate) fn check_mqtt_beside(m: &MqttSettings, v: &VehicleSettings) -> Result<(), FieldError> {
-    check_topics(&m.topics(), &v.topics(), None)?;
+    check_topics(&m.measurements.all_topics(), &v.topics(), None)?;
     check_topics(&v.topics(), &[], Some(&m.base_topic))
 }
 
@@ -728,6 +732,10 @@ fn bounded_measurements(i: &MqttMeasurementsInput<'_>) -> Result<MqttMeasurement
         battery_power_topic: bounded("battery_power_topic", i.battery_power_topic, 0)?,
         solar_power_topic: bounded("solar_power_topic", i.solar_power_topic, 0)?,
         http_inputs: 0,
+        overrun: OverrunSignal {
+            topic: bounded("grid_overrun_topic", i.grid_overrun_topic, 0)?,
+            ..OverrunSignal::default()
+        },
     })
 }
 
@@ -849,8 +857,25 @@ pub(crate) fn validate_mqtt_fields(m: &MqttSettings) -> Result<(), FieldError> {
         return Err(FieldError::length("base_topic", 1, 32));
     }
     check_topic("base_topic", &m.base_topic)?;
-    check_topics(&m.topics(), &[], Some(&m.base_topic))?;
-    check_http_inputs(m.measurements.http_inputs, &m.topics())
+    check_topics(&m.measurements.all_topics(), &[], Some(&m.base_topic))?;
+    check_http_inputs(m.measurements.http_inputs, &m.topics())?;
+    check_overrun(&m.measurements.overrun)
+}
+
+/// The signal has its own byte beside the HTTP inputs, and one source at most.
+fn check_overrun(signal: &OverrunSignal) -> Result<(), FieldError> {
+    if signal.http && !signal.topic.is_empty() {
+        return Err(two_sources());
+    }
+    let bounds = OVERRUN_DELAY_MIN_S..=OVERRUN_DELAY_MAX_S;
+    if !bounds.contains(&signal.delay_s) {
+        return Err(FieldError::range(
+            "grid_overrun_delay_s",
+            u64::from(OVERRUN_DELAY_MIN_S),
+            u64::from(OVERRUN_DELAY_MAX_S),
+        ));
+    }
+    Ok(())
 }
 
 /// Each bit stands for one of `topics`, which is then empty: a reading never has two sources.
@@ -859,11 +884,12 @@ fn check_http_inputs(http_inputs: u8, topics: &[(&'static str, &str)]) -> Result
     if (0..8).all(|n| http_inputs & (1 << n) == 0 || allowed(n)) {
         Ok(())
     } else {
-        Err(FieldError::format(
-            "http_inputs",
-            "readings that have no topic",
-        ))
+        Err(two_sources())
     }
+}
+
+fn two_sources() -> FieldError {
+    FieldError::format("http_inputs", "readings that have no topic")
 }
 
 /// Each set topic is valid, not under `base_topic` when one is given, and unlike the ones before it
