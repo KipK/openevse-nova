@@ -25,8 +25,10 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 | A11 | Inlined in the MQTT task, the handshake gives a frame of 21,504 B. Behind a `dyn Future`, 2,160 B | link |
 | A12 | A key update from the server is not supported: the connection ends | `handshake/mod.rs:231–235` |
 | A13 | The boxed future of a connection is 3,520 B, the 1,272 B of `TlsConnection` included | link, DWARF |
-| A14 | P-384 costs 142,112 B more | study §2 |
+| A14 | P-384 costs 142,112 B more with the `p384` crate, **6,919 B** with a verification of our own that shares the multiplication of RSA, SHA-384 included | study §2; `.local/probes/m6-p384-2026-12-31/`, compiled for the ESP32 |
 | A15 | An asynchronous read of `embedded-tls` dropped in the middle of a record header loses bytes: it must not be cancelled | `record_reader.rs`, `next_record_header` |
+| A18 | That verification accepted 150 OpenSSL signatures and refused 300 damaged ones. It makes 8,249 multiplications of 384 bits, roughly 0.5 s on the ESP32 by counting instructions | host; the time is an estimate |
+| A19 | `embedded-tls` offers P-384 signatures in every build, and OpenSSL sends a P-256 certificate signed by a P-384 authority | `config.rs`, `TlsConfig::new`; `openssl s_server` |
 | A16 | Time of each cryptographic step on the ESP32 | **unverified**, probe 0.2 |
 | A17 | Real stack and heap peak on the board | **unverified**, probe 0.2 |
 
@@ -38,15 +40,17 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 
 *Rejected*: the verifier of `embedded-tls` (A4); `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password.
 
-### D2. RSA: verification only, in `tls-verify`
+### D2. RSA and P-384: verification only, in `tls-verify`
 
 About 100 lines: PKCS#1 v1.5 and PSS with SHA-256, keys of 2,048 to 4,096 bits, exponent 65537 only. It handles public values only, so it needs no protection against timing. The `rsa` crate brings signing, key generation and a general big-number library.
 
-Code of our own in this place is a risk. It is held by the published Wycheproof vectors, a comparison with the `rsa` crate on random keys and damaged signatures (a dependency of the tests only), and one review of its own.
+P-384 is about 100 lines more on the same multiplication (A14): signature in DER, point on the curve, both products in one pass. P-256 stays with the `p256` crate, which the key exchange needs anyway.
+
+Code of our own in this place is a risk. It is held by the published Wycheproof vectors, a comparison with the `rsa` and `p384` crates on random keys and damaged signatures (dependencies of the tests only), and one review of its own.
 
 ### D3. One profile
 
-TLS 1.3, `TLS_AES_128_GCM_SHA256`, key exchange on P-256, server signatures RSA or ECDSA P-256, SHA-256. The cipher and the curve are the ones every TLS 1.3 server must support. No P-384 (A14): the rest of M6 would not fit.
+TLS 1.3, `TLS_AES_128_GCM_SHA256`, key exchange on P-256, signatures RSA or ECDSA P-256 with SHA-256, or ECDSA P-384 with SHA-384. The cipher and the curve of the exchange are the ones every TLS 1.3 server must support. P-384 serves certificates only.
 
 ### D4. Buffers
 
@@ -70,13 +74,13 @@ The handshake is always polled through `Pin<Box<dyn Future>>` (A11). Static anal
 
 ### D6. Known authorities
 
-The image holds the subject and the public key of ISRG Root X1 and of ISRG Root YR, about 1,300 B. GitHub's chain goes through Root YR to X1 today, and still passes when Let's Encrypt stops sending the copy signed by X1. They cover GitHub Pages today, and brokers with a Let's Encrypt RSA certificate.
+The image holds the subject and the public key of the four Let's Encrypt roots: ISRG Root X1 and Root YR (RSA), ISRG Root X2 and Root YE (P-384), about 1,700 B. GitHub's chain goes through Root YR to X1 today, and still passes when Let's Encrypt stops sending the copy signed by X1. They cover GitHub Pages and `github.com` today, and brokers with a Let's Encrypt certificate, RSA or ECDSA.
 
 They are in the image and not in the data partition, unlike the direction of 2026-12-19: they need no first import, no storage format, and an update renews them. A certificate chosen by the user does go to the data partition, as decided (`m6-mqtt-tls`).
 
-The dates of these two are not checked, as `rustls-webpki` does for any trusted authority.
+The dates of these authorities are not checked, as `rustls-webpki` does for any trusted authority.
 
-If GitHub changes its authority again, the remote update stops working and says so. Sending a file from the browser still works.
+If GitHub leaves Let's Encrypt, the remote update stops working and says so. Sending a file from the browser still works.
 
 ### D7. One connection at a time
 
@@ -86,20 +90,20 @@ A lock with one owner. The update takes it from MQTT, which already gives its me
 
 Dates are checked against Nova's clock. Without a clock, no server is accepted on its dates and the error is `clock_not_set`. The clock comes from the network and is not proof against an attacker on the path; a wrong date alone never makes a wrong name or a wrong signature pass.
 
-### D9. HTTPS for Nova's own page: no, on these boards
+### D9. HTTPS for Nova's own page: not in this milestone
 
 | | |
 |---|---|
-| Engine | `embedded-tls` is a client only. A server needs another library, on top of this one |
-| RAM | A browser sends records of up to 16 KB and opens several connections. One page needs 40 to 50 KB (study §6). About 82 KB are free with one page open, of which 32 KB must stay free |
-| 16 MB boards | Only the flash is larger. They have the same ESP32 without additional RAM (audit, board table): **keeping HTTPS for them would not make it fit** |
+| Engine | `embedded-tls` is a client only. **This is what is missing**: a small server engine without `std` |
+| RAM | A browser opens several connections. The study counted 40 to 50 KB for one page, with 16 KB of reception each; upstream grows that buffer on demand, and its requests are small. The real need is unknown until an engine is chosen |
+| 16 MB boards | Only the flash is larger. The RAM is the same (audit, board table), so they are no easier |
 | Certificate | A browser warns about a certificate it does not know. Each charger would need its own name and certificate |
 
-It becomes possible on a board with additional RAM, such as the upstream `openevse_s3_lcd` (8 MB), which Nova does not support yet. Until then a reverse proxy gives HTTPS, and Nova already works behind one.
+Upstream has it on the same chip, off by default, with about 45 KB of free heap on its display build. It is therefore not impossible here: a study of its own, after the two uses. Until then a reverse proxy gives HTTPS, and Nova already works behind one.
 
 ### D10. Size limits
 
-The release image includes TLS from now on, with the limit already set for it, 1,572,864 B. The separate limit without TLS goes away. About 43,700 B are left for both uses.
+The release image includes TLS from now on, with the limit already set for it, 1,572,864 B. The separate limit without TLS goes away. About 36,000 B are left for both uses, P-384 counted.
 
 `test esp32s3` was 1,459,408 B on 2026-12-30; with TLS it would pass its limit of 1,572,864 B. That image is never shipped: its limit becomes 1,769,472 B, 90 % of the slot.
 
@@ -111,7 +115,7 @@ The release image includes TLS from now on, with the limit already set for it, 1
 | | No clock | `clock_not_set`, no connection |
 | | Another connection is open | Refused at once, or waits for MQTT to give up its own |
 | Handshake | Wrong name, date, authority or signature | `tls_certificate`, closed before any application data |
-| | Chain too long, split, or P-384 | `tls_certificate` or `tls_handshake`, closed |
+| | Chain too long or split | `tls_certificate` or `tls_handshake`, closed |
 | | Server silent | Ended after 15 s |
 | | Station lost, factory reset, update | Future dropped, socket aborted, memory freed |
 | Exchange | Record larger than the buffer, key update | Connection ended with an error |
@@ -121,6 +125,6 @@ The release image includes TLS from now on, with the limit already set for it, 1
 
 ## Risks
 
-- **Time on the processor (A16).** Core 0 also stores settings. If one step keeps it more than 500 ms, the handshake moves to its own low-priority thread, with a stack taken from the heap for that time. Decided on the result of 0.2, before group 2.
+- **Time on the processor (A16, A18).** Core 0 also stores settings. One P-384 signature is near the 500 ms bound, and a Let's Encrypt ECDSA chain has two or three. A signature check is one call that cannot be cut. If one step keeps it more than 500 ms, the handshake moves to its own low-priority thread, with a stack taken from the heap for that time. Decided on the result of 0.2, before group 2.
 - **`embedded-tls` is young.** Version pinned. Its entry points get the malformed records of task 1.5.
 - **Two versions of SHA-256** in the image, as `embedded-tls` uses the older one. Accepted; included in A1.

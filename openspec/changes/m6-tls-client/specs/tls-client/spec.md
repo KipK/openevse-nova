@@ -3,14 +3,18 @@
 ## ADDED Requirements
 
 ### Requirement: One TLS profile
-Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept server and chain signatures made with SHA-256 by RSA keys of 2048 to 4096 bits or by ECDSA P-256 keys, and no other.
+Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept server and chain signatures made with SHA-256 by RSA keys of 2048 to 4096 bits or by ECDSA P-256 keys, or with SHA-384 by ECDSA P-384 keys, and no other.
 
 #### Scenario: Server limited to TLS 1.2
 - **WHEN** Nova connects to a server that offers TLS 1.2 only
 - **THEN** the connection ends with `tls_handshake` and no application data is sent
 
 #### Scenario: P-384 chain
-- **WHEN** a certificate of the chain is signed by a P-384 key
+- **WHEN** the server's P-256 certificate is signed with SHA-384 by the P-384 key of a trusted authority
+- **THEN** the connection opens
+
+#### Scenario: Unsupported signature
+- **WHEN** a certificate of the chain is signed with SHA-1, or by an Ed25519 key
 - **THEN** the connection ends with `tls_certificate`
 
 ### Requirement: The server is always verified

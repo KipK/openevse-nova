@@ -6,7 +6,7 @@ Nova cannot open an encrypted connection. It needs one to fetch its updates from
 
 ## What Changes
 
-- One outgoing TLS 1.3 client for the whole firmware, built on `embedded-tls`, with a certificate check of our own on `rustls-webpki` and a small RSA verification.
+- One outgoing TLS 1.3 client for the whole firmware, built on `embedded-tls`, with a certificate check of our own on `rustls-webpki` and small RSA and P-384 verifications.
 - The server is always checked: chain, dates, name. There is no option to skip it.
 - 6 KB of reception instead of 16 KB, one connection at a time, and no TLS memory held while no connection is open.
 - The size limits of the images follow: the release image now includes TLS.
@@ -22,8 +22,9 @@ The study `plans/2026-12-27-tls-github-ota.md` is the starting point. Measured s
 | Reception buffer | 16,640 B | 6,144 B |
 | Deepest stack path, static analysis | 32,096 B | about 16,800 B |
 | Chain of `github.com` | Sectigo, P-256 usable | Let's Encrypt, P-384 needed |
+| Flash of P-384 | 142,112 B, general library | about 7,000 B, verification of our own |
 
-The last line ends the study's main option (a P-256 anchor for `github.com`). `m6-github-update` avoids that host.
+The new chain of `github.com` ends the study's main option (a P-256 anchor for that host). `m6-github-update` still avoids it, for its redirection. P-384 is accepted all the same (owner, 2026-12-31): GitHub may move its other servers too, and the Let's Encrypt certificates that certbot makes by default need it.
 
 ## Capabilities
 
@@ -37,10 +38,10 @@ The last line ends the study's main option (a P-256 anchor for `github.com`). `m
 
 ## Impact
 
-New crate `crates/tls-verify`, one firmware module, `firmware/esp32/build.sh`. New dependencies: `embedded-tls`, `rustls-webpki`, `rustls-pki-types`, `p256`. The work stays on the branch `m6-tls` until v1 is published.
+New crate `crates/tls-verify`, one firmware module, `firmware/esp32/build.sh`. New dependencies: `embedded-tls`, `rustls-webpki`, `rustls-pki-types`, `p256`. Comes after `m6-ap-memory`, which frees the RAM. The work stays on the branch `m6-tls` until v1 is published.
 
 ## Out of scope
 
 - The two uses, each in its own change.
 - HTTPS for Nova's own page, see design D9.
-- TLS 1.2, P-384 and Ed25519, client certificates, session resumption, OCPP.
+- TLS 1.2, Ed25519, key exchange on P-384, client certificates, session resumption, OCPP.

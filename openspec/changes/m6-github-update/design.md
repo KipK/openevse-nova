@@ -36,7 +36,7 @@ On a tag `vX.Y.Z`, a workflow builds the release, checks that the build printed 
 
 The release page stays the public place, for people and for the update by file. The site holds a copy of the same file, made by the same workflow run.
 
-*Rejected*: the charger reading the release page itself (B1, B10: only the first host blocks, but nothing goes around it; P-384 costs 142 KB more, and each update needs two connections); `raw.githubusercontent.com` (images in the git history); a server of our own.
+*Rejected*: the charger reading the release page itself (B1, B10: possible since P-384 is accepted, `m6-tls-client` D2. But it takes two connections, a redirection with a signed address of 950 B and 5.8 KB of headers, for the same result; it is the way out if Pages stops being usable); `raw.githubusercontent.com` (images in the git history); a server of our own.
 
 ### D2. The page asks, the charger fetches
 

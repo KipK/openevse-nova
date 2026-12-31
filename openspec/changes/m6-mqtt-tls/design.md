@@ -67,7 +67,7 @@ The end of a session keeps its order: `offline`, disconnect, TLS close, within t
 | **While connected** | **9,464** |
 | More, during the handshake: rest of the future, certificate | 4,296 at most |
 
-From C8 and the 544 B of A2, about 65,300 B stay free with one page open, and about 72,000 B with none, which is how the limit is read. The limit of 73,728 B is therefore just missed with the option on; the proposed one is 65,536 B. An update frees all of it first, as today.
+From C8 and the 544 B of A2, about 65,300 B would stay free with one page open. `m6-ap-memory` gives about 15,000 B back while the access point is off: about 80,000 B, above the limit of 73,728 B, which therefore stays. The owner accepted 65,536 B if the board shows less (2026-12-31). An update frees all of it first, as today.
 
 ## Failure modes
 

@@ -22,8 +22,8 @@ The installer MQTT resource SHALL report and store `tls` (boolean), and SHALL re
 - **WHEN** the MQTT page is open and a client without a session PUTs a certificate
 - **THEN** the response is 401 `unauthorized` and nothing is stored
 
-#### Scenario: P-384 certificate
-- **WHEN** the certificate has a P-384 key
+#### Scenario: Unsupported key
+- **WHEN** the certificate has an Ed25519 key
 - **THEN** the response is 422 `invalid_field` and the stored certificate is unchanged
 
 #### Scenario: Text instead of DER

@@ -1,13 +1,13 @@
 # Tasks
 
-After `m6-tls-client`. Independent of `m6-github-update`, but the size limit of the page comes from it. Same branch.
+After `m6-ap-memory` and `m6-tls-client`. Independent of `m6-github-update`, but the size limit of the page comes from it. Same branch.
 
 ## 0. Probes and reviews
 
 - [ ] 0.1 [L1] `minimq` over an encrypted connection with the wait outside of the read (D5). Check: messages arriving during publishes, one byte at a time, for 10 minutes against Mosquitto; no lost session; the keepalive still goes out
 - [ ] 0.2 [L1] Largest record sent by Mosquitto, EMQX and HiveMQ with 200 messages per second, MQTT 5 and 3.1.1. Check: C9 filled in, reception and TCP buffers confirmed or changed
 - [ ] 0.3 [L1] The new entry of the MQTT record: longest record against 560 B, and the text shown when it does not fit. Check: written in the design
-- [x] 0.4 Owner: decision on the free memory. Accepted 2026-12-31, written in the proposal
+- [x] 0.4 Owner: decision on the free memory. Done 2026-12-31, written in the proposal
 - [ ] 0.5 Design review by a fresh `architect` and `safety-reviewer`. Check: no open high finding
 
 ## 1. Storage
@@ -36,13 +36,13 @@ After `m6-tls-client`. Independent of `m6-github-update`, but the size limit of 
 ## 5. Page and guides
 
 - [ ] 5.1 [L1] Switch, port, certificate file, errors, in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`
-- [ ] 5.2 Help and guides in both languages: where to find the certificate, give the authority rather than the broker's own, P-256 or RSA. Check: help tests; the commands of the guide make a certificate that Nova accepts
+- [ ] 5.2 Help and guides in both languages: where to find the certificate, give the authority rather than the broker's own, P-256, P-384 or RSA. Check: help tests; the commands of the guide make a certificate that Nova accepts
 - [ ] 5.3 `api/mqtt.md` and `firmware/esp32/README.md`. Check: read again
 - [ ] 5.4 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 6. Hardware, owner
 
-- [ ] 6.1 [L3] Dev board on a TLS broker for 24 h, with load shedding readings. Check: no session lost without a cause, free heap at least 65,536 B, result noted here
+- [ ] 6.1 [L3] Dev board on a TLS broker for 24 h, with load shedding readings. Check: no session lost without a cause, free heap at least 73,728 B, result noted here
 - [ ] 6.2 [L3] Test charger on the owner's Home Assistant, if its broker offers TLS; nothing is changed there without their agreement. Check: result noted here
 
 ## 7. End

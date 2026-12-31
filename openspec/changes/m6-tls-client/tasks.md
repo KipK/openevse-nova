@@ -5,17 +5,18 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 ## 0. Probes and reviews
 
 - [x] 0.1 Host and link probes: chains of GitHub, buffer sizes, split messages, private authorities, image size, frames of the stack. Done 2026-12-31: facts A1 to A15, sources in `.local/probes/m6-tls-2026-12-31/`
-- [ ] 0.2 [L3] Owner, 4 MB dev board (v1.0, one core) and 16 MB dev board (v3.0): a throwaway image that opens 20 connections to GitHub Pages and 20 to a P-256 broker. Read the time of each cryptographic step, the painted stack, the lowest heap, the largest gap between two RAPI frames. Check: A16 and A17 filled in; a step over 500 ms opens the choice of the separate thread (Risks) before group 2
-- [ ] 0.3 Design review by a fresh `architect`, with the results of 0.2. Check: no open high finding
+- [ ] 0.2 [L3] Owner, 4 MB dev board (v1.0, one core) and 16 MB dev board (v3.0): a throwaway image that opens 20 connections to GitHub Pages and 20 to a P-256 broker, and times one P-384 verification. Read the time of each cryptographic step, the painted stack, the lowest heap, the largest gap between two RAPI frames. Check: A16 and A17 filled in; a step over 500 ms opens the choice of the separate thread (Risks) before group 2
+- [ ] 0.3 Design review by a fresh `architect`: before group 1 for D1 to D6, again before group 2 with the results of 0.2. Check: no open high finding
 
 ## 1. `crates/tls-verify`
 
 - [ ] 1.1 [L1] RSA verification, PKCS#1 v1.5 and PSS. Check: Wycheproof vectors for 2048, 3072 and 4096 bits; a comparison with the `rsa` crate on random keys and damaged signatures; no panic on any key or signature bytes
-- [ ] 1.2 [L1] Algorithms for `rustls-webpki` (RSA, P-256) and the chain check: anchors, dates, usage, name or address. Check: each scenario of "The server is always verified" with a generated chain, and the real chain of GitHub Pages recorded as a fixture with a fixed clock
+- [ ] 1.1b [L1] ECDSA P-384 verification on the same multiplication. Check: Wycheproof vectors for P-384 with SHA-384; a comparison with the `p384` crate on random keys and damaged signatures; points outside of the curve, zero and too large values; no panic on any bytes
+- [ ] 1.2 [L1] Algorithms for `rustls-webpki` (RSA, P-256, P-384) and the chain check: anchors, dates, usage, name or address. Check: each scenario of "The server is always verified" with a generated chain, and the real chains of GitHub Pages and `github.com` recorded as fixtures with a fixed clock
 - [ ] 1.3 [L1] The verifier of `embedded-tls`: borrowed chain, server key of at most 540 B, signature of the handshake. Check: copied certificate, wrong signature scheme, empty list, more than 4 intermediates
-- [ ] 1.4 [L1] The two authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
+- [ ] 1.4 [L1] The four authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
 - [ ] 1.5 [L1] Random, truncated and reordered records against the whole client. Check: no panic, one default-size run
-- [ ] 1.6 Review of the group by a read-only `senior-dev`, the RSA code line by line. Check: no open finding
+- [ ] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code line by line. Check: no open finding
 
 ## 2. Firmware
 
