@@ -1176,8 +1176,10 @@ def test_scenario_signal_with_a_meter_that_stops(unit):
         time.sleep(0.2)
     rise_s = (higher[0][0] - off_ms) * pace.ratio() / 1000
     _figures("overrun", {"rise_after_off_s": round(rise_s, 1), "expected_s": 35 + 40})
-    # 14 A first: a rise counts the lowest current of the car over the filter time, none while it was paused.
-    assert abs(rise_s - (35 + 40)) <= 2 and higher[0][1] == (LIMIT_W - 4400 - VOLTS * 6) // VOLTS, (rise_s, higher[0])
+    # Never early. The cap rises on the receipt of a reading, so up to one report later. 14 A first: a rise counts the
+    # lowest current of the car over the filter time, none while it was paused.
+    assert -0.5 <= rise_s - (35 + 40) <= plant.period_s + 2, rise_s
+    assert higher[0][1] == (LIMIT_W - 4400 - VOLTS * 6) // VOLTS, higher[0]
     assert [b for _, b in relay.run_frames(mark)] == ["FS", "FE"], relay.run_frames(mark)
 
 
