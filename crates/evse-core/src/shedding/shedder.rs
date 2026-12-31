@@ -173,7 +173,8 @@ pub struct Shedder {
     highs: Window<HIGH_BUCKETS>,
     /// The output was under the J1772 minimum, retained readings apart: shedding itself paused.
     stopped: bool,
-    /// The overrun signal was on, or its pause lasted, during this stop.
+    /// The cap has been under the J1772 minimum since a turn in which the overrun signal was on or
+    /// had just ended ([`Overrun::eases_restart`]).
     signal_stop: bool,
     /// The cap in force, or the fallback, before the retained readings and the ceiling.
     output: CapState,
@@ -268,7 +269,8 @@ impl Shedder {
         self.overrun = overrun;
         // The turn that ends the hold is still one: the rise filter starts from it.
         let held = self.overrun.holds() || self.ceiling_ma.is_some();
-        self.move_cap(t, &caps, live, measured && !held);
+        let may_rise = !held && self.overrun.may_rise();
+        self.move_cap(t, &caps, live, measured && may_rise);
         self.set_output(t.now_ms, live, held);
         self.retained_ma = retained_ma;
         self.ceiling_ma = None;
@@ -278,6 +280,11 @@ impl Shedder {
         } else if self.overrun.holds() {
             self.ceiling_ma = Some(before_ma.min(usual_ma));
         }
+        let paused = self.cap_value_ma() < MIN_CHARGE_MA;
+        if self.signal_stop && !paused {
+            self.overrun.restarts(t.now_ms);
+        }
+        self.signal_stop = paused && (self.signal_stop || self.overrun.eases_restart());
         self.status = SheddingStatus {
             state: match reason {
                 None => SheddingState::Active,
@@ -420,7 +427,7 @@ impl Shedder {
             self.highs.values().max().unwrap_or(NO_LIMIT_MA)
         };
         self.cap_ma = self.cap_ma.min(caps.over_ma).min(held);
-        if !live || self.overrun.lowers() {
+        if !live || self.overrun.lowers() || self.signal_stop {
             self.cap_ma = self.cap_ma.min(FALLBACK_CAP_MA);
         }
     }
@@ -441,7 +448,6 @@ impl Shedder {
         };
         let was_stopped = self.stopped;
         self.stopped = self.output.value_ma().is_some_and(|ma| ma < MIN_CHARGE_MA);
-        self.signal_stop = self.stopped && (self.signal_stop || self.overrun.eases_restart());
         if was_stopped || self.stopped || held {
             // Rises wait for the whole filter from the end of the stop, or of the signal.
             self.restart_rise(now_ms);

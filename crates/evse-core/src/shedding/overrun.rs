@@ -4,10 +4,20 @@
 //! It can only lower. [`Overrun`] says what the signal asks for; the [`super::shedder::Shedder`],
 //! its owner, applies that to the cap in force. All in RAM: a restart ends it.
 
+use core::mem;
+
+use crate::charger::{DEFAULT_RESUME_DWELL_MS, MIN_OFF_MS};
 use crate::measurement::{on_off_milli, RawReading, Received};
 
 /// An "on" counts for this long after its receipt.
 const REPEAT_MS: u64 = 900_000;
+
+/// No rise for this long at least after a restart, whatever the rise filter: `$FE` comes after the
+/// resume dwell and the minimum off time, and must leave at 6 A. The rest is for the line: frames
+/// that wait for an answer, or are sent again.
+const RESTART_MS: u64 = 40_000;
+const _: () = assert!(RESTART_MS >= DEFAULT_RESUME_DWELL_MS as u64 + 10_000);
+const _: () = assert!(RESTART_MS >= MIN_OFF_MS + 10_000);
 
 /// The signal, while it is on.
 #[derive(Clone, Copy, Debug)]
@@ -17,7 +27,7 @@ struct Signal {
     /// The delay before step 1 counts from here.
     start_ms: u64,
     /// The one reading that may start the delay again came.
-    restarted: bool,
+    delay_restarted: bool,
     /// Step 1 passed.
     lowered: bool,
 }
@@ -32,7 +42,8 @@ enum Pause {
     Waiting {
         since_ms: u64,
     },
-    /// That wait ended then: for one more rise filter time no restart goes above step 1 (S9).
+    /// It went off then after step 1, without a pause: for the rise filter time a reading may
+    /// still show the current from before, so no restart goes above step 1.
     Eased {
         since_ms: u64,
     },
@@ -58,9 +69,13 @@ pub(crate) struct Overrun {
     delay_s: u8,
     /// Receipt of the latest live message, if it says on.
     heard_ms: Option<u64>,
+    /// The settings changed since the last evaluation: the signal has ended, even if a new one came.
+    stored: bool,
     /// `None`: off, as of the last evaluation.
     signal: Option<Signal>,
     pause: Pause,
+    /// When a pause that the signal had a part in ended, while nothing may rise after it.
+    restarted_ms: Option<u64>,
 }
 
 impl Overrun {
@@ -69,8 +84,10 @@ impl Overrun {
             rev: 0,
             delay_s: 0,
             heard_ms: None,
+            stored: false,
             signal: None,
             pause: Pause::None,
+            restarted_ms: None,
         }
     }
 
@@ -80,7 +97,7 @@ impl Overrun {
         if rev != self.rev {
             self.rev = rev;
             self.heard_ms = None;
-            self.signal = None;
+            self.stored = true;
         }
         self.delay_s = delay_s;
         let Some(reading) = latest else { return };
@@ -95,6 +112,7 @@ impl Overrun {
     pub(crate) fn reset(&mut self) {
         self.signal = None;
         self.pause = Pause::None;
+        self.restarted_ms = None;
     }
 
     /// Moves to `f.now_ms`. `first_over`: the receipt of the first live reading over a set limit
@@ -105,12 +123,9 @@ impl Overrun {
         let heard_ms = self
             .heard_ms
             .filter(|at_ms| f.now_ms.saturating_sub(*at_ms) <= REPEAT_MS);
-        if heard_ms.is_none() {
-            self.signal = None;
-        }
         // Before a new signal: a store of the settings ends the old one even if both come at once.
-        if self.signal.is_none() && self.pause == Pause::Held {
-            self.pause = Pause::Waiting { since_ms: f.now_ms };
+        if mem::take(&mut self.stored) || heard_ms.is_none() {
+            self.end_signal(f.now_ms);
         }
 
         if let Some(at_ms) = heard_ms {
@@ -118,13 +133,13 @@ impl Overrun {
             let signal = self.signal.get_or_insert(Signal {
                 on_ms: at_ms,
                 start_ms: at_ms.max(enabled_ms),
-                restarted: false,
+                delay_restarted: false,
                 lowered: false,
             });
-            if !signal.restarted && !signal.lowered {
+            if !signal.delay_restarted && !signal.lowered {
                 let end_ms = signal.start_ms.saturating_add(delay_ms);
                 if let Some(over_ms) = first_over(signal.on_ms).filter(|at| *at < end_ms) {
-                    signal.restarted = true;
+                    signal.delay_restarted = true;
                     signal.start_ms = signal.start_ms.max(over_ms);
                 }
             }
@@ -140,21 +155,46 @@ impl Overrun {
         }
 
         match self.pause {
-            Pause::Waiting { since_ms }
-                if self.signal.is_none() && passed(since_ms, f.filter_ms) =>
+            Pause::Waiting { .. } if self.signal.is_some() => {}
+            Pause::Waiting { since_ms } | Pause::Eased { since_ms }
+                if passed(since_ms, f.filter_ms) =>
             {
-                self.pause = Pause::Eased { since_ms: f.now_ms };
-            }
-            Pause::Eased { since_ms } if passed(since_ms, f.filter_ms) => {
                 self.pause = Pause::None;
+            }
+            _ => {}
+        }
+        let restart_ms = f.filter_ms.max(RESTART_MS);
+        self.restarted_ms = self
+            .restarted_ms
+            .filter(|at_ms| !passed(*at_ms, restart_ms));
+    }
+
+    fn end_signal(&mut self, now_ms: u64) {
+        let Some(signal) = self.signal.take() else {
+            return;
+        };
+        match self.pause {
+            Pause::Held => self.pause = Pause::Waiting { since_ms: now_ms },
+            Pause::None | Pause::Eased { .. } if signal.lowered => {
+                self.pause = Pause::Eased { since_ms: now_ms };
             }
             _ => {}
         }
     }
 
-    /// Nothing may rise: the signal is on, or its pause lasts.
+    /// The charge may run again after a stop during which [`Overrun::eases_restart`] held.
+    pub(crate) fn restarts(&mut self, now_ms: u64) {
+        self.restarted_ms = Some(now_ms);
+    }
+
+    /// The signal is on, or its pause lasts: nothing rises, not even a restart.
     pub(crate) fn holds(&self) -> bool {
         self.signal.is_some() || self.pauses()
+    }
+
+    /// A cap that lets the charge run may rise.
+    pub(crate) fn may_rise(&self) -> bool {
+        !self.holds() && self.restarted_ms.is_none()
     }
 
     /// Step 1 passed, and the signal is still on.
@@ -169,6 +209,6 @@ impl Overrun {
 
     /// A stop now in progress restarts at step 1 at most.
     pub(crate) fn eases_restart(&self) -> bool {
-        self.holds() || matches!(self.pause, Pause::Eased { .. })
+        !self.may_rise() || matches!(self.pause, Pause::Eased { .. })
     }
 }

@@ -145,6 +145,17 @@ When the signal goes off, the shedding cap SHALL be the cap in force. If the sig
 - **WHEN** the user pauses the charge while the signal holds it, then the signal goes off
 - **THEN** no `$FE` is sent until the user resumes
 
+### Requirement: A pause under the signal restarts at 6 A
+A pause is under the signal if the signal was on during it, if it began within the rise filter time after a signal that had lowered the cap, or while the cap was still held by this rule. From its end the shedding cap SHALL stay at most 6000 mA for the rise filter time, and at least 40 s, so that `$FE` is sent at 6 A whatever the filter.
+
+#### Scenario: Old reading received just after the signal
+- **WHEN** the overrun delay is 15 s, the rise filter 60 s, the power limit 9000 W, single-phase at 230000 mV, the house takes 1700 W, the signal lowers the car from 32 A to 6 A at 15 s and goes off at 25 s or at 27 s, a live reading of 9060 W measured at 32 A arrives at 26 s, and readings of 1700 W follow from 30 s on
+- **THEN** the charge pauses at 26 s, the shedding cap is 6000 mA at 30 s, `$FE` is sent with 6 A in force once the resume dwell has passed, and the cap is above 6000 mA at 90 s at the earliest
+
+#### Scenario: Restart with a short rise filter
+- **WHEN** the rise filter is 0, 10 or 30 s, the signal or a reading received while it is on paused the charge, the signal goes off, and readings show room for 32 A
+- **THEN** `$FE` is sent with 6 A in force, and the cap rises above 6000 mA only after it, 40 s after the end of the pause at the earliest
+
 ## MODIFIED Requirements
 
 ### Requirement: The cap rises only when the readings agree
@@ -155,7 +166,7 @@ The cap SHALL rise only while every needed input is live, to the lowest value co
 - **THEN** the cap rises at most to the one computed with 6000 mA
 
 ### Requirement: A restart after a shedding stop never waits for the rise filter
-After a shedding stop (the fallback `stop`, or a cap below 6000 mA from the readings), the cap SHALL be the one computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. If the overrun signal was on during the stop, it SHALL be at most 6000 mA, once the signal is off and any wait after its pause is over. Otherwise only the resume rules SHALL delay the restart. While the sun decides, the solar cap SHALL also ask for its 60 s of steady surplus.
+After a shedding stop (the fallback `stop`, or a cap below 6000 mA from the readings), the cap SHALL be the one computed from fresh data in the first control turn where it is at least 6000 mA and every needed input is live. After a pause under the overrun signal it SHALL be at most 6000 mA, once the signal is off and any wait is over. In all other cases only the resume rules SHALL delay the restart. While the sun decides, the solar cap SHALL also ask for its 60 s of steady surplus.
 
 #### Scenario: Meter back after a stop
 - **WHEN** the rise filter is 300 s, the fallback `stop` paused the charge, and grid power becomes live again with a computed cap of 16000 mA

@@ -290,12 +290,12 @@ fn trips_below_the_limit(house_w: i64) -> (usize, usize) {
     (closings, falls.count())
 }
 
-/// Without readings, 6 A trips the source each time.
-fn returns_at_each_resume(rise_filter_s: u16, delay_s: u8) -> usize {
+/// No reading, and the fallback `min`.
+fn blind_hour(trip: Trip, rise_filter_s: u16, delay_s: u8) -> usize {
     let plant = Plant {
         fallback: Fallback::Min,
         meter_dies_at: Some(0),
-        trip: Trip::Above(6_000, 7_000),
+        trip,
         rise_filter_s,
         overrun_delay_s: delay_s,
         ..Plant::new(5_500)
@@ -313,8 +313,20 @@ fn a_signal_below_the_limit_opens_no_relay() {
 
 #[test]
 fn a_signal_that_returns_at_each_resume_closes_the_relay_29_times_an_hour_at_most() {
-    let usual = returns_at_each_resume(60, 15);
-    let fastest = returns_at_each_resume(0, 10);
+    // 6 A trips the source each time.
+    let trip = Trip::Above(6_000, 7_000);
+    let usual = blind_hour(trip, 60, 15);
+    let fastest = blind_hour(trip, 0, 10);
     println!("closings in an hour: {usual}, {fastest} with a filter of 0 and a delay of 10 s");
     assert!((20..=29).contains(&usual), "{usual}");
+}
+
+/// The house trips the source by itself, whatever the car does: the bound above is not for this.
+#[test]
+fn a_house_that_trips_the_source_by_itself_closes_the_relay_more_often() {
+    let usual = blind_hour(Trip::Cycle(30_000, 65_000), 60, 15);
+    let fastest = blind_hour(Trip::Cycle(20_000, 20_000), 0, 10);
+    println!("closings in an hour: {usual}, {fastest} with a filter of 0 and a delay of 10 s");
+    // The figures of the risks in the design.
+    assert_eq!((usual, fastest), (36, 87));
 }

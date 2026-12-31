@@ -16,7 +16,7 @@ use evse_core::charger::{
 use evse_core::constraints::{CapSource, Gate, Gates};
 use evse_core::measurement::{Quantity, RawReading};
 use evse_core::shedding::{Fallback, Settings};
-use link_support::{FakeController, FrontButton};
+use link_support::{FakeController, FrontButton, Override};
 
 const RESUME: Command = Command::Resume;
 const DELAY_MS: u64 = 15_000;
@@ -168,69 +168,193 @@ fn the_frames_of_a_pause_by_the_signal() {
     assert!(after.0 == before.0 && after.1 > before.1, "one session");
 }
 
+/// One phase, 9 kW, a car at 32 A. Times count from the signal.
+struct Supply {
+    h: ChargerHarness,
+    on: u64,
+    from: usize,
+}
+
+impl Supply {
+    fn on(rise_filter_s: u16) -> Supply {
+        let mut ctl = FakeController::charging_v9();
+        ctl.at_events = true;
+        let mut h = ChargerHarness::new(config(), normal(32_000), ctl);
+        let mut grid = Grid::new(Settings {
+            rise_filter_s,
+            // A silence is seen before the second delay.
+            refresh_delay_s: 10,
+            ..shedding(9_000)
+        });
+        grid.configured |= 1 << Quantity::GridOverrun.index();
+        h.grid = Some(grid);
+        h.start();
+        let (on, from) = (h.now, 0);
+        let mut supply = Supply { h, on, from };
+        // Then the start of the car has left the windows of the shedder.
+        supply.feed(100_000, -5_000);
+        supply.feed(200_000, 500);
+        assert_eq!(supply.h.status(), ChargeStatus::Charging);
+        assert_eq!(supply.h.ctl.capacity_a, 32);
+        supply.from = supply.h.sent.len();
+        supply.on = supply.h.now;
+        tell(&mut supply.h, true);
+        supply
+    }
+
+    fn at(&self) -> u64 {
+        self.h.now - self.on
+    }
+
+    /// The car draws what it was told at the end of the turn before.
+    fn advance(&mut self, ms: u64) {
+        let end = self.h.now + ms;
+        while self.h.now < end {
+            let relay = self.h.ctl.state == 0x03;
+            let car_a = if relay { self.h.ctl.capacity_a } else { 0 };
+            self.h.ctl.gg_ma = Some(i32::from(car_a) * 1_000);
+            self.h.advance((end - self.h.now).min(250));
+        }
+    }
+
+    fn read(&mut self, power_w: i32) {
+        let reading = RawReading::live(Ok(power_w * 1_000), self.h.now);
+        self.h.grid.as_mut().unwrap().readings[Quantity::GridPower.index()] = Some(reading);
+    }
+
+    /// To `ms` with a reading every 2 s, of a house that takes `house_w`.
+    fn feed(&mut self, ms: u64, house_w: i32) {
+        while self.at() < ms {
+            self.read(house_w + self.h.ctl.gg_ma.unwrap_or(0) * 230 / 1_000);
+            self.advance((ms - self.at()).min(2_000));
+        }
+    }
+
+    fn frames(&self) -> Vec<&str> {
+        self.h.control_frames_from(self.from)
+    }
+
+    fn sent(&self, body: &str) -> Option<u64> {
+        let i = self.h.index_of(self.from, body)?;
+        Some(self.h.sent[i].at_ms - self.on)
+    }
+
+    /// The charge starts again at 6 A, then goes up.
+    fn restarts_at_6_a(mut self, house_w: i32, what: &str) -> Supply {
+        while self.sent("FE").is_none() {
+            assert!(self.at() < 400_000, "{what}: {:?}", self.frames());
+            self.feed(self.at() + 2_000, house_w);
+        }
+        self.feed(self.at() + 150_000, house_w);
+        let frames = self.frames();
+        let (fe, len) = (
+            frames.iter().position(|f| *f == "FE").unwrap(),
+            frames.len(),
+        );
+        assert_eq!(frames[fe - 1], "SC 6 V", "{what}: {frames:?}");
+        assert!(
+            len > fe + 1 && self.h.ctl.capacity_a > 6,
+            "{what}: {frames:?}"
+        );
+        assert_eq!(self.h.count(self.from, "FS"), 1, "{what}: {frames:?}");
+        self
+    }
+}
+
 /// The spec's "Old reading received after the fall to 6 A", to its `$FE`.
 #[test]
 fn scenario_old_reading_received_after_the_fall_to_6_a() {
-    let mut ctl = FakeController::charging_v9();
-    ctl.at_events = true;
-    let mut h = ChargerHarness::new(config(), normal(32_000), ctl);
-    h.grid = Some(Grid::new(shedding(9_000)));
-    h.grid.as_mut().unwrap().configured |= 1 << Quantity::GridOverrun.index();
-    let read = |h: &mut ChargerHarness, power_w: i32| {
-        let reading = RawReading::live(Ok(power_w * 1_000), h.now);
-        h.grid.as_mut().unwrap().readings[Quantity::GridPower.index()] = Some(reading);
-    };
-    let feed = |h: &mut ChargerHarness, power_w: i32, ms: u64| {
-        for _ in 0..ms / 5_000 {
-            read(h, power_w);
-            h.advance(5_000);
-        }
-    };
-    // The car draws what it is told from the turn after.
-    let follow = |h: &mut ChargerHarness| {
-        h.ctl.gg_ma = Some(i32::from(h.ctl.capacity_a) * 1_000);
-    };
-    h.start();
-    feed(&mut h, 0, 100_000);
-    follow(&mut h);
-    feed(&mut h, 1_640, 30_000);
-    assert_eq!((h.status(), h.ctl.capacity_a), (ChargeStatus::Charging, 32));
-
-    let from = h.sent.len();
-    let on = h.now;
-    tell(&mut h, true);
-    h.advance(DELAY_MS + 1_000);
-    follow(&mut h);
-    assert_eq!(h.shedding_cap_ma(), Some(6_000));
-    h.advance(on + 27_000 - h.now);
-    read(&mut h, 10_360);
+    let mut supply = Supply::on(60);
+    supply.h.grid.as_mut().unwrap().settings.refresh_delay_s = 90;
+    supply.advance(27_000);
+    assert_eq!(supply.h.shedding_cap_ma(), Some(6_000));
+    supply.read(10_360);
     // The turn that takes it: the current of the pause counts from the next one.
-    h.hand_over_grid();
-    h.ch.handle_tick(h.now);
-    assert_eq!(h.shedding_cap_ma(), Some(86));
-    h.advance(1_000);
-    assert_eq!(h.ctl.state, 0xFE);
-    h.ctl.gg_ma = Some(0);
-    h.advance(on + 30_000 - h.now);
-    feed(&mut h, 3_000, 10_000);
-    assert_eq!(h.now, on + 40_000);
-    assert!(h.shedding_cap_ma().unwrap() <= 86);
-    tell(&mut h, false);
-    h.advance(1);
-    assert_eq!(h.shedding_cap_ma(), Some(6_000));
-    while h.shedding_cap_ma() == Some(6_000) {
-        read(&mut h, 3_000);
-        h.advance(500);
-        assert!(h.now < on + 200_000);
-    }
-    assert!(h.now >= on + 100_000);
-    h.advance(20_000);
-    let raised = format!("SC {} V", h.ctl.capacity_a);
-    let frames = h.control_frames_from(from);
-    assert_eq!(frames, ["SC 6 V", "FS", "SC 6 V", "FE", raised.as_str()]);
+    supply.h.hand_over_grid();
+    supply.h.ch.handle_tick(supply.h.now);
+    assert_eq!(supply.h.shedding_cap_ma(), Some(86));
+    supply.advance(3_000);
+    assert_eq!(supply.h.ctl.state, 0xFE);
+    supply.feed(40_000, 3_000);
+    assert!(supply.h.shedding_cap_ma().unwrap() <= 86);
+    tell(&mut supply.h, false);
+    supply.h.advance(1);
+    assert_eq!(supply.h.shedding_cap_ma(), Some(6_000));
+    let supply = supply.restarts_at_6_a(3_000, "old reading");
+    let frames = supply.frames();
+    assert_eq!(frames[..4], ["SC 6 V", "FS", "SC 6 V", "FE"]);
     // Both the dwell and the minimum off time.
-    let sent = |body| h.sent[h.index_of(from, body).unwrap()].at_ms;
-    assert!(sent("FE") >= on + 40_000 + DWELL_MS);
+    assert!(supply.sent("FE").unwrap() >= 40_000 + DWELL_MS);
+    assert!(supply.sent(frames[4]).unwrap() >= 40_000 + FILTER_MS);
+}
+
+/// The signal goes off after step 1, and a reading from before it arrives around that moment.
+#[test]
+fn scenario_old_reading_received_just_after_the_signal() {
+    for (off_ms, back_ms) in [(25_000, 30_000), (27_000, 30_000), (25_000, 40_000)] {
+        let mut supply = Supply::on(60);
+        supply.h.grid.as_mut().unwrap().settings.refresh_delay_s = 90;
+        for at in [25_000, 26_000, 27_000] {
+            supply.advance(at - supply.at());
+            if at == off_ms {
+                tell(&mut supply.h, false);
+            } else if at == 26_000 {
+                supply.read(9_060);
+            }
+        }
+        supply.advance(back_ms - 27_000);
+        assert_eq!(supply.h.ctl.state, 0xFE, "{off_ms}");
+        let supply = supply.restarts_at_6_a(1_700, "late reading");
+        let frames = supply.frames();
+        assert_eq!(frames[..4], ["SC 6 V", "FS", "SC 6 V", "FE"]);
+        assert!(supply.sent("FE").unwrap() >= back_ms + DWELL_MS);
+        assert!(supply.sent(frames[4]).unwrap() >= back_ms + FILTER_MS);
+    }
+}
+
+/// S9: whatever the filter, the relay closes at 6 A after every pause under the signal, at any
+/// moment of its end.
+#[test]
+fn scenario_restart_at_6_a_with_a_short_filter() {
+    for rise_filter_s in [0, 10, 30, 60] {
+        // No reading: the signal pauses the charge itself.
+        for off_ms in (40_000..46_000).step_by(375) {
+            let mut supply = Supply::on(rise_filter_s);
+            supply.advance(35_000);
+            assert_eq!(supply.h.ctl.state, 0xFE);
+            supply.feed(off_ms, 1_700);
+            tell(&mut supply.h, false);
+            supply.restarts_at_6_a(1_700, &format!("pause, {rise_filter_s} s, {off_ms}"));
+        }
+        // A reading pauses it, before or after step 1, and the signal ends at once or later.
+        for over_ms in [3_000, 14_000, 20_000] {
+            for off_ms in (over_ms + 250..over_ms + 8_000).step_by(375) {
+                let mut supply = Supply::on(rise_filter_s);
+                supply.feed(over_ms, 500);
+                supply.read(16_500);
+                supply.advance(250);
+                supply.feed(off_ms, 1_700);
+                tell(&mut supply.h, false);
+                let what = format!("reading at {over_ms}, {rise_filter_s} s, {off_ms}");
+                supply.restarts_at_6_a(1_700, &what);
+            }
+        }
+    }
+}
+
+/// The line loses the frames before the start, or the start itself.
+#[test]
+fn a_lost_frame_does_not_raise_the_restart() {
+    for lost in ["SC", "GS", "FE"] {
+        let mut supply = Supply::on(0);
+        supply.advance(35_000);
+        supply.feed(45_000, 1_700);
+        tell(&mut supply.h, false);
+        supply.feed(81_000, 1_700);
+        assert_eq!(supply.sent("FE"), None);
+        supply.h.ctl.override_next(lost, Override::Mute);
+        supply.restarts_at_6_a(1_700, lost);
+    }
 }
 
 /// S5: an input that never says on changes no frame, no cap and no status.

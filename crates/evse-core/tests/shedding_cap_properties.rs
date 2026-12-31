@@ -857,7 +857,9 @@ proptest! {
             match since {
                 Some(ms) if ms < filter_ms => prop_assert_eq!(t.cap, 0, "{:?}", t),
                 _ if !t.live && !t.min => prop_assert_eq!(t.cap, 0, "{:?}", t),
-                Some(ms) if ms < 2 * filter_ms => prop_assert_eq!(t.cap, 6_000, "{:?}", t),
+                Some(ms) if ms < filter_ms + filter_ms.max(40_000) => {
+                    prop_assert_eq!(t.cap, 6_000, "{:?}", t)
+                }
                 _ => prop_assert!(t.cap >= 6_000, "{t:?}"),
             }
         }

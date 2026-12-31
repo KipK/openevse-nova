@@ -55,6 +55,8 @@ pub enum Trip {
     Above(i64, u64),
     /// From `.0` to `.1` after the charge start, whatever the power is.
     During(u64, u64),
+    /// For `.0`, then not for `.1`, again and again from the charge start, whatever the power is.
+    Cycle(u64, u64),
 }
 
 #[derive(Clone, Debug)]
@@ -439,6 +441,7 @@ impl Sim {
         let on = match self.plant.trip {
             Trip::Never => return,
             Trip::During(from, to) => (from..to).contains(&at),
+            Trip::Cycle(on_ms, off_ms) => self.started.is_some() && at % (on_ms + off_ms) < on_ms,
             Trip::Above(over_w, stays_ms) => {
                 if self.grid_w() > over_w {
                     self.under_since = None;

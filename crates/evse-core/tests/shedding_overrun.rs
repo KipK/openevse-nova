@@ -644,7 +644,13 @@ fn scenario_measurements_stored_during_a_pause_by_the_signal() {
 /// The cap after a pause that ended at 0, with readings of 20 A of room since before.
 #[test]
 fn scenario_signal_goes_off_after_a_pause() {
-    for (rise_filter_s, wait_ms) in [(60, 60_000), (0, 7_000), (300, 300_000)] {
+    // The second time is the filter's, 40 s at least.
+    for (rise_filter_s, wait_ms, ease_ms) in [
+        (60, 60_000, 60_000),
+        (0, 7_000, 40_000),
+        (30, 30_000, 40_000),
+        (300, 300_000, 300_000),
+    ] {
         for fallback in [Fallback::Min, Fallback::Stop] {
             let mut run = Run::blind(settings(fallback, rise_filter_s), 15);
             run.all(30_000, |cap| cap <= 6_000);
@@ -657,8 +663,9 @@ fn scenario_signal_goes_off_after_a_pause() {
             run.stays(wait_ms, 6_000);
             assert!(!shown(&run.u));
             // From 6 A, the filter again, and then the room of 20 A.
-            run.feed(2 * wait_ms - STEP_MS, 4_400, |cap| cap == 6_000);
-            run.feed(3 * wait_ms + 10_000, 4_400, |cap| {
+            let end_ms = wait_ms + ease_ms;
+            run.feed(end_ms - STEP_MS, 4_400, |cap| cap == 6_000);
+            run.feed(end_ms + ease_ms + 10_000, 4_400, |cap| {
                 cap == 6_000 || cap == 20_000
             });
             run.is(20_000);
@@ -738,6 +745,86 @@ fn a_short_signal_during_the_wait_does_not_start_it_again() {
         }
         run.stays(end_ms + 30_000, 6_000);
     }
+}
+
+/// The delay of a signal that comes back counts from its receipt, even if a reading over the limit
+/// comes after it.
+#[test]
+fn a_reading_over_the_limit_does_not_put_off_the_next_wait() {
+    let mut run = Run::paused(settings(Fallback::Min, 60), 40_000);
+    run.stands();
+    run.stays(20_000, 0);
+    run.signal(true);
+    run.stays(28_000, 0);
+    // One reading after a silence: the meter is not live yet.
+    run.read(9_100);
+    run.stays(37_000, 0);
+    run.signal(false);
+    run.feed(96_750, 1_000, |cap| cap == 0);
+    run.stays(97_000, 6_000);
+}
+
+/// A signal that ended before step 1 leaves nothing to a stop that begins after it.
+#[test]
+fn a_stop_after_a_short_signal_restarts_as_without_it() {
+    let mut run = Run::settled(settings(Fallback::Min, 60), 15, 10_000, 9_000);
+    run.signal(true);
+    run.stays(10_000, 10_000);
+    run.signal(false);
+    run.stays(11_000, 10_000);
+    run.read(10_380);
+    run.is(4_000);
+    run.stays(20_000, 4_000);
+    run.read(9_000);
+    run.is(10_000);
+}
+
+/// Neither does a signal from before load shedding was disabled.
+#[test]
+fn load_shedding_off_ends_the_restart_at_6_a() {
+    let mut run = Run::paused(settings(Fallback::Min, 60), 40_000);
+    run.stands();
+    run.feed(59_750, 1_000, |cap| cap == 0);
+    run.stays(60_000, 6_000);
+    run.u.settings.enabled = false;
+    run.u.turn();
+    run.u.settings.enabled = true;
+    run.u.settle(&[(GridPower, 1_000)]);
+    run.read(10_380);
+    assert!(run.u.cap().unwrap() < 6_000);
+    run.stays(run.at() + 2_000, 0);
+    run.read(6_700);
+    run.is(10_000);
+}
+
+/// The pause comes from a retained reading, with the cap in force above 6 A.
+#[test]
+fn a_retained_pause_under_the_signal_restarts_at_6_a_too() {
+    for (signal, cap_ma) in [(true, 6_000), (false, 10_000)] {
+        let mut run = Run::settled(settings(Fallback::Min, 60), 15, 10_000, 9_000);
+        run.signal(signal);
+        run.u.retained(GridPower, 10_380);
+        run.all(5_000, |cap| cap == 4_000);
+        run.signal(false);
+        run.read(9_000);
+        run.is(cap_ma);
+    }
+}
+
+/// The settings are stored after step 1: a late reading, or the fallback `stop`, then pauses.
+#[test]
+fn a_store_after_step_1_keeps_the_restart_at_6_a() {
+    let mut run = Run::on(settings(Fallback::Stop, 60), 15);
+    run.all(15_000, |_| true);
+    run.u.rev += 1;
+    run.u.cells = Default::default();
+    run.stands();
+    run.stays(18_000, 0);
+    run.read(1_000);
+    run.stays(23_000, 0);
+    run.read(1_000);
+    run.is(6_000);
+    run.feed(82_750, 1_000, |cap| cap == 6_000);
 }
 
 #[test]
