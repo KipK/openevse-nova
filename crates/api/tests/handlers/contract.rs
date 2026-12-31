@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use api::console::Refusal;
 use api::controller::{ControllerView, Resource};
 use api::error::ApiError;
+use api::firmware_update::site::DownloadFailure;
 use api::render::{
     self, EmptyDoc, InstallerLimitsDoc, InstallerSystemDoc, LoginResult, RestartRequired, ERROR_BUF,
 };
@@ -155,6 +156,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("vehicle_connected", ApiError::VehicleConnected),
         ("controller_state_unknown", ApiError::ControllerStateUnknown),
         ("invalid_image", ApiError::InvalidImage { reason: "chip" }),
+        ("download_failed", DownloadFailure::NotPublished.into()),
         ("console_disabled", ApiError::ConsoleDisabled),
         // One code under two statuses: 409 on the console route, 503 on an energy import.
         ("link_not_ready", ApiError::LinkNotReady),
@@ -893,6 +895,15 @@ fn scenario_response_matches_the_contract_for_every_route() {
         "FirmwareAccepted",
         "route_firmware",
         &firmware,
+    );
+    let downloaded =
+        exchange(|b| api::firmware_update::render_accepted("nova-esp32", "0.0.0+v1.2.0", false, b));
+    done(
+        "POST",
+        "/api/v1/installer/firmware/download",
+        "FirmwareAccepted",
+        "route_firmware_download",
+        &downloaded,
     );
     // A foreign image: the same schema with `foreign` set.
     write(

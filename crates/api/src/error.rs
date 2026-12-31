@@ -6,6 +6,7 @@ use evse_core::constraints::Gates;
 use evse_core::measurement::RangeUnit;
 
 use crate::console::Refusal;
+use crate::firmware_update::site::DownloadFailure;
 use crate::lockout::Refused;
 
 /// A refused request: an HTTP status and a snake_case code, no human message.
@@ -67,7 +68,7 @@ pub enum ApiError {
     RangeOutOfRange { unit: RangeUnit, min: u32, max: u32 },
     /// 409: a session limit on a value of the car that is not available in its unit.
     VehicleValueUnavailable,
-    /// 409: a temporary limit needs the wall clock.
+    /// 409: a temporary limit, or a download, needs the wall clock.
     ClockNotSet,
     /// 409: mode Off.
     ModeOff,
@@ -121,8 +122,11 @@ pub enum ApiError {
     VehicleConnected,
     /// 409: the controller state is not known well enough (foreign image).
     ControllerStateUnknown,
-    /// 422: the image failed validation; `reason` is the parser's failing reason.
+    /// 422: the image failed validation; `reason` is the parser's failing reason, or `version` for a
+    /// downloaded image that is not the one asked for.
     InvalidImage { reason: &'static str },
+    /// 502: the published image could not be fetched (`m6-github-update`).
+    DownloadFailed { reason: DownloadFailure },
     /// 409: a console command while `rapi_console` is off.
     ConsoleDisabled,
     /// 409: a console command while the RAPI link is not synced.
@@ -225,6 +229,7 @@ impl ApiError {
             | Self::InvalidImage { .. } => 422,
             Self::LengthRequired => 411,
             Self::ImageTooLarge { .. } => 413,
+            Self::DownloadFailed { .. } => 502,
             Self::OutcomeUnknown | Self::StoredApplyPending | Self::SavePending => 504,
             Self::UpgradeRequired => 426,
             Self::LockedOut { .. } => 429,
@@ -290,6 +295,7 @@ impl ApiError {
             VehicleConnected => "vehicle_connected",
             ControllerStateUnknown => "controller_state_unknown",
             InvalidImage => "invalid_image",
+            DownloadFailed => "download_failed",
             ConsoleDisabled => "console_disabled",
             LinkNotReady => "link_not_ready",
             ImportNotAllowed => "import_not_allowed",

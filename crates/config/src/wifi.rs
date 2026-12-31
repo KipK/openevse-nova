@@ -57,8 +57,9 @@ pub const SETUP_RESTART_MS: u64 = 300_000;
 pub const AP_WINDOW_MS: u64 = 300_000;
 /// A request from the board that waited longer than this for the radio is dropped.
 pub const ACCESS_REQUEST_MAX_AGE_MS: u64 = 30_000;
-/// How often a window that ended under a hold is looked at again: a hold gives no event.
-const AP_WINDOW_HELD_RECHECK_MS: u64 = 1_000;
+/// How often a window that ended under a hold, or a restart due during an update, is looked at
+/// again: the end of either gives no event.
+const HELD_RECHECK_MS: u64 = 1_000;
 
 /// What the radio must be configured as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,7 +243,7 @@ impl WifiPolicy {
             return;
         }
         if self.held {
-            self.window_end_ms = Some(now_ms.saturating_add(AP_WINDOW_HELD_RECHECK_MS));
+            self.window_end_ms = Some(now_ms.saturating_add(HELD_RECHECK_MS));
             return;
         }
         self.window_end_ms = None;
@@ -310,9 +311,16 @@ impl WifiPolicy {
 
     /// A token once when the unattended restart is due at `now_ms`; the caller then requests it
     /// with `restart::request_unattended()` (not `request()`: design D6, S1). The
-    /// task asks only between joins, so a join running at the deadline delays it (R9).
-    pub fn take_restart_due(&mut self, now_ms: u64) -> Option<UnattendedRestart> {
+    /// task asks only between joins, so a join running at the deadline delays it (R9). `updating`: a
+    /// firmware update runs, by file or by download. The restart would cut it, so it is looked at
+    /// again a second later. A factory reset is not an update: one that stalls must not keep the
+    /// restart away.
+    pub fn take_restart_due(&mut self, now_ms: u64, updating: bool) -> Option<UnattendedRestart> {
         match self.restart_due_ms {
+            Some(due) if now_ms >= due && updating => {
+                self.restart_due_ms = Some(now_ms.saturating_add(HELD_RECHECK_MS));
+                None
+            }
             Some(due) if now_ms >= due => {
                 self.restart_due_ms = None;
                 Some(UnattendedRestart::new())

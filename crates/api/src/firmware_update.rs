@@ -1,4 +1,7 @@
-//! `POST /api/v1/installer/firmware` (OpenSpec change `m1-ota`, design D2, D4, D5): the body-less
+//! `POST /api/v1/installer/firmware`, and the download of a published version
+//! ([`admit_download`], change `m6-github-update`), which shares all that follows its request.
+//!
+//! The upload (OpenSpec change `m1-ota`, design D2, D4, D5): the body-less
 //! admission of an upload, the update latch with its `Switched` state, the foreign-image rule,
 //! and the wire types of the 202. Pure and sans-IO: the glue streams the body, owns the flash
 //! and the clocks, and passes plain figures in.
@@ -16,6 +19,10 @@
 //! 8. the step-up PIN: 401 `pin_required` (not counted), then the hash: 401 `wrong_pin`
 //!    (counted). On an open page it is not asked for, and `Nova-Installer-Pin` is not read
 //!    (`m3-settings-by-subject` D7).
+//!
+//! **A download** ([`admit_download`]) differs in steps 3 to 5: 400 (framing), 413 `body_too_large`,
+//! 415, then its body, 400 or 422. Its step 7 begins with 409 `clock_not_set`. The size of the image
+//! comes with the first answer of the site.
 //!
 //! A refusal at any step drops what the steps before it took: the lockout slot (uncounted), the
 //! update latch and the hub slot. [`Held::matched`] is the only way to an [`Upload`], and it
@@ -51,6 +58,7 @@ use rapi::link::{Health, Snapshot as LinkSnapshot};
 use serde::Serialize;
 
 use crate::auth::{Access, OpenPage};
+use crate::dto::DownloadRequest;
 use crate::error::ApiError;
 use crate::guard::{self, HostPolicy};
 use crate::installer_auth::{InstallerAuth, PinCheck};
@@ -58,12 +66,20 @@ use crate::lockout::PinMatched;
 use crate::queue::{HoldToken, Slots, Uploading};
 use crate::render::{self, BufferFull, Reply};
 use crate::reset::Restart;
+use crate::route;
 use crate::state::SNAPSHOT_MAX_AGE_MS;
 use crate::ws::{Client, Hub, Interface};
 
-/// The one route of this module.
+pub mod attempts;
+pub mod site;
+
+use site::Version;
+
+/// The image is the body.
 pub const PATH: &[u8] = b"/api/v1/installer/firmware";
-/// Who may call it: on a protected page, a session with the PIN again.
+/// The body names a published version, which Nova fetches.
+pub const DOWNLOAD_PATH: &[u8] = b"/api/v1/installer/firmware/download";
+/// Who may call them: on a protected page, a session with the PIN again.
 pub(crate) const ACCESS: Access = Access::pages(Pages::FIRMWARE);
 /// The only query parameter, and its only value (design D2).
 pub const CONFIRM_FOREIGN: &[u8] = b"confirm=foreign-image";
@@ -83,7 +99,7 @@ pub enum ContentLength {
     Bytes(u64),
 }
 
-/// The plain values of one upload request, taken by the glue before the body.
+/// The plain values of the request of an update, taken by the glue before the body.
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
     pub method: &'a [u8],
@@ -104,6 +120,18 @@ pub struct Request<'a> {
 pub struct Slot {
     pub offset: u32,
     pub size: u32,
+}
+
+impl Slot {
+    /// The announced size of an image, if the slot can hold it; else 413 with the size of the slot.
+    fn fits(&self, announced: u64) -> Result<u32, ApiError> {
+        u32::try_from(announced)
+            .ok()
+            .filter(|&total| total <= self.size)
+            .ok_or(ApiError::ImageTooLarge {
+                max_bytes: self.size,
+            })
+    }
 }
 
 /// The OTA state the `Marker` publishes once at boot (design D4); the HTTP task reads only this.
@@ -131,7 +159,7 @@ impl OtaState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heap {
     pub free_bytes: u32,
-    /// The work block plus the boxed upload future.
+    /// The work block plus the boxed upload future; for a download, the memory of its connection too.
     pub work_block_bytes: u32,
     /// `CACHE_HOT_RESERVE` + the hot cache lines + the cache slot table: what must remain
     /// unless the hold is proven.
@@ -324,7 +352,6 @@ pub struct Upload<'a> {
     _uploading: Uploading<'a>,
     guard: UpdateGuard<'a>,
     _slot: Client<'a>,
-    total_bytes: u32,
     target: Slot,
     foreign_confirmed: bool,
     slots: &'a Slots,
@@ -333,15 +360,16 @@ pub struct Upload<'a> {
 impl core::fmt::Debug for Upload<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Upload")
-            .field("total_bytes", &self.total_bytes)
+            .field("target", &self.target)
             .finish_non_exhaustive()
     }
 }
 
 impl<'a> Upload<'a> {
-    /// `Content-Length`: the image's size, within the target slot.
-    pub fn total_bytes(&self) -> u32 {
-        self.total_bytes
+    /// The size of the image as announced: the `Content-Length` of an upload, the total in the first
+    /// answer of a download. 413 `image_too_large` above the size of the target slot.
+    pub fn fits(&self, announced: u64) -> Result<u32, ApiError> {
+        self.target.fits(announced)
     }
 
     /// The slot to write.
@@ -433,13 +461,7 @@ pub fn admit<'a>(
     auth: &mut InstallerAuth,
     now_ms: u64,
 ) -> Result<(UploadCheck, Held<'a>), ApiError> {
-    guard::check_host_origin(policy, req.host, req.origin)?;
-    if req.path != PATH {
-        return Err(ApiError::NotFound);
-    }
-    if req.method != b"POST" {
-        return Err(ApiError::MethodNotAllowed);
-    }
+    check_target(policy, req, PATH)?;
     let length = match req.content_length {
         ContentLength::Malformed => return Err(ApiError::InvalidBody),
         ContentLength::Absent => return Err(ApiError::LengthRequired),
@@ -448,16 +470,70 @@ pub fn admit<'a>(
     let foreign_confirmed = parse_query(req.query)?;
     let ota = unit.ota.ok_or(ApiError::OtaUnavailable)?;
     if let Some(slot) = ota.usable_target() {
-        if length > u64::from(slot.size) {
-            return Err(ApiError::ImageTooLarge {
-                max_bytes: slot.size,
-            });
-        }
+        slot.fits(length)?;
     }
     check_octet_stream(req.content_type)?;
+    // The time is not needed: nothing is fetched.
+    authorise(req, unit, auth, now_ms, foreign_confirmed, true)
+}
+
+/// Admission of a download, on the whole request: `body` as read, or anything when the framing is
+/// [`ContentLength::Malformed`]. `clock_set`: the wall clock is, without which no certificate can be
+/// checked. The image is never a foreign one, whatever the query. Its size is not known yet: see
+/// [`Upload::fits`].
+pub fn admit_download<'a>(
+    policy: &HostPolicy,
+    req: &Request<'_>,
+    body: &[u8],
+    clock_set: bool,
+    unit: &Unit<'a, '_>,
+    auth: &mut InstallerAuth,
+    now_ms: u64,
+) -> Result<(Version, UploadCheck, Held<'a>), ApiError> {
+    check_target(policy, req, DOWNLOAD_PATH)?;
+    if req.content_length == ContentLength::Malformed {
+        return Err(ApiError::InvalidBody);
+    }
+    guard::check_body_len(body.len())?;
+    guard::check_content_type(req.content_type)?;
+    let asked: DownloadRequest = route::parse(body)?;
+    let version = Version::parse(asked.version.as_bytes()).ok_or(ApiError::InvalidField {
+        field: "version",
+        min: None,
+        max: None,
+    })?;
+    let (check, held) = authorise(req, unit, auth, now_ms, false, clock_set)?;
+    Ok((version, check, held))
+}
+
+/// Steps 1 and 2.
+fn check_target(policy: &HostPolicy, req: &Request<'_>, path: &[u8]) -> Result<(), ApiError> {
+    guard::check_host_origin(policy, req.host, req.origin)?;
+    if req.path != path {
+        return Err(ApiError::NotFound);
+    }
+    if req.method != b"POST" {
+        return Err(ApiError::MethodNotAllowed);
+    }
+    Ok(())
+}
+
+/// Steps 6 to 8, up to the hash of the PIN. One place for both routes, or the image would hold it
+/// twice.
+fn authorise<'a>(
+    req: &Request<'_>,
+    unit: &Unit<'a, '_>,
+    auth: &mut InstallerAuth,
+    now_ms: u64,
+    foreign_confirmed: bool,
+    clock_set: bool,
+) -> Result<(UploadCheck, Held<'a>), ApiError> {
     let (check, admitted) =
         auth.begin_firmware_update(req.authorization, req.installer_pin, now_ms, || {
-            admission(unit, &ota, length, foreign_confirmed, now_ms)
+            if !clock_set {
+                return Err(ApiError::ClockNotSet);
+            }
+            admission(unit, foreign_confirmed, now_ms)
         })?;
     Ok((check, Held(admitted)))
 }
@@ -466,11 +542,10 @@ pub fn admit<'a>(
 /// are released by their drop on a refusal further down.
 fn admission<'a>(
     unit: &Unit<'a, '_>,
-    ota: &OtaState,
-    length: u64,
     foreign_confirmed: bool,
     now_ms: u64,
 ) -> Result<Upload<'a>, ApiError> {
+    let ota = unit.ota.ok_or(ApiError::OtaUnavailable)?;
     let target = match ota.usable_target() {
         Some(t) if !unit.storage_read_only => t,
         _ => return Err(ApiError::OtaUnavailable),
@@ -495,8 +570,6 @@ fn admission<'a>(
         _uploading: uploading,
         guard,
         _slot: slot,
-        // The length passed the 413 check against a `u32` size.
-        total_bytes: u32::try_from(length).map_err(|_| ApiError::OtaUnavailable)?,
         target,
         foreign_confirmed,
         slots: unit.slots,

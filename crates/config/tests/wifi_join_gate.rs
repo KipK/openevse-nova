@@ -295,7 +295,7 @@ fn scenario_station_side_join_needs_no_restart() {
     assert!(p.station_up());
     assert_eq!(p.radio(), Radio::StationOnly);
     assert_eq!(p.restart_due_ms(), None);
-    assert!(p.take_restart_due(u64::MAX).is_none());
+    assert!(p.take_restart_due(u64::MAX, false).is_none());
 }
 
 #[test]
@@ -343,10 +343,15 @@ fn scenario_failed_join_of_a_station_that_was_up() {
 fn scenario_nobody_finishes_the_setup() {
     let mut p = up_policy(false, true);
     p.setup_joined(1_000);
-    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS - 1).is_none());
-    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS).is_some());
+    assert!(p
+        .take_restart_due(1_000 + SETUP_RESTART_MS - 1, false)
+        .is_none());
+    assert!(p
+        .take_restart_due(1_000 + SETUP_RESTART_MS, false)
+        .is_some());
     assert!(
-        p.take_restart_due(1_000 + SETUP_RESTART_MS + 1).is_none(),
+        p.take_restart_due(1_000 + SETUP_RESTART_MS + 1, false)
+            .is_none(),
         "only once"
     );
     assert_eq!(p.restart_due_ms(), None);
@@ -358,10 +363,46 @@ fn scenario_restart_requested_earlier() {
     p.setup_joined(0);
     // The installer's restart at 40 s: the timed one is gone.
     p.restart_requested();
-    assert!(p.take_restart_due(SETUP_RESTART_MS).is_none());
+    assert!(p.take_restart_due(SETUP_RESTART_MS, false).is_none());
     // The deadline is RAM: a fresh policy after the restart has none.
     let fresh = WifiPolicy::new(0, true);
     assert_eq!(fresh.restart_due_ms(), None);
+}
+
+#[test]
+fn scenario_update_running_at_the_deadline() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(0);
+    // The update runs from 200 s to 420.5 s: looked at every second meanwhile, never let through.
+    let ends = 420_500;
+    let mut now = SETUP_RESTART_MS;
+    while now < ends {
+        assert!(p.take_restart_due(now, true).is_none());
+        assert_eq!(p.next_deadline_ms(), Some(now + 1_000));
+        now += 1_000;
+    }
+    // It failed: the restart is asked for within 2 s, once.
+    assert!(now - ends < 2_000);
+    assert!(p.take_restart_due(now, false).is_some());
+    assert!(p.take_restart_due(now + 1_000, false).is_none());
+    assert_eq!(p.restart_due_ms(), None);
+}
+
+#[test]
+fn a_restart_asked_after_the_switch_replaces_the_one_that_waits() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(0);
+    assert!(p.take_restart_due(SETUP_RESTART_MS, true).is_none());
+    p.restart_requested();
+    assert!(p.take_restart_due(u64::MAX, false).is_none());
+}
+
+#[test]
+fn an_update_before_the_deadline_does_not_move_it() {
+    let mut p = up_policy(false, true);
+    p.setup_joined(0);
+    assert!(p.take_restart_due(SETUP_RESTART_MS - 1, true).is_none());
+    assert_eq!(p.restart_due_ms(), Some(SETUP_RESTART_MS));
 }
 
 #[test]
@@ -424,7 +465,7 @@ proptest! {
         let mut now = 0;
         for gap in &joins {
             now += gap;
-            if p.take_restart_due(now).is_some() { prop_assert!(ap); }
+            if p.take_restart_due(now, false).is_some() { prop_assert!(ap); }
             p.join_succeeded(now);
             if ap {
                 prop_assert_eq!(p.restart_due_ms(), Some(now + SETUP_RESTART_MS));
@@ -433,10 +474,10 @@ proptest! {
             }
         }
         if ap {
-            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS - 1).is_none());
-            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS).is_some());
+            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS - 1, false).is_none());
+            prop_assert!(p.take_restart_due(now + SETUP_RESTART_MS, false).is_some());
         }
-        prop_assert!(p.take_restart_due(u64::MAX).is_none());
+        prop_assert!(p.take_restart_due(u64::MAX, false).is_none());
     }
 }
 
@@ -509,7 +550,9 @@ fn the_restart_deadline_wakes_the_task() {
     assert_eq!(p.next_deadline_ms(), None);
     p.setup_joined(1_000);
     assert_eq!(p.next_deadline_ms(), Some(1_000 + SETUP_RESTART_MS));
-    assert!(p.take_restart_due(1_000 + SETUP_RESTART_MS).is_some());
+    assert!(p
+        .take_restart_due(1_000 + SETUP_RESTART_MS, false)
+        .is_some());
     assert_eq!(p.next_deadline_ms(), None);
 }
 
@@ -544,8 +587,8 @@ fn the_setup_restart_delay_override() {
     p.set_setup_restart_ms(10_000);
     p.join_succeeded(1_000);
     assert_eq!(p.restart_due_ms(), Some(11_000));
-    assert!(p.take_restart_due(10_999).is_none());
-    assert!(p.take_restart_due(11_000).is_some());
+    assert!(p.take_restart_due(10_999, false).is_none());
+    assert!(p.take_restart_due(11_000, false).is_some());
     p.set_setup_restart_ms(u64::MAX);
     p.join_succeeded(20_000);
     assert_eq!(p.restart_due_ms(), Some(20_000 + SETUP_RESTART_MS));

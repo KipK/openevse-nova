@@ -650,11 +650,12 @@ pub async fn wifi_task(mut controller: WifiController<'static>, sta: Option<Stac
             rssi_due_ms = 0;
         }
         // The timed restart after a setup join (D6), only here, between joins (R9): a join running
-        // at the deadline delays it until it ends. Any restart already requested makes it moot.
+        // at the deadline delays it until it ends, and so does an update. Any restart already requested
+        // makes it moot.
         if restart::requested() {
             policy.restart_requested();
         }
-        if let Some(token) = policy.take_restart_due(now_ms()) {
+        if let Some(token) = policy.take_restart_due(now_ms(), SLOTS.is_updating()) {
             info!("wifi: setup restart due, the access point stops with it");
             restart::request_unattended(token);
         }

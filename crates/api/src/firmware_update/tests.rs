@@ -199,7 +199,7 @@ fn scenario_upload_after_the_image_was_marked_valid() {
     let st = Statics::new();
     let unit = st.unit();
     let upload = s.upload(&c.request(935_312), &unit).expect("accepted");
-    assert_eq!(upload.total_bytes(), 935_312);
+    assert_eq!(upload.fits(935_312), Ok(935_312));
     assert_eq!(upload.target().size, SLOT_4MB);
     assert!(!upload.foreign_confirmed());
     assert_eq!(st.hub.clients(), 1, "the upload holds a hub slot");
@@ -279,7 +279,7 @@ fn scenario_same_image_on_a_16mb_layout() {
     let mut unit = st.unit();
     unit.ota = Some(ota(SLOT_16MB, 16 * 1024 * 1024));
     let upload = s.upload(&c.request(2_026_720), &unit).expect("size passes");
-    assert_eq!(upload.total_bytes(), 2_026_720);
+    assert_eq!(upload.fits(2_026_720), Ok(2_026_720));
 }
 
 #[test]
@@ -477,8 +477,9 @@ fn scenario_image_larger_than_free_ram() {
     let mut unit = st.unit();
     unit.ota = Some(ota(SLOT_16MB, 16 * 1024 * 1024));
     let upload = s.upload(&c.request(1_848_192), &unit).unwrap();
-    assert_eq!(upload.total_bytes(), 1_848_192);
-    assert!(u64::from(upload.total_bytes()) > u64::from(unit.heap.free_bytes));
+    let total_bytes = upload.fits(1_848_192).unwrap();
+    assert_eq!(total_bytes, 1_848_192);
+    assert!(total_bytes > unit.heap.free_bytes);
 }
 
 #[test]
@@ -929,7 +930,7 @@ fn scenario_second_client_watches_an_update() {
     // What the firmware's progress statics give the renderer (`ota::progress`).
     let progress = FirmwareProgress {
         received_bytes: 400_000,
-        total_bytes: upload.total_bytes(),
+        total_bytes: upload.fits(935_312).unwrap(),
     };
     let json = state_json(&idle_snapshot(0), &context(Some(progress)));
     assert!(
@@ -2092,5 +2093,296 @@ mod update_hold {
         // The same heap with a proven hold passes the decisive check.
         let proven = state_echoing(Some((7, 1000)), Some(1500));
         assert!(unit.heap.allows(proof(&proven.state, 7)));
+    }
+}
+
+/// Change `m6-github-update`: the admission of a download.
+mod download {
+    use super::*;
+
+    const BODY: &[u8] = br#"{"version":"v1.2.0"}"#;
+
+    fn download<'a>(token: Option<&'a [u8]>, pin: Option<&'a [u8]>) -> Request<'a> {
+        Request {
+            path: DOWNLOAD_PATH,
+            content_type: Some(b"application/json"),
+            ..request(token, pin, BODY.len() as u64)
+        }
+    }
+
+    fn admit_with<'a>(
+        s: &mut Session,
+        req: &Request<'_>,
+        body: &[u8],
+        clock_set: bool,
+        unit: &Unit<'a, '_>,
+    ) -> Result<(Version, UploadCheck, Held<'a>), ApiError> {
+        let now_ms = s.rig.now_ms;
+        admit_download(&POLICY, req, body, clock_set, unit, &mut s.rig.auth, now_ms)
+    }
+
+    fn refused(s: &mut Session, req: &Request<'_>, body: &[u8], unit: &Unit<'_, '_>) -> ApiError {
+        admit_with(s, req, body, true, unit).map(drop).unwrap_err()
+    }
+
+    /// The refusals of the scenarios that need no more than the request.
+    const NOT_A_VERSION: ApiError = ApiError::InvalidField {
+        field: "version",
+        min: None,
+        max: None,
+    };
+
+    #[test]
+    fn a_download_takes_the_hold_of_an_upload_and_never_a_foreign_image() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let mut req = download(Some(&c.token), Some(&c.pin));
+        req.query = CONFIRM_FOREIGN;
+        let (version, check, held) = admit_with(&mut s, &req, BODY, true, &unit).unwrap();
+        assert_eq!(Some(version), Version::parse(b"v1.2.0"));
+        let upload = s.checked(check, held, None, 7).unwrap();
+        assert!(!upload.foreign_confirmed());
+        assert_eq!(upload.target().size, SLOT_4MB);
+        assert_eq!(st.slots.update_hold(), 7);
+        assert!(st.slots.is_updating());
+        drop(upload);
+        assert_eq!(st.slots.update_hold(), 0);
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn scenario_without_a_session() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let req = download(None, Some(&c.pin));
+        assert_eq!(
+            refused(&mut s, &req, BODY, &st.unit()),
+            ApiError::Unauthorized
+        );
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn a_download_asks_for_the_pin_again() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let req = download(Some(&c.token), None);
+        assert_eq!(refused(&mut s, &req, BODY, &unit), ApiError::PinRequired);
+        let wrong = b64(b"000000");
+        let req = download(Some(&c.token), Some(&wrong));
+        let (_, check, held) = admit_with(&mut s, &req, BODY, true, &unit).unwrap();
+        let checked = s.checked(check, held, None, 1);
+        assert_eq!(checked.map(drop), Err(ApiError::WrongPin));
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn an_open_firmware_page_downloads_without_the_password() {
+        let mut s = open_firmware_page();
+        let st = Statics::new();
+        let unit = st.unit();
+        let req = download(None, None);
+        let no_clock = admit_with(&mut s, &req, BODY, false, &unit);
+        assert_eq!(no_clock.map(drop).unwrap_err(), ApiError::ClockNotSet);
+        assert_nothing_held(&st);
+        let (_, check, _held) = admit_with(&mut s, &req, BODY, true, &unit).unwrap();
+        assert!(matches!(check, UploadCheck::Open(_)));
+    }
+
+    #[test]
+    fn scenario_unknown_member() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let req = download(Some(&c.token), Some(&c.pin));
+        for body in [
+            &br#"{"version":"v1.2.0","url":"https://example.org/a.bin"}"#[..],
+            br#"{"url":"https://example.org/a.bin"}"#,
+            br#"{"version":120}"#,
+            b"{}",
+            b"",
+        ] {
+            assert_eq!(
+                refused(&mut s, &req, body, &st.unit()),
+                ApiError::InvalidBody
+            );
+        }
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn scenario_address_in_the_request() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let req = download(Some(&c.token), Some(&c.pin));
+        for text in ["https://example.org/a.bin", "../v1.2.0", "latest", ""] {
+            let body = format!(r#"{{"version":"{text}"}}"#);
+            assert_eq!(
+                refused(&mut s, &req, body.as_bytes(), &st.unit()),
+                NOT_A_VERSION
+            );
+        }
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn scenario_no_clock() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let req = download(Some(&c.token), Some(&c.pin));
+        let admitted = admit_with(&mut s, &req, BODY, false, &st.unit());
+        assert_eq!(admitted.map(drop).unwrap_err(), ApiError::ClockNotSet);
+        assert!(!st.slots.is_updating());
+        assert_nothing_held(&st);
+        // The check of the password that it had started is given back.
+        assert!(admit_with(&mut s, &req, BODY, true, &st.unit()).is_ok());
+    }
+
+    /// The figures of design D5: the connection takes 10,240 B more than an upload.
+    #[test]
+    fn scenario_memory_short() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let mut unit = st.unit();
+        unit.heap.work_block_bytes += 10_240;
+        unit.heap.free_bytes = unit.heap.work_block_bytes + unit.heap.reserve_held_bytes - 1;
+        let req = download(Some(&c.token), Some(&c.pin));
+        assert_eq!(refused(&mut s, &req, BODY, &unit), ApiError::Busy);
+        assert_nothing_held(&st);
+        unit.heap.free_bytes += 1;
+        assert!(admit_with(&mut s, &req, BODY, true, &unit).is_ok());
+    }
+
+    #[test]
+    fn scenario_upload_at_the_same_time() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let req = download(Some(&c.token), Some(&c.pin));
+        let (_, check, held) = admit_with(&mut s, &req, BODY, true, &unit).unwrap();
+        let running = s.checked(check, held, None, 1).unwrap();
+        assert_eq!(
+            s.refused(&c.request(935_312), &unit),
+            ApiError::UpdateInProgress
+        );
+        assert_eq!(
+            refused(&mut s, &req, BODY, &unit),
+            ApiError::UpdateInProgress
+        );
+        assert_eq!(st.slots.update_hold(), 1, "the download goes on");
+        drop(running);
+    }
+
+    #[test]
+    fn scenario_charge_in_progress() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let mut charging = idle_snapshot(1_000);
+        charging.state.link = evse_core::charger::LinkStatus::Up;
+        charging.state.status = evse_core::charger::ChargeStatus::Charging;
+        let mut unit = st.unit();
+        unit.charger = Some(ChargerView {
+            state: &charging.state,
+            read_at_ms: 1_000,
+            now_ms: 1_000,
+        });
+        let req = download(Some(&c.token), Some(&c.pin));
+        assert_eq!(
+            refused(&mut s, &req, BODY, &unit),
+            ApiError::ChargeInProgress
+        );
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn scenario_download_larger_than_the_slot() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let req = download(Some(&c.token), Some(&c.pin));
+        let (_, check, held) = admit_with(&mut s, &req, BODY, true, &unit).unwrap();
+        let upload = s.checked(check, held, None, 1).unwrap();
+        let too_large = Err(ApiError::ImageTooLarge {
+            max_bytes: 1_966_080,
+        });
+        assert_eq!(upload.fits(2_026_720), too_large);
+        assert_eq!(upload.fits(u64::from(SLOT_4MB) + 1), too_large);
+        // Not cut to 32 bits.
+        assert_eq!(upload.fits((1 << 32) + 100), too_large);
+        assert_eq!(upload.fits(u64::from(SLOT_4MB)), Ok(SLOT_4MB));
+        drop(upload);
+        assert_eq!(st.slots.update_hold(), 0);
+    }
+
+    /// Everything wrong at once, then one cause less at a time.
+    #[test]
+    fn the_refusals_come_in_the_order_of_the_design() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let mut unit = st.unit();
+        unit.ota = None;
+        let mut req = download(None, None);
+        req.origin = Some(b"http://evil.example");
+        req.path = PATH;
+        req.method = b"GET";
+        req.content_length = ContentLength::Malformed;
+        req.content_type = Some(b"text/plain");
+        let too_long = [b' '; guard::MAX_BODY + 1];
+        let address = br#"{"version":"https://example.org/a.bin"}"#;
+
+        assert_eq!(
+            refused(&mut s, &req, &too_long, &unit),
+            ApiError::OriginRejected
+        );
+        req.origin = None;
+        assert_eq!(refused(&mut s, &req, &too_long, &unit), ApiError::NotFound);
+        req.path = DOWNLOAD_PATH;
+        assert_eq!(
+            refused(&mut s, &req, &too_long, &unit),
+            ApiError::MethodNotAllowed
+        );
+        req.method = b"POST";
+        assert_eq!(
+            refused(&mut s, &req, &too_long, &unit),
+            ApiError::InvalidBody
+        );
+        req.content_length = ContentLength::Bytes(too_long.len() as u64);
+        assert_eq!(
+            refused(&mut s, &req, &too_long, &unit),
+            ApiError::BodyTooLarge
+        );
+        assert_eq!(
+            refused(&mut s, &req, address, &unit),
+            ApiError::UnsupportedMediaType
+        );
+        req.content_type = Some(b"application/json");
+        assert_eq!(refused(&mut s, &req, address, &unit), NOT_A_VERSION);
+        let no_session = admit_with(&mut s, &req, BODY, false, &unit);
+        assert_eq!(no_session.map(drop).unwrap_err(), ApiError::Unauthorized);
+        req.authorization = Some(&c.token);
+        let no_clock = admit_with(&mut s, &req, BODY, false, &unit);
+        assert_eq!(no_clock.map(drop).unwrap_err(), ApiError::ClockNotSet);
+        assert_eq!(refused(&mut s, &req, BODY, &unit), ApiError::OtaUnavailable);
+        unit.ota = Some(ota_4mb());
+        assert_eq!(refused(&mut s, &req, BODY, &unit), ApiError::PinRequired);
+        assert_nothing_held(&st);
+    }
+
+    #[test]
+    fn a_running_update_is_told_from_a_factory_reset() {
+        let (mut s, c) = Session::new();
+        let st = Statics::new();
+        let unit = st.unit();
+        let off = evse_core::charger::Command::SetMode(evse_core::charger::Mode::Off);
+        let reset = st.slots.submit_exclusive(off, 0).unwrap();
+        assert!(st.slots.is_held() && !st.slots.is_updating());
+        drop(reset);
+        // A foreign image too, which takes no hold; then from the switch to the restart.
+        let upload = s.upload(&foreign(c.request(935_312)), &unit).unwrap();
+        assert!(st.slots.is_updating());
+        let restart = upload.switch(false, 0).unwrap().switched();
+        assert!(st.slots.is_updating());
+        drop(restart);
     }
 }

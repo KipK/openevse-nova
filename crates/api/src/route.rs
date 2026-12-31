@@ -235,8 +235,8 @@ const fn needs(pages: Pages) -> Option<Access> {
 }
 
 /// Every method and path of the API, with who may call it: the only place they are named, but for
-/// what the glue looks for itself: [`EVENTS_PATH`], [`firmware_update::PATH`] and
-/// [`crate::input_report::PATHS`].
+/// what the glue looks for itself: [`EVENTS_PATH`], [`firmware_update::PATH`],
+/// [`firmware_update::DOWNLOAD_PATH`] and [`crate::input_report::PATHS`].
 const ENDPOINTS: &[Endpoint] = &[
     // Open on the LAN: no constructor. The write of the schedule is not (its page can be closed).
     get(b"/api/v1/state", OPEN, |_, _| Ok(Call::GetState)),
@@ -535,6 +535,12 @@ const ENDPOINTS: &[Endpoint] = &[
     // access. The row makes a wrong method 405.
     post(
         firmware_update::PATH,
+        Some(firmware_update::ACCESS),
+        |_, _| Err(ApiError::NotFound),
+    ),
+    // The same for `firmware_update::admit_download`.
+    post(
+        firmware_update::DOWNLOAD_PATH,
         Some(firmware_update::ACCESS),
         |_, _| Err(ApiError::NotFound),
     ),

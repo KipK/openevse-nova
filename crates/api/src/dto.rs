@@ -540,6 +540,12 @@ body! {
         pub current_pin: Text<32>,
     }
 
+    /// `POST installer/firmware/download`. Room for more than a version, so that an address in its
+    /// place is a 422 that names the field.
+    pub struct DownloadRequest {
+        pub version: Text<64>,
+    }
+
     /// `PUT installer/console`: the runtime-only `rapi_console` option.
     pub struct ConsoleToggle {
         pub rapi_console: bool,

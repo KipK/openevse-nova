@@ -136,8 +136,9 @@ const ROUTES: &[Row] = &[
     ("GET", "/api/v1/installer/controller/display", "", None, "GetController"),
     ("PUT", "/api/v1/installer/controller/display", "{}", None, "ChangeController"),
     ("POST", "/api/v1/installer/controller/restart", "{}", None, "ChangeController"),
-    // The upload streams its body and never comes through `dispatch`: only its 405 matters.
+    // An update never comes through `dispatch`: only its 405 matters.
     ("POST", "/api/v1/installer/firmware", "{}", None, "404 not_found"),
+    ("POST", "/api/v1/installer/firmware/download", "{}", None, "404 not_found"),
 ];
 
 /// The name of a call, taken from its `Debug`, without the group around it nor the access beside it. A

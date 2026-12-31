@@ -109,6 +109,12 @@ impl Slots {
         self.with_table(|t| t.holds_installer())
     }
 
+    /// A firmware update runs, by file or by download, or has switched and waits for its restart.
+    /// Not a factory reset, unlike [`Slots::is_held`].
+    pub fn is_updating(&self) -> bool {
+        self.with_table(|t| t.uploading || t.switched)
+    }
+
     /// Handler, before it takes a grant: why a command asked at `now_ms` cannot go. `synced`: the
     /// link, as last published. A link that is not synced is said first, so that a controller that
     /// restarts again and again does not answer `Busy` for good; but the command that waits for it

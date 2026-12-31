@@ -282,7 +282,11 @@ async fn receive<R: Read>(
     };
     // Core 1 applies the hold at once, not at its next deadline.
     CORE1_WAKE.signal(());
-    let total = upload.total_bytes();
+    let ContentLength::Bytes(length) = content_length else {
+        // Not reachable: the admission took a length only.
+        return Err(ApiError::LengthRequired);
+    };
+    let total = upload.fits(length)?;
     let target = upload.target();
     // Design D7: with the proof the held reserve, else the full one. A foreign-confirmed upload
     // took no hold: nothing to prove, the full reserve.

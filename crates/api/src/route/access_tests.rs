@@ -60,6 +60,7 @@ const WHO: &[(&str, &str, Who)] = &[
     ("POST", "/api/v1/installer/energy/import", Some(&["energy"])),
     ("POST", "/api/v1/installer/energy/reset", Some(&["energy"])),
     ("POST", "/api/v1/installer/firmware", Some(&["firmware"])),
+    ("POST", "/api/v1/installer/firmware/download", Some(&["firmware"])),
     ("POST", "/api/v1/installer/restart", Some(&["network", "firmware"])),
     ("GET", "/api/v1/installer/controller/calibration", Some(&["energy"])),
     ("PUT", "/api/v1/installer/controller/calibration", Some(&["energy"])),
@@ -104,7 +105,10 @@ const WHO: &[(&str, &str, Who)] = &[
 const LOGIN: &str = "/api/v1/auth/login";
 const REPORTS: [&str; 2] = ["/api/v1/inputs/measurements", "/api/v1/inputs/vehicle"];
 const PIN_CHANGE: &str = "/api/v1/auth/pin";
-const UPLOAD: &str = "/api/v1/installer/firmware";
+const UPDATES: [&str; 2] = [
+    "/api/v1/installer/firmware",
+    "/api/v1/installer/firmware/download",
+];
 
 fn row(endpoint: &Endpoint) -> (&'static str, &'static str) {
     let text = |bytes| core::str::from_utf8(bytes).unwrap();
@@ -215,7 +219,7 @@ fn refusal(
     path: &str,
     authorization: Option<&[u8]>,
 ) -> Option<ApiError> {
-    let outcome = if path == UPLOAD {
+    let outcome = if UPDATES.contains(&path) {
         let now_ms = rig.now_ms;
         rig.auth
             .begin_firmware_update(authorization, None, now_ms, || Ok(()))
@@ -272,8 +276,8 @@ fn expected(path: &str, who: Who, unit: Unit, open: &[&str], header: Header) -> 
     }
     match header {
         _ if without_password.is_some() => without_password,
-        // A session alone does not start an upload.
-        Header::LiveSession if path == UPLOAD => Some(ApiError::PinRequired),
+        // A session alone does not start an update.
+        Header::LiveSession if UPDATES.contains(&path) => Some(ApiError::PinRequired),
         Header::LiveSession => None,
         _ => Some(ApiError::Unauthorized),
     }
@@ -472,7 +476,7 @@ fn every_route_refuses_other_web_sites_before_its_body() {
 fn a_body_is_closed_exactly_where_access_is_checked() {
     for endpoint in ENDPOINTS {
         let (method, path) = row(endpoint);
-        if path == UPLOAD {
+        if UPDATES.contains(&path) {
             continue;
         }
         let call = format!("{:?}", dispatch(&POLICY, &request(method, path, None)));

@@ -120,7 +120,7 @@ info:
       | `mqtt` | `installer/mqtt`; `GET installer/measurements` |
       | `measurements` | `installer/measurements`; `GET installer/solar`, `GET installer/shedding` |
       | `energy` | `installer/energy`, `energy/import`, `energy/reset`, `controller/calibration` |
-      | `firmware` | `installer/firmware`, `restart`, `controller/restart` |
+      | `firmware` | `installer/firmware`, `firmware/download`, `restart`, `controller/restart` |
       | `display` (the page Light and screen) | `installer/led`, `installer/display-text`, `controller/display` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
@@ -6096,6 +6096,200 @@ paths:
                   value:
                     error:
                       code: too_many_clients
+  /api/v1/installer/firmware/download:
+    post:
+      tags: [installer]
+      operationId: downloadFirmware
+      summary: Replace the running firmware by a published version
+      description: |
+        Nova fetches the image of a published version for its own chip from the project's site
+        (`https://kipk.github.io/openevse-nova/`), over a verified TLS connection, then goes on as after
+        an upload: same checks, same pause of the charger (gate `firmware_update`), same switch and
+        restart. The request names a version, never an address. The image must be Nova's and carry
+        that version: a foreign image is never installed.
+
+        Access is that of `POST /api/v1/installer/firmware`: neither a session nor the PIN while the page
+        `firmware` is open, otherwise an installer session and the PIN in `Nova-Installer-Pin`.
+
+        **Precedence of refusals**: 403; 404, 405; 400 (framing), 413 `body_too_large`, 415; 400 or 422
+        for the body; then, unless the page is open, access control (409 PIN state, 401 session,
+        429 lockout); 409 `clock_not_set`; then the admission checks, the PIN and the image, as for an
+        upload.
+
+        The answer comes at the end of the update, up to 5 minutes later. The update goes on without the
+        client: follow the gate `firmware_update`, then `firmware_update` in
+        `GET /api/v1/state` once the size is known, then `build` in `GET /api/v1/info`.
+      security:
+        - {}
+        - bearerAuth: []
+      parameters:
+        - name: Nova-Installer-Pin
+          in: header
+          required: false
+          description: |
+            Required, and read, only while the page `firmware` is not open.
+            Base64 (standard alphabet, padded, at most 44 characters) of the installer PIN bytes.
+          schema:
+            type: string
+            maxLength: 44
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FirmwareDownload"
+            examples:
+              version:
+                summary: A published version
+                value:
+                  version: v1.2.0
+      responses:
+        "202":
+          description: The image was fetched, written, validated and switched to; the unit restarts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareAccepted"
+              examples:
+                published:
+                  summary: "The version asked for, after the `+`"
+                  value:
+                    project: nova-esp32
+                    version: 0.0.0+v1.2.0
+                    foreign: false
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "401":
+          description: |
+            No valid session (`unauthorized`); no usable `Nova-Installer-Pin` header
+            (`pin_required`, not counted); a wrong PIN (`wrong_pin`, counted toward the lockout).
+          headers:
+            WWW-Authenticate:
+              $ref: "#/components/headers/WWW-Authenticate"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorUnauthorized"
+                  - $ref: "#/components/schemas/ErrorPinRequired"
+                  - $ref: "#/components/schemas/ErrorWrongPin"
+              examples:
+                unauthorized:
+                  summary: "Without a session"
+                  value:
+                    error:
+                      code: unauthorized
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          description: |
+            `clock_not_set`: Nova does not know the time, so it cannot check the certificate of the
+            site; nothing is started. The others as for an upload. Nothing written.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorPinNotSet"
+                  - $ref: "#/components/schemas/ErrorRecoveryRequired"
+                  - $ref: "#/components/schemas/ErrorClockNotSet"
+                  - $ref: "#/components/schemas/ErrorOtaUnavailable"
+                  - $ref: "#/components/schemas/ErrorUpdateInProgress"
+                  - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+                  - $ref: "#/components/schemas/ErrorChargeInProgress"
+              examples:
+                no_clock:
+                  summary: "No clock"
+                  value:
+                    error:
+                      code: clock_not_set
+                charge_in_progress:
+                  summary: "Charge in progress"
+                  value:
+                    error:
+                      code: charge_in_progress
+        "413":
+          description: |
+            `body_too_large`: the request. `image_too_large`: the image is larger than the target slot
+            (`max_bytes`). Nothing written.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorBodyTooLarge"
+                  - $ref: "#/components/schemas/ErrorImageTooLarge"
+              examples:
+                too_large:
+                  summary: "Download larger than the slot"
+                  value:
+                    error:
+                      code: image_too_large
+                      max_bytes: 1966080
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: |
+            `invalid_field`: `version` is not of the form `vX.Y.Z`; nothing is started.
+            `invalid_image`: the image failed validation (`reason` names the check, `version` for another
+            version or project than the one asked for). `otadata` is unchanged.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorInvalidField"
+                  - $ref: "#/components/schemas/ErrorInvalidImage"
+              examples:
+                address:
+                  summary: "Address in the request"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: version
+                other_version:
+                  summary: "Another version at the address"
+                  value:
+                    error:
+                      code: invalid_image
+                      reason: version
+        "429":
+          $ref: "#/components/responses/LockedOut"
+        "502":
+          description: The image could not be fetched. The boot slot is not switched, the running version goes on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorDownloadFailed"
+              examples:
+                not_published:
+                  summary: "Version not published"
+                  value:
+                    error:
+                      code: download_failed
+                      reason: not_published
+                no_internet:
+                  summary: "Charger without Internet"
+                  value:
+                    error:
+                      code: download_failed
+                      reason: dns
+        "503":
+          description: |
+            Nothing switched. `busy`: as for an upload, or no memory for the encrypted connection, or a
+            restart or a factory reset was asked during the download.
+            `too_many_clients`: the long-lived connection slots are taken. `storage_error`: a flash
+            error or a sector that read back different; `otadata` is unchanged.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorBusy"
+                  - $ref: "#/components/schemas/ErrorTooManyClients"
+                  - $ref: "#/components/schemas/ErrorStorageError"
+              examples:
+                busy:
+                  summary: "Memory short"
+                  value:
+                    error:
+                      code: busy
 components:
   securitySchemes:
     bearerAuth:
@@ -9121,7 +9315,17 @@ components:
           type: integer
           minimum: 0
           maximum: 4294967295
-          description: The upload's `Content-Length`.
+          description: The size of the image; the `Content-Length` of an upload, or the total of the first `Content-Range` of a download.
+    FirmwareDownload:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version:
+          type: string
+          maxLength: 64
+          pattern: "^v(0|[1-9][0-9]{0,4})(\\.(0|[1-9][0-9]{0,4})){2}$"
+          description: The name of the release, `vX.Y.Z`.
     FirmwareAccepted:
       type: object
       additionalProperties: false
@@ -11545,6 +11749,7 @@ components:
         - $ref: "#/components/schemas/ErrorVehicleConnected"
         - $ref: "#/components/schemas/ErrorControllerStateUnknown"
         - $ref: "#/components/schemas/ErrorInvalidImage"
+        - $ref: "#/components/schemas/ErrorDownloadFailed"
         - $ref: "#/components/schemas/ErrorConsoleDisabled"
         - $ref: "#/components/schemas/ErrorLinkNotReady"
         - $ref: "#/components/schemas/ErrorCommandRefused"
@@ -12519,8 +12724,28 @@ components:
           properties:
             code:
               const: controller_state_unknown
+    ErrorDownloadFailed:
+      description: |
+        502. The published image could not be fetched. `reason`, that of the last connection: `dns` (the
+        name of the site was not found), `tcp` (not connected, or cut), `timeout` (also when the
+        5 minutes of a download are over), `tls_certificate` (refused), `tls_handshake`,
+        `not_published` (no such version on the site, or not yet), `http` (any other answer).
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, reason]
+          properties:
+            code:
+              const: download_failed
+            reason:
+              type: string
+              enum: [dns, tcp, timeout, tls_certificate, tls_handshake, not_published, http]
     ErrorInvalidImage:
-      description: "422. The image failed validation; `reason` names the failing check."
+      description: "422. The image failed validation; `reason` names the failing check, `version` for a downloaded image that is not the one asked for."
       type: object
       additionalProperties: false
       required: [error]

@@ -203,6 +203,7 @@ fn detail(e: ApiError) -> Detail {
         }
         ApiError::ImageTooLarge { max_bytes } => d.max_bytes = Some(max_bytes),
         ApiError::InvalidImage { reason } => d.reason = Some(reason),
+        ApiError::DownloadFailed { reason } => d.reason = Some(reason.reason()),
         ApiError::CommandRefused(r) => {
             d.reason = Some(r.reason());
             match r {

@@ -504,7 +504,7 @@ fn scenario_successful_setup_join_inside_the_window() {
     let due = joined + SETUP_RESTART_MS;
     assert_eq!(p.restart_due_ms(), Some(due));
     assert_eq!(p.next_deadline_ms(), Some(due));
-    assert!(p.take_restart_due(due).is_some());
+    assert!(p.take_restart_due(due, false).is_some());
 }
 
 #[test]
