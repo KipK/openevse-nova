@@ -2,7 +2,7 @@
 
 # Switch to Nova
 
-Does your OpenEVSE charger already have a web page? You can install Nova on it from your browser, in about a quarter of an hour. There is nothing to open or take apart, and you can [go back](#go-back-to-the-original-firmware).
+Does your OpenEVSE charger already have a web page? You can install Nova on it from your browser. There is nothing to open or take apart, and you can [go back](#go-back-to-the-original-firmware).
 
 **Your present settings are not carried over.** Note them down before you start.
 

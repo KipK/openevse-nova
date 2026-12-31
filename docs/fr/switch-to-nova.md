@@ -2,7 +2,7 @@
 
 # Passer à Nova
 
-Votre borne OpenEVSE a déjà une page web ? Vous pouvez y installer Nova depuis votre navigateur, en un quart d’heure environ. Rien à ouvrir, rien à démonter, et vous pouvez [revenir en arrière](#revenir-au-firmware-dorigine).
+Votre borne OpenEVSE a déjà une page web ? Vous pouvez y installer Nova depuis votre navigateur. Rien à ouvrir, rien à démonter, et vous pouvez [revenir en arrière](#revenir-au-firmware-dorigine).
 
 **Vos réglages actuels ne sont pas repris.** Notez-les avant de commencer.
 
