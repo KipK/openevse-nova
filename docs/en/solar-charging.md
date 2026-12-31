@@ -124,5 +124,3 @@ After you turn solar charging off, check on the **Charging** screen that the car
 - **Meter value is too old after (seconds)** is shared with load shedding. A longer value makes load shedding react later when the meter stops.
 - **Your meter** should send its current values at a fixed interval. An average over one minute is fine. An average over two minutes or more is not.
 - **W or VA**: Nova counts 1 VA as 1 W. If you have a meter in W, prefer it.
-
-**Going back to an older firmware?** Solar charging needs a few steps first: see [Go back to an older firmware](installation.md#go-back-to-an-older-firmware).

@@ -105,7 +105,7 @@ Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en 
 | **Vert** | aucune voiture branchée |
 | **Jaune** | voiture branchée, pas en charge |
 | **Bleu-vert** | en charge |
-| **Violet** | en pause ou sur **Arrêt** |
+| **Violet** | en pause, sur **Arrêt**, ou en attente de votre accord : badge, **Démarrer**, horaire. Voiture branchée ou non |
 | **Rouge** | défaut : voyez le [dépannage](troubleshooting.md#en-cas-de-problème) |
 | **Blanc** | état pas encore connu, par exemple juste après le démarrage, ou contact perdu à l’intérieur de la borne |
 

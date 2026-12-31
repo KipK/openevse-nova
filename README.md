@@ -9,8 +9,8 @@ A from-scratch Rust firmware for the WiFi/network module (ESP32) of
 [esp-hal](https://github.com/esp-rs/esp-hal) and [Embassy](https://embassy.dev)**. It has no
 ESP-IDF, no FreeRTOS and no Arduino layer underneath, just Rust from the first line of `main`.
 
-> **Status: early development. Not usable for charging yet: validation with a real vehicle is still to come.**
-> Nothing here should be flashed on a charger in daily use.
+> **Status: first release in preparation.** Nova charges a real car on its author's charger, with load shedding,
+> limits and schedule. Not yet tried on real hardware: solar panels, a front button, an iPhone or a Mac.
 >
 > This is an independent community project. It is not affiliated with or endorsed by
 > OpenEVSE Inc.; "OpenEVSE" refers to the hardware and controller firmware it talks to.
@@ -349,9 +349,9 @@ features have also been checked in the emulator or on hardware.
 - [x] The Charge screen always says whether the car is plugged in, and the light and the charger's screen wake as soon as it is unplugged; checked on a real charger with a car
 - [x] Manual start (optional): a car that is plugged in waits for Start, from the page, Home Assistant or the front button, and a started charge goes on by itself after a power cut; the wait and Start checked on a real charger with a car, the power cuts and the front button in the emulator
 - [ ] Security review of the integrated firmware and its interfaces
-- [ ] Long-run tests of charge control, reconnection, memory and flash wear
-- [ ] User and installer documentation, migration guide from upstream
-- [ ] Validation with a real vehicle after testing loss of communication
+- [x] Long runs: several days on a test charger, with updates in between, without a problem seen; floods and flash wear tested by hand in the emulator
+- [x] User and installer documentation in English and French, with a [guide to switch from the original firmware](docs/en/switch-to-nova.md) and to go back
+- [x] Validation with a real vehicle on a real charger (Hyundai Ioniq 5): start, stop, pause, limits, schedule, load shedding, restarts and updates; the loss of communication tried on a dev board with a simulated controller
 
 Nova v1 checks the uploaded image and can roll back a failed update. It does not verify a publisher
 signature. Only install files from a trusted source. See the [update guide](docs/en/installation.md#update-the-firmware).

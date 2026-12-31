@@ -1,4 +1,7 @@
 Rules for every task:
+
+> Closed by the owner on 2026-12-31. The tasks left unticked were **not run**: the owner does not have the hardware (front button, badge reader on the production charger, solar panels, home battery, iPhone, Mac) or chose to do without them (console, test image). A problem there would come back as a GitHub issue.
+
 - L3, run and reported by the owner on a real charger with a real vehicle. Agents never tick these tasks.
 - Controller: the one fitted in the charger used (8.2.3.EU on the test charger); record its version with each result. No separate v9 runs (owner 2026-12-16: 8.2.3 and 9.0 behave the same for Nova).
 - Frames from the Nova debug console (stream, no token; `tests/l2/README.md` "Debug console"), figures from `/debug/stats` (`test` image). Current from `$GG` unless a current-clamp meter is named.

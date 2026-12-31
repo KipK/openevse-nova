@@ -105,7 +105,7 @@ Some chargers have a colour light on their Wi-Fi board; others have none. The co
 | **Green** | no car plugged in |
 | **Yellow** | car plugged in, not charging |
 | **Teal** (blue-green) | charging |
-| **Violet** | paused or **Off** |
+| **Violet** | paused, **Off**, or waiting for your go-ahead: badge, **Start**, schedule. With or without a car |
 | **Red** | fault: see [troubleshooting](troubleshooting.md#if-something-is-wrong) |
 | **White** | state not known yet, for example just after start-up, or contact lost inside the charger |
 

@@ -17,8 +17,9 @@ Depuis votre téléphone ou votre ordinateur, suivez la charge de votre voiture 
 
 Toute personne connectée à votre Wi-Fi peut démarrer ou arrêter la charge et modifier les horaires. Pour démarrer, vous pouvez [exiger un badge](badges.md). Les autres réglages demandent le mot de passe installateur, sauf si vous [ouvrez une page](installation.md#choisir-les-pages-qui-demandent-le-mot-de-passe).
 
-## Configurer une borne déjà équipée de Nova
+## Installer et configurer Nova
 
+- **[Passer à Nova depuis le firmware d’origine](switch-to-nova.md)**
 - [Première configuration, Wi-Fi et mises à jour](installation.md)
 - [Courants maximaux, contrôles de sécurité et calibrage](charger-settings.md) (installateur)
 - [Connexion du compteur et domotique](home-meter.md)
