@@ -123,11 +123,11 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
         while not _sim_answers(sim_port):
             assert time.monotonic() < deadline, "simulator did not answer $GV within 30 s"
             time.sleep(0.5)
-        emu = _spawn(["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
-                      "--timeout", emu_timeout, "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
-                      "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log"),
-                      *(["--wifi-fw-ap-password", "openevse"] if access_point else [])],
-                     emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+        emu_cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--uart1-tcp", f"127.0.0.1:{uart_port}",
+                   "--timeout", emu_timeout, "--net", f"user,net=10.0.2.0/24,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+                   "--control-tcp", f"127.0.0.1:{emu_ctl}", "--log-file", str(workdir / "emu-host.log"),
+                   *(["--wifi-fw-ap-password", "openevse"] if access_point else [])]
+        emu = _spawn(emu_cmd, emu_log, env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
         procs.append(emu)
         assert _control(emu_ctl, "en low") == "ok", "esp-emu refused `en low`"
         procs.append(_spawn([sys.executable, "-m", "nova_rapi_relay", "--strict", "--augment", *relay_args,
@@ -147,6 +147,9 @@ def chain_unit(image: Path, workdir: Path, emu_timeout: str = "600s", nvs_args: 
             _sim(sim_http, "POST", path)
         yield {"port": http_port, "emu_log": emu_log, "relay_log": relay_log, "relay_ctl": relay_ctl,
                "emu": emu, "emu_ctl": emu_ctl, "sim_http": sim_http, "workdir": workdir, "host": host,
+               # For a test that replaces the emulator process (test_manual_start.py): its command, and `procs`,
+               # whose first entry is the process to stop.
+               "emu_cmd": emu_cmd, "procs": procs,
                "auth": _login(http_port, host)}
     finally:
         if procs:  # the figures of the unit as the test left it, for the CI artifacts (8.6)

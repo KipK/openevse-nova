@@ -47,7 +47,7 @@ def unit(request):
 
 
 def _options(unit, *, wake=False, short=False):
-    body = {"wake_vehicle": wake, "short_charge": short}
+    body = {"wake_vehicle": wake, "short_charge": short, "manual_start": False}
     assert api(unit, "PUT", WAKE, body, session=True) == (200, body)
 
 
@@ -164,7 +164,8 @@ def test_scenario_short_charge_while_waiting_for_a_slot(unit):
 
 
 def test_scenario_both_options_off(unit):
-    assert api(unit, "GET", WAKE, session=True) == (200, {"wake_vehicle": False, "short_charge": False})
+    options = {"wake_vehicle": False, "short_charge": False, "manual_start": False}
+    assert api(unit, "GET", WAKE, session=True) == (200, options)
     mark = _offer(unit)
     _wait_guest_ms(unit, 75_000)
     s = state(unit)

@@ -24,6 +24,7 @@ from mqtt_support import (BASE, MQTT, TOPICS, Broker, StubBroker, nvs_args, put,
                           status_of, wait_state)
 from shedding_support import Pub
 from test_http import STATION, http_request, wait_until
+from test_manual_start import WAKE, _plug_in, _unplug
 from test_mqtt_state import AVAILABILITY, _Proxy
 from test_reset import CHARGE_WAIT_S, chain_unit
 
@@ -177,6 +178,13 @@ def _pause_during_a_stall(unit, pub: Pub, mark: int) -> list[int] | None:
     held = [ms - over <= 5 for ms in limits().values()]
     # The `$FS` follows the frames of the limits in the same turn; sent late, the pause takes 1 s or more.
     return answers if held == [True] * 4 and stop["FS"] - over <= 500 else None
+
+
+def _charge_again_if_paused(unit) -> None:
+    """The test before may have left the charge paused."""
+    if state(unit)["status"]["kind"] == "paused":
+        _charge_again(unit)
+    wait_kind(unit, "charging", CHARGE_WAIT_S)
 
 
 def _charge_again(unit) -> None:
@@ -462,3 +470,35 @@ def test_command_topic_answered_late(chain, accept):
         assert abs(_refused_at(unit) - given_up) <= 100, "the start topic was taken for refused"
         _reads_and_publishes(unit, stub, 1234)
     _home(unit)
+
+
+def test_scenario_manual_start(chain):
+    """Spec `mqtt` (change `m5-manual-start`, task 6.3): `charge_enabled` reads `OFF` while a car waits for its start; a
+    retained `ON` starts nothing, a live one does."""
+    unit, sub, home = chain, chain["sub"], chain["broker"]
+    topic, off = f"{BASE}/charge_enabled", {"wake_vehicle": False, "short_charge": False, "manual_start": False}
+    _set(unit, "mode", "normal")
+    _charge_again_if_paused(unit)
+    _store(unit, WAKE, {**off, "manual_start": True})
+    try:
+        mark = sub.mark()
+        _unplug(unit)
+        _plug_in(unit)
+        sub.wait(topic, "OFF", mark=mark, timeout_s=10)
+        assert sub.since(mark, topic)[-1].payload == "OFF"
+        relay_from, mark, dropped = relay_len(unit), sub.mark(), status_of(unit)["dropped"]
+        home.publish(f"{SET}/charge_enabled", "ON", retain=True)
+        wait_until(lambda: status_of(unit)["dropped"]["retained"] > dropped["retained"], timeout_s=20,
+                   what="the retained start dropped", step_s=0.3)
+        time.sleep(3)
+        assert "FE" not in bodies(relay_text(unit, relay_from))
+        assert state(unit)["closed_gates"] == ["manual_start"], state(unit)
+        Pub(home).clear_retained(f"{SET}/charge_enabled")
+        _set(unit, "charge_enabled", "ON")
+        sub.wait(topic, "ON", mark=mark, timeout_s=CHARGE_WAIT_S)
+        wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge after a live start")
+        assert bodies(relay_text(unit, relay_from)).count("FE") == 1
+        assert _refusals(unit, mark) == []
+    finally:
+        Pub(home).clear_retained(f"{SET}/charge_enabled")
+        _store(unit, WAKE, off)

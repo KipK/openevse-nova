@@ -84,7 +84,7 @@ MEASUREMENTS = {"grid_power_topic": "meter/power", "grid_current_l1_topic": "", 
                 "grid_current_l3_topic": "", "grid_voltage_topic": ""}
 VEHICLE = {"soc_topic": "car/soc", "range_topic": "", "range_unit": "km", "charge_time_left_topic": "",
            "charge_limit_topic": ""}
-WAKE = {"wake_vehicle": True, "short_charge": False}
+WAKE = {"wake_vehicle": True, "short_charge": False, "manual_start": False}
 SHEDDING = {"enabled": False, "power_limit_w": None, "current_limit_ma": None, "refresh_delay_s": 91, "fallback": "stop",
             "rise_filter_s": 61}
 LED = {"brightness_pct": 55, "rest_brightness_pct": 5, "rest_delay_s": 30}

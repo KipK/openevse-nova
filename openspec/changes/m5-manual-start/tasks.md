@@ -50,10 +50,10 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 ## 6. Emulated chain (`esp-firmware-dev`)
 
-- [ ] 6.1 New `tests/l2/test_manual_start.py` on `chain_unit`: plugged in and waiting with no `$FE`; start over HTTP; unplug, next car waits; start by `$AN 0`. Check: passes on `esp32s3` [L2]
-- [ ] 6.2 Same file, power: cut during a started charge, cut while waiting, unplugged during the cut, Nova restarted alone right after a start, Nova restarted alone while load shedding holds a started charge (by request, then by a new emulator process, 0.3), also after a cut with the lock still shown. Check: `$FE` or none as in the scenarios, read at the relay [L2]
-- [ ] 6.3 MQTT: a live `ON` starts, a retained one does not, `charge_enabled` before and after. Check: passes in the MQTT file [L2]
-- [ ] 6.4 Files that depend on what changed: `test_vehicle_wake.py`, `test_api_routes.py`, `test_auth.py` (body of `installer/wake`), `test_rfid*.py`, `test_session_limit.py`, `test_display.py`, `test_shedding.py`, `test_ota_handover.py`. Check: they pass, those of the badge and those that read `vehicle_connected` without an edit [L2]
+- [x] 6.1 New `tests/l2/test_manual_start.py` on `chain_unit`: plugged in and waiting with no `$FE`; start over HTTP; unplug, next car waits; start by `$AN 0`. Check: passes on `esp32s3` [L2]
+- [x] 6.2 Same file, power: cut during a started charge, cut while waiting, unplugged during the cut, Nova restarted alone right after a start, Nova restarted alone while load shedding holds a started charge (by request, then by a new emulator process, 0.3), also after a cut with the lock still shown. Check: `$FE` or none as in the scenarios, read at the relay [L2]
+- [x] 6.3 MQTT: a live `ON` starts, a retained one does not, `charge_enabled` before and after. Check: passes in the MQTT file [L2]
+- [x] 6.4 Files that depend on what changed: `test_vehicle_wake.py`, `test_api_routes.py`, `test_auth.py` (body of `installer/wake`), `test_rfid*.py`, `test_session_limit.py`, `test_display.py`, `test_shedding.py`, `test_ota_handover.py`. Check: they pass, those of the badge and those that read `vehicle_connected` without an edit [L2]
 
 ## 7. End
 

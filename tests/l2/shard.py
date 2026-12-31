@@ -20,6 +20,7 @@ SECONDS = {
     "test_vehicle_wake": 1100,  # estimate, six boots and real-time waits for the vehicle
     "test_vehicle": 300,  # measured on a developer host, 2026-12-26
     "test_session_history": 390,  # measured on a developer host, 2026-12-28
+    "test_manual_start": 950,  # measured on a developer host, 2026-12-31: seven units, minimum off times in real time
     "test_rfid": 300,  # measured on a developer host, 2026-12-28: minimum off times count in real time
     "test_rfid_admin": 300, "test_rfid_remote": 250, "test_rfid_faults": 700, "test_rfid_load": 300, "test_rfid_ota": 250,
     "test_restart_without_button": 250,  # measured on a developer host, 2026-12-27
