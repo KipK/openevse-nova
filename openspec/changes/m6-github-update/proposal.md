@@ -6,7 +6,7 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 ## What Changes
 
-- Each published version is put on the project's GitHub Pages site, with a small file that names the latest one.
+- Each published version is on the project's GitHub release page, as usual, and the same file is put on its GitHub Pages site for the charger, with a small file that names the latest one.
 - The Firmware page gets a "Check for updates" button. If there is a newer version, one press installs it.
 - The charger downloads the image itself over TLS and writes it as it arrives. The page may be closed meanwhile.
 - Every guard of the update by file applies: PIN, no update during a charge, charger held paused, checks of the image, automatic return to the previous version.
@@ -29,16 +29,16 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 `crates/api`, `firmware/esp32` (the upload code, split in two), web UI, `api/openapi.yaml`, a publication workflow, both guides. Needs `m6-tls-client`. Estimate: 8 to 14 KB of flash, no memory held outside an update.
 
-The owner enables GitHub Pages on the repository.
+The owner enabled GitHub Pages on the repository on 2026-12-31.
 
 ## Safety impact
 
 The update holds the charger paused, as the update by file does, and lasts longer if the network is slow (300 s at most). No RAPI or current code changes. `safety-reviewer` checks the design and the shared update path.
 
-## Decisions left to the owner
+## Decided by the owner (2026-12-31)
 
-1. **Size of the page**: 15 B are left of 131,072 B. This change and `m6-mqtt-tls` need about 2 to 3 KB together. Proposed: 134,144 B (+3 KB).
-2. **Signature of the images**: not proposed now, see design D6.
+1. **Size of the page**: 134,144 B instead of 131,072 B (+3 KB), for this change and `m6-mqtt-tls`. The French texts leave the image once language packs can be downloaded, in a later change: about 13,700 B less (build without them, 2026-12-31, zlib).
+2. **No signature of the images**, see design D6.
 
 ## Out of scope
 

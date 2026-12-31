@@ -30,9 +30,9 @@ Nova sends its MQTT password and its data in clear on the network. Some brokers,
 
 Load shedding and solar read their measurements over MQTT. An encrypted session that fails is a lost session: the existing expiry and fallbacks act. A longer reconnection must not hold up control. `safety-reviewer` checks the session and the storage.
 
-## Decision left to the owner
+## Decided by the owner (2026-12-31)
 
-**Free memory**: with the option on, about 65 KB stay free with one page open, against 75 KB today. The rule asks for 72 KB. Proposed: 64 KB with the option on, 72 KB unchanged otherwise.
+**Free memory**: with the option on, about 65 KB stay free with one page open, against 75 KB today. The rule asks for 72 KB. It becomes 64 KB with the option on, and stays 72 KB otherwise.
 
 ## Out of scope
 

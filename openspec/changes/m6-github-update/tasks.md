@@ -4,8 +4,8 @@ After `m6-tls-client`. Same branch.
 
 ## 0. Before the code
 
-- [ ] 0.1 Owner: enable GitHub Pages (source: GitHub Actions) and decide the two points of the proposal. Read again the limits of Pages (B4). Check: written in the design
-- [ ] 0.2 Publish a test site with one image from a throwaway branch and read it with the host probe. Check: chain, ranges, headers and the behaviour of the cache right after a new version
+- [x] 0.1 Owner: GitHub Pages enabled (source: GitHub Actions), the two points of the proposal decided. Done 2026-12-31
+- [ ] 0.2 Read again the limits of Pages (B4). Publish a test site with one image from a throwaway branch and read it with the host probe. Check: chain, ranges, headers and the behaviour of the cache right after a new version
 - [ ] 0.3 [L1] Page prototype in both languages. Check: `tools/ui-size.sh origin/main`, the limit of the proposal is enough for this change and the next one
 - [ ] 0.4 Design review by a fresh `architect`, then `safety-reviewer` on the shared update path. Check: no open high finding
 

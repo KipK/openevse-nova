@@ -18,7 +18,8 @@ Crates touched: `api` (admission, address, answers of the server, tested on the 
 | B6 | The request goes on when its client leaves: the restart follows the switch whatever the client does | `firmware-update`, "The restart follows a switch" |
 | B7 | A release is a tag `vX.Y.Z` on a clean commit, and its descriptor carries it | `firmware/esp32/README.md`, "Version of a release" |
 | B8 | The UI is 131,057 B of 131,072 B | build of `9046623d` |
-| B9 | No Pages site exists on the repository today | GitHub API, 404 |
+| B9 | Pages is enabled on the repository, source GitHub Actions, HTTPS enforced; nothing is published yet | GitHub API, 2026-12-31 |
+| B10 | A file of a release page starts at `github.com` (B1), which redirects to `release-assets.githubusercontent.com`. That second host has the RSA chain of B2 and serves ranges. Neither answer has an `access-control-allow-origin`, so the charger's page cannot read the file or its address either. `api.github.com` has the P-384 chain too | `openssl`, `curl` on another project's release, 2026-12-31 |
 
 ## Decisions
 
@@ -33,7 +34,9 @@ One host, one certificate profile, no redirection, no address to keep. A publish
 
 On a tag `vX.Y.Z`, a workflow builds the release, checks that the build printed `help: vX.Y.Z`, creates the GitHub release with the update and USB files, then publishes the site with the last three versions, taken from the GitHub releases. No image enters the history of the repository.
 
-*Rejected*: `github.com` releases (B1: P-384, 142 KB more, and two connections); `raw.githubusercontent.com` (images in the git history); a server of our own.
+The release page stays the public place, for people and for the update by file. The site holds a copy of the same file, made by the same workflow run.
+
+*Rejected*: the charger reading the release page itself (B1, B10: only the first host blocks, but nothing goes around it; P-384 costs 142 KB more, and each update needs two connections); `raw.githubusercontent.com` (images in the git history); a server of our own.
 
 ### D2. The page asks, the charger fetches
 
@@ -70,7 +73,7 @@ The study could not promise two streams. Ranges make it possible while the pause
 
 The server is verified by TLS. The image must then be whole (SHA-256 of the format), made for this chip, be Nova, and carry exactly the version asked for. This is the trust of the update by file, plus the origin.
 
-**No signature of our own for now.** It would protect against someone who takes over the GitHub account. The signing key would have to live outside GitHub, and be used by hand at each version: kept in the workflow, it falls with the account. It can be added later without a change of the addresses. The study proposed it; the owner decides.
+**No signature of our own** (owner). It would protect against someone who takes over the GitHub account. The signing key would have to live outside GitHub, and be used by hand at each version: kept in the workflow, it falls with the account. It could be added later without a change of the addresses.
 
 ### D7. Without the charger's own download
 
