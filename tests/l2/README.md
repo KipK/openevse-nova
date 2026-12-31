@@ -29,6 +29,7 @@ for `api_guard.sh`. Measured on 2026-12-14 (tree be6658f plus these docs): `L2_C
 ```sh
 cd tests/l2
 python3 -m venv .venv && .venv/bin/pip install pytest      # once; Python >= 3.11 (relay needs it)
+.venv/bin/pip install cryptography==46.0.3                 # once, for test_tls_*.py ("TLS tests" below)
 export PATH=$HOME/.local/bin:$PATH                         # esp-emu 1.5.0
 .venv/bin/pytest -q                                        # ~7 s with a warm Docker cache
 ```
@@ -57,7 +58,8 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
 | `NOVA_L2_CONFIG` | unset | `1`: also run `test_config_storage.py` (nova-nvs images, task 2.4, below) |
 | `NOVA_L2_HTTP`, `NOVA_L2_NETWORK`, `NOVA_L2_SNTP` | unset | `1`: run the HTTP/API tests (`test_http.py`, `test_commands.py`, `test_installer.py`, `test_reset.py`, `test_scenarios.py`, `test_controller_health.py`, `test_controller_settings.py`, `test_controller_restart.py`, `test_controller_faults.py`, `test_led.py`, `test_display.py`, `test_auth.py`, `test_input_token.py`, `test_events*.py`, `test_session_history.py`, `test_ota*.py` ...), `test_network.py`, `test_sntp.py`; set by `ci-run.sh nova`, esp32s3 only |
-| `NOVA_L2_MQTT` | unset | `1`: run `test_mqtt.py`, `test_mqtt_state.py`, `test_mqtt_commands.py`, `test_mqtt_discovery.py`, `test_vehicle.py`, `test_shedding.py` (load shedding, `artifacts/shedding/`), `test_restart_without_button.py`, `test_solar.py` (solar charging, `artifacts/solar/`), `test_http_inputs.py`, `test_http_inputs_load.py`, `test_vehicle_http.py` (readings over HTTP, "Files of the suite" below) and the MQTT test of `test_console_secrets.py` (a Mosquitto broker in Docker on the host, "MQTT tests" below); set by `ci-run.sh nova`, esp32s3 only |
+| `NOVA_L2_MQTT` | unset | `1`: run `test_mqtt.py`, `test_mqtt_state.py`, `test_mqtt_commands.py`, `test_mqtt_discovery.py`, `test_vehicle.py`, `test_shedding.py` (load shedding, `artifacts/shedding/`), `test_restart_without_button.py`, `test_solar.py` (solar charging, `artifacts/solar/`), `test_http_inputs.py`, `test_http_inputs_load.py`, `test_vehicle_http.py` (readings over HTTP, "Files of the suite" below), `test_tls_client.py`, `test_tls_timing.py` and `test_tls_series.py` ("TLS tests" below) and the MQTT test of `test_console_secrets.py` (a Mosquitto broker in Docker on the host, "MQTT tests" below); set by `ci-run.sh nova`, esp32s3 only |
+| `NOVA_L2_TLS_STALL` | unset | `1`: also run the two cases of `test_tls_client.py` that need a `tap` in a network namespace ("TLS tests" below). Not set by `ci-run.sh` |
 | `NOVA_L2_MQTT_IMAGE` | `eclipse-mosquitto@sha256:fa12172a...` (2.1.4) | the broker image, pinned by digest in `ci-run.sh` and `mqtt_support.py`; `ci-run.sh nova pull` pulls it |
 | `NOVA_L2_MQTT_SOAK_S` | `600` | the length of the manual 10 minute soak (shorter only with `NOVA_L2_TRIAL=1`); `ci-run.sh` does not set it |
 | `NOVA_L2_RUN_ID` | set by `ci-run.sh` | the id that labels the broker containers of one `ci-run.sh` run, so its exit trap removes only its own |
@@ -436,6 +438,33 @@ NOVA_L2_R7_MAIN=1 L2_CHIP=esp32s3 tests/l2/ci-run.sh nova smoke test_stream_heap
 just those tests.) Without the flag the five tests (`..._on_main` for 2 and 1 streams, `..._on_this_change` for 2 and 1, and
 `..._decision_rule`) skip with the reason shown by `-rA`; the single-run rows of `test_stream_heap.py` (the ladder and the held
 rows) stay in the suite. With the flag but without the baseline image the tests fail, they do not skip.
+
+## TLS tests (change `m6-tls-client`, tasks 3.1 and 3.2; L2 only)
+
+`POST /debug/tls` of a test image opens one connection to a server on the host. The certificates and keys of
+`fixtures/tls/` are test fixtures (`generate.sh`; a test image holds the two roots it was built with).
+
+- `test_tls_client.py`: the scenarios of `tls-client` and `rfid-access` the emulator can show, about 6 min (and 2.5 min
+  for the two cases below). The servers
+  are in `tls_support.py`: OpenSSL (Python's `ssl`), and a TLS 1.3 server of raw bytes for what OpenSSL refuses to say.
+  An `xfail` is a scenario `embedded-tls` 0.19.0 does not meet: a restart (design D1), an empty record or a ticket in
+  clear passed over, or a Finished taken before the certificate.
+- `test_tls_timing.py` and `test_tls_series.py`: the Off, the RAPI gap, core 0 and the stack during handshakes, on two
+  cores and with the single-core image (`NOVA_L2_SINGLE_IMAGE`), about 7 and 4 min. Their times are not the board's:
+  esp-emu computes faster.
+- Two cases need a server that stops acknowledging and a link that dies, which esp-emu's `user` network cannot give.
+  `NOVA_L2_TLS_STALL=1` runs them on a `tap` inside `unshare -Urn` (`tls_netns.py`): no root, but unprivileged user
+  namespaces and `nft` are needed. GitHub's Ubuntu runners restrict those namespaces, so CI skips the two.
+
+Not shown in the emulator: a generator that gives no bytes, a station that loses its association, and the release
+image's settings (its route is checked by `test_hooks.py`).
+
+```sh
+export NOVA_L2_CHIP=esp32s3 NOVA_L2_HTTP=1 NOVA_L2_MQTT=1 NOVA_L2_SNTP=1 NOVA_L2_CONTROL=1 NOVA_L2_AUGMENT=1
+export NOVA_L2_IMAGE=../../firmware/esp32/dist/nova-test-esp32s3.merged.bin      # built with NOVA_SNTP_PORT=12123
+export NOVA_L2_SINGLE_IMAGE=../../firmware/esp32/dist/nova-test-single-esp32s3.merged.bin
+NOVA_L2_TLS_STALL=1 .venv/bin/pytest -q -s test_tls_client.py test_tls_timing.py test_tls_series.py
+```
 
 ## CI
 

@@ -60,7 +60,7 @@ The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-
 | A server without certificate is accepted (A20) | **Closed by Nova.** Our verifier notes that the server has proven its key, and nothing is sent before that note is read, whatever `open` answers |
 | Two panics can be reached from the network (A21) | Accepted for now: someone on the path can restart the Wi-Fi board. The controller goes on by itself |
 | A close notice in clear is believed (A21) | Accepted: it only ends the connection. A file is checked by its length and its SHA-256 |
-| Messages out of order are not refused, and its offer names signatures Nova does not check | Accepted: the server still has to prove its key, and a signature Nova does not check is refused |
+| Messages out of order are not refused; a handshake record with nothing in it and a session ticket in clear are passed over (3.1); its offer names signatures Nova does not check | Accepted: the server still has to prove its key, and a signature Nova does not check is refused |
 | A dropped read loses bytes (A15) | An update never drops a read. `m6-mqtt-tls` needs the next version, or a session that ends when it happens |
 
 *Rejected*: `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password; depending on the development version of the library: not published, and larger (A26).

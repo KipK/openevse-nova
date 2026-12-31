@@ -31,6 +31,8 @@ FIRST_PIN = "482916"
 NEW_PIN = "135790"
 WRONG_PIN = "000000"
 JSON_CT = {"Content-Type": "application/json"}
+# A connection that nobody takes: answered 200, `error` "tcp".
+TLS_BODY = b'{"address":"10.0.2.1","port":1,"host":"tls.test","authority":0,"send":0,"read":0}'
 HOOK_ROUTES = [
     ("POST", "/debug/stall", b'{"ms":100}'),
     ("POST", "/debug/hang", b""),
@@ -39,6 +41,7 @@ HOOK_ROUTES = [
     ("POST", "/debug/flash-churn", b'{"period_ms":0}'),
     ("POST", "/debug/config-delay", b'{"ms":0}'),
     ("POST", "/debug/history-hold", b'{"ms":0}'),
+    ("POST", "/debug/tls", TLS_BODY),
     ("POST", "/debug/button", b'{"hold_ms":0}'),
     ("POST", "/debug/ap-window", b'{"s":300}'),
     ("POST", "/debug/stats-reset", b""),

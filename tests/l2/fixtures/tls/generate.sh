@@ -15,6 +15,7 @@
 #   server-long    server-rsa's chain and a certificate that pads the message to about 9,000 B
 #   server-forged  a leaf and 4 intermediates that bear the name of root-rsa, none signed by it
 #   server-expired as server-rsa, its dates past
+#   server-sha1    as server-rsa, signed with SHA-1
 set -euo pipefail
 cd "$(dirname "$0")"
 days=9000
@@ -95,3 +96,7 @@ done
 cp server-rsa.key server-expired.key
 issue server-expired tls.test inter-rsa sha256 "$server" '-not_before 20200101000000Z -not_after 20210101000000Z'
 cat server-expired.pem inter-rsa.pem > server-expired.chain.pem
+
+cp server-rsa.key server-sha1.key
+issue server-sha1 tls.test inter-rsa sha1 "$server"
+cat server-sha1.pem inter-rsa.pem > server-sha1.chain.pem
