@@ -27,7 +27,7 @@ Crates touched: `api` (admission, address, answers of the server, tested on the 
 | B15 | A factory reset and a restart asked over the API are accepted while an image is being received. The switch is then refused `busy` while the reset holds its latch | `crates/api/src/reset.rs`, `begin`; `queue/installer.rs`, `accept_restart`; test `the_switch_is_refused_while_a_factory_reset_holds_its_latch` |
 | B16 | A workflow started by `workflow_run` runs on the default branch, whatever started the first one | GitHub's documentation, 2026-12-31; with a tag first: to be seen in 1.1 |
 | B17 | A proven hold keeps the reserve without the 24 hot cache lines, where an Off is stored within 5000 ms, not 1000 ms | `src/ota.rs`, `HEAP_RESERVE_HELD_BYTES`; `firmware-update`, "Off during a held update with a starved cache" |
-| B18 | Nova's own restart, 300 s after a first setup, does not look at the update: it would cut one | `src/wifi.rs`, `take_restart_due`, called before `set_held` |
+| B18 | Nova's own restart, 300 s after a first setup, does not look at the update: it would cut one. The other one, when the store gives no verdict on new Wi-Fi settings, still does: the update is lost, nothing else | `src/wifi.rs`, `take_restart_due`, called before `set_held` |
 
 ## Decisions
 
@@ -44,7 +44,7 @@ One host, one certificate profile, no redirection, no address to keep. A publish
 
 ### D1b. Two workflows: the release, then the site
 
-**Release**, on a tag `vX.Y.Z`. One job builds, with read access only, in a clean directory without a cached build. It refuses a tag that is not on `main` and a build that did not print `help: vX.Y.Z`. A second job, alone allowed to write, creates the release page with the update and USB files. A release that exists already is refused.
+**Release**, on a tag `vX.Y.Z`. One job builds, with read access only, in a clean directory without a cached build. It refuses a tag that is not on `main`, a version that the charger would refuse to ask for (D2) and a build that did not print `help: vX.Y.Z`. A second job, alone allowed to write, creates the release page with the update and USB files. A release that exists already is refused.
 
 **Site**, after a successful release, or by hand. It builds nothing. It takes the published releases, drafts and prereleases left out, downloads the update file of the three highest numbers, and writes `latest.json` with the highest. So the site and the release page hold the same bytes, a failed run is simply run again, and **a bad version is withdrawn** by marking its release as a prerelease and starting this workflow by hand. That works with immutable releases too, which can also be deleted, but whose number is then lost (GitHub's documentation, 2026-12-31). No image enters the history of the repository.
 
@@ -57,7 +57,7 @@ The repository never gets a custom domain: the redirection it brings would stop 
 
 ### D2. The page asks, the charger fetches
 
-The page reads `latest.json` on a press, compares the numbers with those of `info.build`, and posts only `{"version":"v1.2.0"}`. The charger builds the address from fixed text, the version and its own chip. No address ever comes from a request, so the route cannot be used to reach another host.
+The page reads `latest.json` on a press, compares the numbers with those of `info.build`, and posts only `{"version":"v1.2.0"}`: three numbers of one to five digits, without a leading zero. The charger builds the address from fixed text, the version and its own chip. No address ever comes from a request, so the route cannot be used to reach another host.
 
 An older version that is still on the site can be asked for by hand. Accepted: the same installer can send any file.
 
@@ -132,7 +132,7 @@ Accepted: status 206, `Content-Range` with the expected start and an unchanged t
 
 Then Nova waits 2 s, and longer while the station has no address or while a change of the user is due or being stored (`user_write_due`, `OP_IN_FLIGHT`). None of this is an opening. It resolves the name again, connects, and asks for the same range. Three openings in a row without a range end the update, and so does a cut on the tenth in all: a site that closes after each range would otherwise cause hundreds of openings, each one delaying an Off (`m6-tls-client` D1b).
 
-Bounds: 10 s for the name, for the connection and for a read, 5 s for a request to leave, the 15 s of the handshake, 300 s in all. The 300 s are real time from the first name lookup, with the flash calls and every wait included: each wait of the network is cut at what is left of them. A flash call under way ends normally, and once the last byte is there the switch goes on.
+Bounds: 10 s for the name, for the connection and for a read, 5 s for a request to leave, the 15 s of the handshake, 300 s in all. The 300 s are real time from the moment the download could open its first connection, with the wait for an Off to be stored, the flash calls and every wait included: each wait of the network is cut at what is left of them. A flash call under way ends normally, and once the last byte is there the switch goes on.
 
 | From the hold to the restart, at worst | Seconds |
 |---|---:|
@@ -214,7 +214,7 @@ No test image carries a version `vX.Y.Z` (B7). A tool of the tests writes one in
 | | Client gone, request lost | The update goes on (B6), the page follows it (D3b) |
 | | Second update | 409 `update_in_progress` |
 | | Factory reset asked | Accepted, as during an upload (B15): the download ends, the settings are erased, the running image starts again. From the button of the board: ignored |
-| | Restart asked | Accepted (B15): the download ends, an Off is stored first, the running image starts again. After the switch, the new one |
+| | Restart asked, also just before the download | Accepted (B15): the download ends, an Off is stored first, the running image starts again. After the switch, the new one |
 | | Nova's own restart after a first setup (B18) | Waits for the end of the update, by file too |
 | | Power cut: sector, `otadata`, or first 30 s of the new image | The previous image starts in all three |
 | End | Checksum wrong | 422, no switch |

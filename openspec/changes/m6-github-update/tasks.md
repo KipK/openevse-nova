@@ -12,7 +12,7 @@ After `m6-tls-client`. Same branch.
 
 ## 1. Publication
 
-- [ ] 1.1 The two workflows of D1b. Check, in a test repository with a site: first release; tag outside `main`; build of another version; tag pushed again; `v1.1.1` after `v1.2.0`; version withdrawn; site run again alone. The release page and the site hold the same SHA-256. In this repository, by hand on `main`: the environment accepts the deployment
+- [ ] 1.1 The two workflows of D1b. Check, in a test repository with a site: first release; tag outside `main`; `v1.02.0`; build of another version; tag pushed again; `v1.1.1` after `v1.2.0`; version withdrawn; site run again alone. The release page and the site hold the same SHA-256. In this repository, by hand on `main`: the environment accepts the deployment
 - [ ] 1.2 `firmware/esp32/README.md`: how to publish, how to withdraw a version, no custom domain. Check: the owner can follow it
 - [ ] 1.3 **Waiting for the owner**, settings of the repository: "immutable releases" on, so that a published file cannot be replaced; and, only if 1.1 shows that the site's workflow does not start after a tag, a tag rule `v*` on the `github-pages` environment. Check: read back through GitHub's API
 
