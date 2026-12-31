@@ -380,7 +380,8 @@ def test_scenario_load_and_an_off(unit):
     log = emu_log(unit)[offset:]
     assert DROPPED not in log and BANNER not in log and "PANIC" not in log.upper()
     wait_until(lambda: sim_state(ChainEmu(unit)) == ASLEEP, timeout_s=10, what="the controller asleep")
-    assert wait_kind(unit, "paused", 5)["mode"] == "off"
+    # The simulator sends no `$AT`: the status follows the next `$GS`, one every 5 s.
+    assert wait_kind(unit, "paused", 10)["mode"] == "off"
     wait_state(unit, "connected", 10)
 
 
