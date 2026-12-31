@@ -77,10 +77,13 @@ const RECLAIMED_BYTES: usize = 65_552;
 // published view. The classic images are back at 1,040 B (release) and 1,024 B (test) over the
 // floor. The esp32s3 gets 4,096 B more from its main stack: the larger `STATE_BUF` left an upload
 // beside two streams about 650 B short.
+// 128 B less in the test image alone since `m5-overrun-signal`: its stack had fallen to 32,704 B, 64 B
+// under the floor, and is now 64 B over. The release image keeps its heap: it links 32 B over the
+// floor (32,800 B), so its next static growth must be balanced here.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
 const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288 - 944;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944;
+const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944 - 128;
 // esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024 + 1280 + 4096;
