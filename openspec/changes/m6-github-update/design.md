@@ -13,14 +13,14 @@ Crates touched: `api` (admission, address, answers of the server, tested on the 
 | B1 | `github.com` changed its certificates between 27 and 31 December 2026: Let's Encrypt with P-384, five times out of five. Its redirection has 5,753 B of headers and a signed address of 922 B | probe, host |
 | B2 | A GitHub Pages site answers directly, with an RSA chain up to ISRG Root X1, and lets any page read it (`access-control-allow-origin: *`) | probe on another project's site |
 | B3 | It serves ranges. 20 ranges of 4,096 B on one connection, with our client in 6,144 B: accepted, 206 each time, headers of at most 755 B | probe, host |
-| B4 | Pages keeps a file for 600 s in its cache, and advises at most 100 GB a month and 1 GB of site | `cache-control` seen; limits from GitHub's documentation, to read again in 0.1 |
+| B4 | Pages keeps a file for 600 s in its cache, and advises at most 100 GB a month and 1 GB of site | `cache-control` seen; limits read again in GitHub's documentation on 2026-12-31: 1 GB of site, 100 GB a month (soft, about 66,000 updates), 10 minutes per publication, and a 429 answer when a limit applies |
 | B5 | The upload code runs in the request's own boxed future, takes 4,096 B sectors and already waits for the pause proof and for MQTT's memory | `firmware/esp32/src/http/upload.rs` |
 | B6 | The request goes on when its client leaves: the restart follows the switch whatever the client does | `firmware-update`, "The restart follows a switch" |
 | B7 | A release is a tag `vX.Y.Z` on a clean commit, and its descriptor carries it | `firmware/esp32/README.md`, "Version of a release" |
 | B8 | The UI is 131,057 B of 131,072 B | build of `9046623d` |
 | B9 | Pages is enabled on the repository, source GitHub Actions, HTTPS enforced; nothing is published yet | GitHub API, 2026-12-31 |
 | B10 | A file of a release page starts at `github.com` (B1), which redirects to `release-assets.githubusercontent.com`. That second host has the RSA chain of B2 and serves ranges. Neither answer has an `access-control-allow-origin`, so the charger's page cannot read the file or its address either. `api.github.com` has the P-384 chain too | `openssl`, `curl` on another project's release, 2026-12-31 |
-| B11 | With 2,048 B of TCP reception, an answer of 4,873 B takes about 3 round trips. A file of 1,500,000 B, 367 ranges, then stays within 300 s, flash included, up to a round trip of about 200 ms | calculated; 31 ms from the board to GitHub, `m6-tls-client` A23. Not tried: 367 ranges on one connection (20 were, B3) |
+| B11 | With 2,048 B of TCP reception, an answer of 4,873 B takes about 3 round trips. A file of 1,500,000 B, 367 ranges, then stays within 300 s, flash included, up to a round trip of about 200 ms | calculated; 31 ms from the board to GitHub, `m6-tls-client` A23. The site takes 367 ranges in a row on one connection: 1,503,232 B of a file of another project in 3.2 s from a PC, headers of at most 677 B, 2026-12-31 |
 
 ## Decisions
 

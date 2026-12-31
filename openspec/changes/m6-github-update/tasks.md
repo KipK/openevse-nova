@@ -5,7 +5,7 @@ After `m6-tls-client`. Same branch.
 ## 0. Before the code
 
 - [x] 0.1 Owner: GitHub Pages enabled (source: GitHub Actions), the two points of the proposal decided. Done 2026-12-31
-- [ ] 0.2 Read again the limits of Pages (B4). Publish a test site with one image from a throwaway branch and read it with the host probe. All its ranges on one connection, with 2,048 B of TCP reception and a round trip lengthened to 200 ms. Check: chain, ranges, headers, time (B11), requests accepted on one connection, and the behaviour of the cache right after a new version
+- [x] 0.2 Limits of Pages, and a whole image read by ranges on one connection. Done 2026-12-31 from a PC, on a public file of another project (B4, B11). Left to 4.1 and 6.1: the time with 2,048 B of TCP reception; to 1.1: a first publication, and `latest.json` seen by the page at most 600 s late (B4)
 - [ ] 0.3 [L1] Page prototype in both languages. Check: `tools/ui-size.sh origin/main`, the limit of the proposal is enough for this change and the next one
 - [ ] 0.4 Design review by a fresh `architect`, then `safety-reviewer` on the shared update path. Check: no open high finding
 
