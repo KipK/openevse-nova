@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The MQTT page offers an encrypted connection
-The MQTT page SHALL offer the encrypted connection as a switch. Turning it on SHALL change the port to 8883 if it reads 1883, and turning it off SHALL do the reverse. When turning it off needs the MQTT password again, the page SHALL ask for it before it saves.
+The MQTT page SHALL offer the encrypted connection as a switch. Turning it on SHALL change the port to 8883 if it reads 1883, and turning it off SHALL do the reverse. When the change needs the MQTT password again, because the switch goes off or the port changes, the page SHALL ask for it before it saves.
 
 #### Scenario: Turned on
 - **WHEN** the port reads 1883 and the installer turns the switch on

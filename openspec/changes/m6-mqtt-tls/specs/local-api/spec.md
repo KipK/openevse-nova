@@ -12,7 +12,7 @@ The installer MQTT resource SHALL report and store `tls` (boolean), and SHALL re
 - **THEN** the response is 422 `invalid_field` naming `password`, nothing is stored, and no clear connection is opened
 
 ### Requirement: Broker certificate route
-`PUT /api/v1/installer/mqtt/certificate` SHALL store one X.509 certificate sent in DER as `application/octet-stream`, at most 2048 B, and `DELETE` SHALL remove it. Both SHALL need an installer session, even while the MQTT page is open, and SHALL apply without a restart. Nova SHALL refuse with 422 `invalid_field` a body that is not one certificate or whose key it cannot use, and with 413 a longer one, storing nothing.
+`PUT /api/v1/installer/mqtt/certificate` SHALL store one X.509 certificate sent in DER as `application/octet-stream`, at most 2048 B, and `DELETE` SHALL remove it. Both SHALL need an installer session, even while the MQTT page is open, and SHALL apply without a restart. Both SHALL answer 200 with `certificate_sha256`, `null` after a removal. Nova SHALL refuse with 422 `invalid_field` a body that is not one certificate or whose key it cannot use, and with 413 a longer one, storing nothing.
 
 #### Scenario: Certificate stored
 - **WHEN** an installer session PUTs a valid certificate while the option is on

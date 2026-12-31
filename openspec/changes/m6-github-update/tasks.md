@@ -6,7 +6,7 @@ After `m6-tls-client`. Same branch.
 
 - [x] 0.1 Owner: GitHub Pages enabled (source: GitHub Actions), the two points of the proposal decided. Done 2026-12-31
 - [x] 0.2 Limits of Pages, and a whole image read by ranges on one connection. Done 2026-12-31 from a PC, on a public file of another project (B4, B11, B12). Left to 4.1 and 6.1: the time with 2,048 B of TCP reception; to 1.1: a first publication, and `latest.json` seen by the page at most 600 s late (B4)
-- [ ] 0.3 [L1] Page prototype in both languages, with the texts of `m6-mqtt-tls`. Before group 2. Check: `tools/ui-size.sh origin/main`, the limit of the proposal is enough for both changes
+- [x] 0.3 [L1] Page prototype in both languages, with the texts of `m6-mqtt-tls`. Done 2026-12-31, branch `m6-ui-proto`: this change 132,463 B, both 134,038 B of 134,144 B; 120,907 B without the French texts. `npm run check` and `npm test` pass, looked at in 320 px. The 106 B left must also hold the help of the TLS switch (`m6-mqtt-tls` 5.2)
 - [x] 0.4 Design review by a fresh `architect`. Done 2026-12-31: five high findings (B7, B9, B13 to B15), folded into D1b, D3, D3b, D4b and D6
 - [x] 0.4b `safety-reviewer` on the shared update path (D3, D4b, failure modes). Done 2026-12-31: no high finding; six medium and seven low, folded into D3, D3b, D4b, the failure modes, `network` and `firmware-update`, and into `m6-tls-client` and `m6-ap-memory`
 
@@ -38,7 +38,7 @@ After `m6-tls-client`. Same branch.
 
 ## 5. Page and guides
 
-- [ ] 5.1 [L1] Check and installation in English and French with the dialog and the password field of the file, D3b, each failure. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`
+- [ ] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`40be4eb4`): check and installation in English and French with the dialog and the password field of the file, D3b, each failure. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`
 - [ ] 5.2 Both guides: update from the charger, the charger needs Internet, sending a file as before or if the connection is too slow. Check: help and guide tests
 - [ ] 5.3 `tools/check.sh` on the merged tree. Check: every job passes
 

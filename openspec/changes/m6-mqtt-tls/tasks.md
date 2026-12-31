@@ -35,7 +35,7 @@ After `m6-ap-memory` and `m6-tls-client`. Independent of `m6-github-update`, but
 
 ## 5. Page and guides
 
-- [ ] 5.1 [L1] Switch, port, certificate file, errors, in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`
+- [ ] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`19d40c68`): switch, port, certificate file, errors, in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`
 - [ ] 5.2 Help and guides in both languages: where to find the certificate, give the authority rather than the broker's own, P-256, P-384 or RSA. Check: help tests; the commands of the guide make a certificate that Nova accepts
 - [ ] 5.3 `api/mqtt.md` and `firmware/esp32/README.md`. Check: read again
 - [ ] 5.4 `tools/check.sh` on the merged tree. Check: every job passes
