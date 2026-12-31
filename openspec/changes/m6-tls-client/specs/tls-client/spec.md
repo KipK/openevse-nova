@@ -17,8 +17,19 @@ Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher sui
 - **WHEN** a certificate of the chain is signed with SHA-1, or by an Ed25519 key
 - **THEN** the connection ends with `tls_certificate`
 
+### Requirement: Only a complete and ordered handshake is accepted
+Nova SHALL send no application data unless the server has sent, once each and in this order, its encrypted extensions, its certificate, the proof that it holds the key, and its end of handshake. After the server's first answer, Nova SHALL refuse any record in clear, except a change of cipher during the handshake.
+
+#### Scenario: Server that sends no certificate
+- **WHEN** a server ends its handshake without a certificate or without the proof of its key
+- **THEN** the connection ends with `tls_handshake` and no application data is sent
+
+#### Scenario: Record in clear in an open session
+- **WHEN** a record in clear is injected into an open connection, a close notice included
+- **THEN** the connection ends with an error, and the unit does not reset
+
 ### Requirement: The server is always verified
-Before it sends any application data, Nova SHALL verify that the server's certificate leads to an authority trusted for that connection, that every certificate sent by the server and used on that path is within its dates, that the certificate is meant for a server and names the host that was asked for among its alternative names, and that the server holds its private key.
+Before it sends any application data, Nova SHALL verify that the server's certificate leads to an authority trusted for that connection, that every certificate sent by the server and used on that path is within its dates, that the certificate is not limited to another use than a server and names the host that was asked for among its alternative names, and that the server holds its private key.
 
 #### Scenario: Valid server
 - **WHEN** the chain leads to a trusted authority and the certificate names the host
@@ -92,12 +103,20 @@ A record or a handshake message that does not fit the 6,144 B reception buffer S
 - **WHEN** a server sends random or truncated records at any step
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
 
+#### Scenario: Unexpected encrypted message
+- **WHEN** a server sends a correctly encrypted record that is empty or holds a handshake message out of place, before or after the handshake
+- **THEN** the connection ends with an error, and Nova neither panics nor resets
+
 ### Requirement: A handshake never delays the charger
-While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 1000 ms, and no cryptographic step SHALL keep core 0 for more than 500 ms. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
+While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 1000 ms, and no cryptographic step SHALL keep core 0 for more than 500 ms. Nova SHALL check at most 5 signatures of certificates per connection. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
 
 #### Scenario: Off during a handshake
 - **WHEN** a user sets mode Off while Nova verifies a chain of RSA certificates on a single-core board
 - **THEN** the Off is stored within 1000 ms
+
+#### Scenario: Forged chain
+- **WHEN** a server sends 4 false intermediates that all carry the name of the authority
+- **THEN** the connection ends with `tls_certificate` after at most 5 signature checks
 
 #### Scenario: Silent server
 - **WHEN** a server accepts the TCP connection and never answers
