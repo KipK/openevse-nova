@@ -58,7 +58,7 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 ## 7. End
 
 - [x] 7.1 Code review by a read-only `senior-dev` and by the `safety-reviewer`. Check: no open high or medium finding
-- [ ] 7.2 `tools/check.sh` once on the final tree. Check: every job passes [L1, L2]
+- [x] 7.2 `tools/check.sh` once on the final tree. Check: every job passes [L1, L2]
 
 ## 8. Hardware (owner)
 

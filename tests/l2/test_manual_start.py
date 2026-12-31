@@ -280,9 +280,11 @@ def test_scenario_power_cut_while_waiting(unit):
     _plug_in(unit)
     start = relay_len(unit)
     _power_cut(unit)
-    # Under the boot lock, with the option in use, the car is unknown rather than absent.
-    s = _wait_state(unit, lambda _: True, "the link after the cut")
-    assert relay_state(ChainEmu(unit))["locked"] == "1" and s["vehicle_connected"] is None, s
+    # Paused under the boot lock, the car is not taken for absent. The simulator still reports it there; a real
+    # controller does not, and it is then unknown (L1, `scenario_asleep_under_the_boot_lock`).
+    _wait_state(unit, lambda s: s["status"]["kind"] == "paused" and s["vehicle_connected"] is not False,
+                "the pause, the car not absent", 20)
+    assert relay_state(ChainEmu(unit))["locked"] == "1"
     _wait_frame(unit, start, "SB")
     sim(unit, "/api/ev/request_charge")
     _stays_waiting(unit, start, 15_000)
