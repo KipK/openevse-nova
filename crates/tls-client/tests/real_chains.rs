@@ -102,9 +102,9 @@ fn github() {
     // P-384 all along, and RSA for the last one if X1 alone is known.
     assert_eq!(run(&chain, &[ye]), (accepted, 2));
     assert_eq!(run(&chain, &[ROOT_X2]), (accepted, 3));
-    // With X1 alone, one signature too many: the image holds the other roots (design D1b).
-    let too_many = refused(CertificateError::TooManySignatures);
-    assert_eq!(run(&chain, &[ROOT_X1]), (too_many, 3));
+    // With X1 alone, one authority too many: the image holds the other roots (design D1b).
+    let unknown = refused(CertificateError::UnknownAuthority);
+    assert_eq!(run(&chain, &[ROOT_X1]), (unknown, 0));
     // One bit of the last signature.
     let mut changed = chain.clone();
     *changed[2].last_mut().unwrap() ^= 1;

@@ -27,7 +27,7 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 
 ## 2. Firmware
 
-- [ ] 2.1 First the stack of the update's path, added up as in D5, written there. Then `tls.rs` as in D7, compiled with `test-hooks` only. The generator gets a purpose of its own (`rng.rs`: the table `FIRST` grows with it), and the comment of the socket slots in `net.rs` names the shared one. Check: `test esp32` and `test esp32s3` link, `release esp32` is unchanged in size and static RAM; the static RAM of the test image is balanced in `heap.rs`; the size of the handshake's box written in D4
+- [ ] 2.1 Stack of the update's path added up first: 23,392 B, two intermediates at most (D5). Then `tls.rs` as in D7, compiled with `test-hooks` only. The generator gets a purpose of its own (`rng.rs`: the table `FIRST` grows with it), and the comment of the socket slots in `net.rs` names the shared one. Check: `test esp32` and `test esp32s3` link, `release esp32` is unchanged in size and static RAM; the static RAM of the test image is balanced in `heap.rs`; the size of the handshake's box written in D4
 - [ ] 2.2 `build.sh`, `check-guard.sh`, `firmware.yml` and `nightly.yml`: 1,769,472 B for test and emulator images, the release limit unchanged. Check: `check-guard.sh` refuses an oversized image of each kind
 - [ ] 2.3 Test route of D11, with its test authorities. Check: 404 on a release image; with MQTT connected, 20 openings without a reset, and MQTT comes back after each
 - [ ] 2.4 Code review of the group, and `safety-reviewer` for the reader's bus. Check: no open finding
@@ -35,7 +35,7 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 ## 3. Emulator
 
 - [ ] 3.1 [L2] A local TLS server with the test authorities: each error of D7, silent server, network lost during the handshake, long chain, cut in the middle, low heap, second connection, 50 failures in a row. Check: scenarios of `tls-client`; heap, reader and MQTT back after each
-- [ ] 3.2 [L2] After 0.4. Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and four false intermediates; two event streams open, simulated reader polled; on two cores and with the single-core image. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
+- [ ] 3.2 [L2] After 0.4. Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and the longest chain accepted (RSA 4096); two event streams open, simulated reader polled; on two cores and with the single-core image. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
 - [ ] 3.3 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 4. Board

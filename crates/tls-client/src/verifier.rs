@@ -25,8 +25,10 @@ use crate::TlsError;
 
 /// Signatures of certificates computed for one connection (design D1b).
 const MAX_SIGNATURES: u8 = 3;
-/// Certificates a server may send after its own.
-const MAX_INTERMEDIATES: usize = 4;
+/// Certificates looked at after the server's own, which come in the order of the path (RFC 8446,
+/// section 4.4.2). More would need more signatures than [`MAX_SIGNATURES`], and webpki takes about
+/// 1,500 bytes of stack for each one it goes through (design D5).
+const MAX_INTERMEDIATES: usize = 2;
 /// The largest key taken: RSA of 4096 bits is 526 bytes.
 const MAX_KEY: usize = 540;
 
@@ -54,7 +56,7 @@ pub enum CertificateError {
     NotYetValid,
     /// Only an exact certificate is trusted, and the server has another one.
     NotTheStoredCertificate,
-    /// No path leads to a known authority.
+    /// No path leads to a known authority, or it goes through more than 2 others.
     UnknownAuthority,
     /// A signature on the path is wrong.
     WrongSignature,
@@ -62,8 +64,6 @@ pub enum CertificateError {
     Unsupported,
     /// It is limited to another use than a server.
     WrongUsage,
-    /// More than 4 intermediate authorities.
-    ChainTooLong,
     /// More than 3 signatures would have to be checked.
     TooManySignatures,
     /// Anything else: not well formed, a constraint not met, an authority used as a server.
@@ -336,10 +336,7 @@ impl<'a> Verifier<'a> {
             }
             let mut intermediates: [&[u8]; MAX_INTERMEDIATES] = [&[]; MAX_INTERMEDIATES];
             let mut count = 0;
-            for der in entries {
-                let slot = intermediates
-                    .get_mut(count)
-                    .ok_or(TlsError::Certificate(CertificateError::ChainTooLong))?;
+            for (slot, der) in intermediates.iter_mut().zip(entries) {
                 *slot = der;
                 count += 1;
             }

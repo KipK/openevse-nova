@@ -294,13 +294,15 @@ fn intermediate_authorities() {
             assert_eq!(refused(&setup), CertificateError::UnknownAuthority);
         }
     }
-    for count in 3..=4 {
+    // Those after the second one are not looked at, useful or not.
+    let mut setup = Setup::chain(2);
+    setup.chain.extend(Setup::chain(6).chain);
+    assert_eq!(accepted(&setup).signatures, 3);
+    for count in 3..=6 {
         let outcome = run(&Setup::chain(count));
-        let too_many = Err(TlsError::Certificate(CertificateError::TooManySignatures));
-        assert_eq!((outcome.opened, outcome.signatures), (too_many, 3));
+        let unknown = Err(TlsError::Certificate(CertificateError::UnknownAuthority));
+        assert_eq!((outcome.opened, outcome.signatures), (unknown, 0));
     }
-    let error = TlsError::Certificate(CertificateError::ChainTooLong);
-    assert_eq!(run(&Setup::chain(5)).opened, Err(error));
 }
 
 /// A server that signs another one as if it were an authority.

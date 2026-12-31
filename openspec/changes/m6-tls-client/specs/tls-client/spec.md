@@ -120,15 +120,11 @@ A record or a handshake message that does not fit the 6,144 B reception buffer S
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
 
 ### Requirement: A handshake never delays the charger
-While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 1000 ms, and the verification of the certificates SHALL keep core 0 for at most 900 ms in one go. The other tasks SHALL run between two records received from the server. Nova SHALL check at most 3 signatures of certificates per connection. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
+While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 1000 ms, and the verification of the certificates SHALL keep core 0 for at most 900 ms in one go. The other tasks SHALL run between two records received from the server. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
 
 #### Scenario: Off during a handshake
 - **WHEN** a user sets mode Off while Nova verifies a chain of RSA certificates on a single-core board
 - **THEN** the Off is stored within 1000 ms
-
-#### Scenario: Forged chain
-- **WHEN** a server sends 4 false intermediates that all carry the name of the authority
-- **THEN** the connection ends with `tls_certificate` after at most 3 signature checks
 
 #### Scenario: Silent server
 - **WHEN** a server accepts the TCP connection and never answers
@@ -137,6 +133,17 @@ While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms
 #### Scenario: Network lost during the handshake
 - **WHEN** the station loses its network while a handshake waits for the server
 - **THEN** the connection ends within 15 s, and its memory is freed
+
+### Requirement: A server cannot order long computations
+Nova SHALL check at most 3 signatures of certificates per connection, and SHALL look at no more than the first 2 certificates sent after the server's own.
+
+#### Scenario: Forged chain
+- **WHEN** a server sends 4 false intermediates that all carry the name of the authority
+- **THEN** the connection ends with `tls_certificate` after at most 3 signature checks
+
+#### Scenario: Long private chain
+- **WHEN** the path to the trusted authority goes through 3 other authorities
+- **THEN** the connection ends with `tls_certificate`, without a signature check
 
 ### Requirement: The stack keeps its margin with TLS
 The main stack used with a TLS handshake and two event streams SHALL be at most 24,576 B, whichever task opens the connection.

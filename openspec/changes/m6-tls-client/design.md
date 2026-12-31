@@ -127,10 +127,22 @@ The handshake is polled through `Pin<Box<dyn Future>>`, built in a function that
 |---|---:|
 | MQTT, chain of three, RSA 4096: 2,768 + 2,160 + 992 + 4,000 + 2,160 + 304 + 4,384 | 16,768 |
 | The same with P-384 | about 18,400 |
-| Update, inside the HTTP server and the update's own future | **not known**, 2.1 |
-| Four intermediates instead of two (A32) | about 1,440 more |
+| Update, chain of three up to an RSA 4096 authority | 23,392 |
 
-The limit is 24,576 B used, and other paths already reach 22,548 B (A32). Task 2.1 adds up the update's path before the rest is written. If it does not fit, the handshake alone gets a small task of its own.
+The limit is 24,576 B used, and other paths already reach 22,548 B (A32). The update's path, frames of `test esp32` with a throwaway call of `crates/tls-client` linked in (2026-12-31, not run):
+
+| Frames | Bytes |
+|---|---:|
+| Start of the chip to the HTTP task: 144 + 48 | 192 |
+| HTTP connection, then the router, in which the update's code is inlined: 1,104 + 48 + 5,200 | 6,352 |
+| Boxed handshake, `embedded-tls`, certificate, chain: 1,936 + 1,200 + 1,456 + 1,408 | 6,000 |
+| `rustls-webpki`, 1,488 per level, 3 levels | 4,464 |
+| RSA: 144 + 48 + 3,424 + 2,656 + 112 | 6,384 |
+| **Total** | **23,392** |
+
+Not counted: interrupt frames, and the update's own future if the compiler does not inline it in the router. Read on the emulator (3.2) and on the board (4.1).
+
+`rustls-webpki` goes one level deeper for each intermediate that matches: four of them would reach 26,368 B. The verifier therefore gives it only the first two that the server sends, which come in the order of the path. A longer path needs more than 3 signatures and was refused anyway. GitHub's chains need one (21,904 B).
 
 ### D6. Known authorities
 
@@ -181,7 +193,7 @@ pub async fn reset(socket: TcpSocket<'_>);
 ```
 
 - **Time limits** are Embassy timers: those of the network stack stop with the link (A33). A call that runs out of time is dropped, and the connection is then over.
-- **Reader** (A27): `handshake` waits for the bus before the first message, and `Paced` each time a read brings bytes, that is before each computation. The next read frees the bus and lets the other tasks run before it waits. After the handshake `Paced` leaves the bus alone, or each sector written would wait for it. As elsewhere, 250 ms without the bus and the computation goes on.
+- **Reader** (A27): `handshake` waits for the bus before the first message, and `Paced` each time a read brings bytes, that is before each computation. The next read frees the bus and lets the other tasks run **twice** before it waits: the executor starts with the task woken last, and after a single pause the handshake could take the bus back before the reader. After the handshake `Paced` leaves the bus alone, or each sector written would wait for it. As elsewhere, 250 ms without the bus and the computation goes on.
 - **No TLS close**: neither use needs one. MQTT has sent its DISCONNECT, the update has its whole answer; the socket is then aborted.
 - **Log**: the reason of a refusal is written as a fixed text, not with `{:?}`, whose names would go to the static RAM.
 
