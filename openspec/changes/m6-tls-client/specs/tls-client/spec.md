@@ -120,11 +120,11 @@ A record or a handshake message that does not fit the 6,144 B reception buffer S
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
 
 ### Requirement: A handshake never delays the charger
-While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 1000 ms, and the verification of the certificates SHALL keep core 0 for at most 900 ms in one go. The other tasks SHALL run between two records received from the server. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
+While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 2000 ms, and the verification of the server SHALL keep core 0 for at most 1200 ms in one go. The other tasks SHALL run between two records received from the server. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.
 
 #### Scenario: Off during a handshake
-- **WHEN** a user sets mode Off while Nova verifies a chain of RSA certificates on a single-core board
-- **THEN** the Off is stored within 1000 ms
+- **WHEN** a user sets mode Off while Nova verifies a chain of P-384 certificates on a single-core board
+- **THEN** the Off is stored within 2000 ms
 
 #### Scenario: Silent server
 - **WHEN** a server accepts the TCP connection and never answers

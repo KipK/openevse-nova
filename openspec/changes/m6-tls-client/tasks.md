@@ -8,7 +8,7 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 - [x] 0.2 [L3] 4 MB dev board (v1.0, one core), throwaway image, 2026-12-31: each step timed, connections to GitHub Pages and `github.com`. A16, A17 and A23 to A26 filled in. Not done: a P-256 broker (no answer), the 16 MB board, a controller on the line; all three are in 4.1
 - [x] 0.3 Design review by a fresh `architect`. Done 2026-12-31: four high findings (A20 to A22, length of one step), all folded into D1 and D1b
 - [x] 0.3b Second review before group 2. Done 2026-12-31: five high findings, four folded into D4, D7 and D11, the fifth (time to store an Off, D1b) is 0.4
-- [ ] 0.4 Owner, then `safety-reviewer`: the time to store an Off while an encrypted connection opens, D1b. The answer goes into the specs `tls-client` and `config`. Blocks 3.2, not 2.1 to 2.3
+- [x] 0.4 Owner: the time to store an Off while an encrypted connection opens (D1b). Accepted 2026-12-31: 2000 ms, core 0 kept at most 1200 ms; written in the specs `tls-client` and `config`. `safety-reviewer` reads it with 2.4
 
 ## 1. `crates/tls-verify`
 
@@ -30,12 +30,12 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 - [ ] 2.1 Stack of the update's path added up first: 23,392 B, two intermediates at most (D5). Then `tls.rs` as in D7, compiled with `test-hooks` only. The generator gets a purpose of its own (`rng.rs`: the table `FIRST` grows with it), and the comment of the socket slots in `net.rs` names the shared one. Check: `test esp32` and `test esp32s3` link, `release esp32` is unchanged in size and static RAM; the static RAM of the test image is balanced in `heap.rs`; the size of the handshake's box written in D4
 - [ ] 2.2 `build.sh`, `check-guard.sh`, `firmware.yml` and `nightly.yml`: 1,769,472 B for test and emulator images, the release limit unchanged. Check: `check-guard.sh` refuses an oversized image of each kind
 - [ ] 2.3 Test route of D11, with its test authorities. Check: 404 on a release image; with MQTT connected, 20 openings without a reset, and MQTT comes back after each
-- [ ] 2.4 Code review of the group, and `safety-reviewer` for the reader's bus. Check: no open finding
+- [ ] 2.4 Code review of the group, and `safety-reviewer` for the reader's bus and the time of an Off (0.4). Check: no open finding
 
 ## 3. Emulator
 
 - [ ] 3.1 [L2] A local TLS server with the test authorities: each error of D7, silent server, network lost during the handshake, long chain, cut in the middle, low heap, second connection, 50 failures in a row. Check: scenarios of `tls-client`; heap, reader and MQTT back after each
-- [ ] 3.2 [L2] After 0.4. Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and the longest chain accepted (RSA 4096); two event streams open, simulated reader polled; on two cores and with the single-core image. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
+- [ ] 3.2 [L2] Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and the longest chain accepted (RSA 4096); two event streams open, simulated reader polled; on two cores and with the single-core image. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
 - [ ] 3.3 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 4. Board

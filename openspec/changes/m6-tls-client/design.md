@@ -77,15 +77,9 @@ The other tasks run between two records of the server, never inside one. The con
 | 3 P-384 signatures | 0.83 s | about 1.55 s |
 | The same, with a P-384 key, all in one record | 1.1 s | about 1.8 s |
 
-So the bounds of the spec, 1000 ms for the Off and 900 ms in one go, do not hold with P-384.
+So 1000 ms for the Off does not hold with P-384. **Owner, 2026-12-31**: while an encrypted connection opens, an Off is stored within 2000 ms, and core 0 is kept at most 1200 ms in one go. Exposed: a power cut within these 2 s, after which the former mode comes back. The controller gets the Off about 1.1 s late at worst; during an update it is already held paused.
 
-**Waiting for the owner** (task 0.4). The specs keep 1000 ms and 900 ms until then.
-
-| Option | Cost |
-|---|---|
-| **Recommended**: an Off given while an encrypted connection opens is stored within 2000 ms, and core 0 is kept at most 1200 ms in one go | An exception in `tls-client` and `config`. Exposed: a power cut within these 2 s, after which the former mode comes back. The controller itself gets the Off about 1.1 s late at worst; during an update it is already held paused |
-| Two signatures at most instead of three | Core 0 at most 0.82 s, the Off still about 1.55 s; the reserve for a new root is lost |
-| The handshake waits while a setting is being stored | More code, and an Off that arrives during a computation still waits for its end |
+*Rejected*: two signatures at most (the Off still takes about 1.55 s, and the reserve for a new root is lost); a handshake that waits while a setting is stored (more code, and an Off that arrives during a computation waits all the same).
 
 A verifier that can wait between two signatures needs a change of the library (#194).
 

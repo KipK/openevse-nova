@@ -36,6 +36,7 @@ The new chain of `github.com` ends the study's main option (a P-256 anchor for t
 ### Modified Capabilities
 
 - `firmware-runtime`: size limit of the images that are never shipped.
+- `config`: time to store an Off while an encrypted connection opens.
 - `rfid-access`: the reader's transfers are also kept whole while a connection opens.
 
 ## Impact
@@ -44,7 +45,7 @@ New crates `crates/tls-verify` and `crates/tls-client`, one firmware module, `fi
 
 ## Safety impact
 
-No RAPI or current code changes. Two points for `safety-reviewer`: the time to store an Off while a connection opens (design D1b, waiting for the owner), and the bus of the badge reader (design D7).
+No RAPI or current code changes. Two points for `safety-reviewer`: the time to store an Off while a connection opens (design D1b, 2000 ms accepted by the owner), and the bus of the badge reader (design D7).
 
 ## Out of scope
 
