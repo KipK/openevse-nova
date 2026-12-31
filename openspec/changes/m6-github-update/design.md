@@ -67,7 +67,7 @@ Figures of `m3-vehicle-data` on the classic board, MQTT given up, reserve of tod
 | 1, not proven | 82,136 | 63,072 | 19,064 | 13,760 | 5,304 |
 | 2, not proven | 75,384 | 63,072 | 12,312 | 13,760 | refused, `busy` |
 
-`m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The connection takes about 1,100 B more than in this table (`m6-tls-client` D1b). The study could not promise two streams. Ranges make it possible while the pause is proven. To be confirmed in 0.2 of `m6-tls-client` and 4.2 here.
+`m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The study could not promise two streams. Ranges make it possible while the pause is proven. To be confirmed in 0.2 of `m6-tls-client` and 4.2 here.
 
 ### D6. What makes an image trusted
 

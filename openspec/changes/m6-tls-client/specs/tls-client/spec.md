@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: One TLS profile
-Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept server and chain signatures made with SHA-256 by RSA keys of 2048 to 4096 bits or by ECDSA P-256 keys, or with SHA-384 by ECDSA P-384 keys, and no other.
+Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher suite `TLS_AES_128_GCM_SHA256` and a key exchange on P-256. It SHALL accept certificates signed by RSA keys of 2048 to 4096 bits with SHA-256, SHA-384 or SHA-512, or by ECDSA P-256 or P-384 keys with SHA-256 or SHA-384, and no other.
 
 #### Scenario: Server limited to TLS 1.2
 - **WHEN** Nova connects to a server that offers TLS 1.2 only
@@ -19,6 +19,14 @@ Nova SHALL open outgoing encrypted connections with TLS 1.3 only, the cipher sui
 
 ### Requirement: Only a complete and ordered handshake is accepted
 Nova SHALL send no application data unless the server has sent, once each and in this order, its encrypted extensions, its certificate, the proof that it holds the key, and its end of handshake. After the server's first answer, Nova SHALL refuse any record in clear, except a change of cipher during the handshake.
+
+#### Scenario: Server recorded earlier
+- **WHEN** the messages of an earlier connection are played back to a new one
+- **THEN** the connection ends with an error and no application data is sent
+
+#### Scenario: Generator not ready
+- **WHEN** a connection is asked for while no random bytes can be drawn
+- **THEN** nothing is sent to the server and the connection fails
 
 #### Scenario: Server that sends no certificate
 - **WHEN** a server ends its handshake without a certificate or without the proof of its key
@@ -104,7 +112,7 @@ A record or a handshake message that does not fit the 6,144 B reception buffer S
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
 
 #### Scenario: Unexpected encrypted message
-- **WHEN** a server sends a correctly encrypted record that is empty or holds a handshake message out of place, before or after the handshake
+- **WHEN** a server sends a correctly encrypted record that holds no content type, an empty handshake message or a handshake message out of place, before or after the handshake
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
 
 ### Requirement: A handshake never delays the charger

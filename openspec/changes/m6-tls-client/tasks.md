@@ -19,7 +19,7 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 - [ ] 1.3b [L1] The verifier on it: borrowed chain, server key of at most 540 B, signature of the handshake. Check: copied certificate, wrong signature scheme, empty list, more than 4 intermediates
 - [ ] 1.4 [L1] The four authorities as subject and key, produced by a script from the certificates published by ISRG. Check: a test compares their SHA-256 key fingerprints with the published ones
 - [ ] 1.5 [L1] A hostile server that encrypts correctly: random, truncated, empty, repeated and reordered messages at each step, and random bytes, against the whole client. Check: no panic, one default-size run
-- [ ] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code and the changes to the protocol line by line. Check: no open finding
+- [ ] 1.6 Review of the group by a read-only `senior-dev`, the RSA and P-384 code and the changes to the protocol line by line. Check: no open finding. First round 2026-12-31: no high finding, two medium (random bytes repeated by a caller, signatures refused), six low; being fixed
 
 ## 2. Firmware
 

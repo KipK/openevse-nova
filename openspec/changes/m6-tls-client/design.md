@@ -46,8 +46,12 @@ The certificates are ours to check. `rustls-webpki` is the validator of rustls: 
 - the messages come in one order only: EncryptedExtensions, Certificate, CertificateVerify, Finished. Anything missing, repeated or out of order ends the connection, and so does a certificate request;
 - after ServerHello, a record in clear is refused, except ChangeCipherSpec during the handshake;
 - no input can panic: an empty record and an unexpected message are errors;
-- the verifier is asynchronous (D1b), and says itself whether the server is proven; the caller checks it again before the first write;
+- the verifier is asynchronous (D1b), and the connection opens only if it says that the server is proven;
+- each opening draws its own random bytes, and fails if the generator is not ready: the same bytes used twice would let a recorded server be replayed;
+- no call loses or repeats a byte when it is dropped (A15 no longer holds in this copy);
 - Nova offers only the signatures it can check, and sends no server name when the host is an address.
+
+A server that asks for a client certificate is refused, even when it would do without: brokers do not ask by default.
 
 *Rejected*: the published crate with checks around it (a panic cannot be caught); the verifier of `embedded-tls` (A4); `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password.
 
@@ -59,7 +63,7 @@ The certificates are ours to check. `rustls-webpki` is the validator of rustls: 
 2. The verifier computes that one signature outside of the walk, keeps its result, and lets the other tasks run.
 3. The walk starts again, and finds the kept results.
 
-After 5 signatures (4 intermediates and the server) the connection is refused. The walk without signatures is short, so the longest step is one signature. The work noted takes about 1,100 B, in the block of the connection.
+After 5 signatures of certificates (4 intermediates and the server) the connection is refused. The proof of the server's key is one more. The walk without signatures is short, so the longest step is one signature. The work noted is the addresses of the bytes, which do not move meanwhile: about 200 B with the results kept.
 
 *Rejected*: a separate low-priority thread. It needs a stack of about 12 KB from the heap during the handshake.
 
@@ -73,7 +77,7 @@ Code of our own in this place is a risk. It is held by the published Wycheproof 
 
 ### D3. One profile
 
-TLS 1.3, `TLS_AES_128_GCM_SHA256`, key exchange on P-256, signatures RSA or ECDSA P-256 with SHA-256, or ECDSA P-384 with SHA-384. The cipher and the curve of the exchange are the ones every TLS 1.3 server must support. P-384 serves certificates only.
+TLS 1.3, `TLS_AES_128_GCM_SHA256`, key exchange on P-256, certificates signed by RSA (SHA-256, 384 or 512) or by ECDSA on P-256 or P-384 (SHA-256 or 384); the server proves its own key with RSA-PSS SHA-256, P-256 with SHA-256 or P-384 with SHA-384. An authority made on P-384 with the default options of OpenSSL signs with SHA-256, hence the pairs. The cipher and the curve of the exchange are the ones every TLS 1.3 server must support. P-384 serves certificates only.
 
 ### D4. Buffers
 
@@ -81,10 +85,9 @@ TLS 1.3, `TLS_AES_128_GCM_SHA256`, key exchange on P-256, signatures RSA or ECDS
 |---|---:|
 | Reception | 6,144 |
 | Emission | 1,024 |
-| Future, with the connection and the server's key | 3,520 |
-| Signature being checked (D1b), during the handshake | 1,100 |
+| Connection, verifier and future, during the handshake | about 3,000, to be measured with the real socket |
 | TCP, 2,048 + 1,024 | 3,072 |
-| **Total** | **14,860** |
+| **Total** | **about 13,300** |
 
 The study needed 39,688 B. A use must then keep the records small: the update asks for ranges, MQTT 5 announces 512 B. A larger record ends the connection with an error, never with a write out of the buffer.
 
