@@ -129,8 +129,13 @@ new MutationObserver(() => {
 
 
 def _tile(page, label: str) -> str:
-    """The text of the figure under a label of the Charge screen ("Measured current", "Allowed maximum")."""
+    """The text of the figure under a label of the Charge screen, such as "Allowed maximum"."""
     return page.get_by_text(label, exact=True).locator("xpath=..").inner_text()
+
+
+def _current(page) -> str:
+    """The measured current, beside the power in the status block."""
+    return page.locator(".status-card .power small").inner_text()
 
 
 def _main_text(page) -> str:
@@ -174,7 +179,7 @@ def test_scenario_ui_smoke_against_the_emulated_unit(unit_page):
         # 2. the live state
         step(2, "live state")
         _status(page, "Charging now")
-        wait_until(lambda: AMPS.search(_tile(page, "Measured current")), timeout_s=30, what="a measured current")
+        wait_until(lambda: AMPS.search(_current(page)), timeout_s=30, what="a measured current")
         assert "16 A" in _tile(page, "Allowed maximum"), _tile(page, "Allowed maximum")
         assert "16 A" in _tile(page, "Chosen limit"), _tile(page, "Chosen limit")
         assert _state(port)["limits"]["permitted_ma"] == 16_000
@@ -203,7 +208,7 @@ def test_scenario_ui_smoke_against_the_emulated_unit(unit_page):
         assert _state(port)["requested"]["kind"] == "run", "the resume was never accepted"
         wait_until(lambda: _charging(unit), timeout_s=CHARGE_WAIT_S, what="the charge to resume", step_s=2)
         _status(page, "Charging now")
-        wait_until(lambda: AMPS.search(_tile(page, "Measured current")), timeout_s=30, what="a measured current")
+        wait_until(lambda: AMPS.search(_current(page)), timeout_s=30, what="a measured current")
 
         # 4. a Nova restart: "no connection", then reconnect and resync with no reload and no polling
         step(4, "Nova restart")
@@ -242,7 +247,6 @@ def test_scenario_ui_smoke_against_the_emulated_unit(unit_page):
         page.screenshot(path=str(shots / "controller-fault.png"))
         assert CONTROLLER_EXPLANATION in controller_text, controller_text
         assert not AMPS.search(controller_text), f"a current figure while the controller does not answer: {controller_text}"
-        assert _tile(page, "Measured current").endswith("—"), _tile(page, "Measured current")
         # The hero shows only the status block when no figure is available (m1-web-ui 10.9): no allowed-maximum tile.
         assert page.get_by_text("Allowed maximum", exact=True).count() == 0, _main_text(page)
         controller_chip = page.get_by_text("Nova online", exact=True)
@@ -258,7 +262,7 @@ def test_scenario_ui_smoke_against_the_emulated_unit(unit_page):
         assert page.get_by_text(NO_CONNECTION).count() == 0 and page.get_by_text("Local control").count() == 0
         # The cut ends by itself (no heartbeat fallback: CUT_S < 30 s): the page recovers with no action.
         _status(page, "Charging now", timeout=150_000)
-        wait_until(lambda: AMPS.search(_tile(page, "Measured current")), timeout_s=30, what="a measured current")
+        wait_until(lambda: AMPS.search(_current(page)), timeout_s=30, what="a measured current")
         assert cut["start"] <= len(_log(unit))
 
         # 7. Settings > Developer > Open console: lines arrive over the stream, no /api/v1/console request

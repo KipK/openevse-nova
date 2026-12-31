@@ -568,6 +568,7 @@ def _start_without_vehicle(unit, since_ms: float, pace: Pace, name: str) -> None
     assert 89 <= delay_s <= 101, f"`$FE` {delay_s:.1f} s after the first good value"
     sc = [b for _, b in unit["relay"].commands(since_ms, fe) if b.startswith("SC ")]
     assert sc and sc[-1] == "SC 9 V", sc
-    s = _wait(unit, lambda s: s["status"]["kind"] == "disconnected" and s["limits"]["permitted_ma"] == 9000,
+    # Without a vehicle the status is "disconnected" before the controller wakes: "following" is what tells it woke.
+    s = _wait(unit, lambda s: s["status"]["kind"] == "disconnected" and s["solar"]["state"] == "following",
               "9 A offered", 30)
-    assert _cap(s) == 9000 and s["solar"]["state"] == "following", _brief(s)
+    assert _cap(s) == 9000 and s["limits"]["permitted_ma"] == 9000, _brief(s)
