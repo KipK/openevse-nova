@@ -1,6 +1,6 @@
 # Tasks
 
-Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` before v1 is published.
+Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Merged to `main` before v1: the owner wants the first release to have TLS (2026-12-31).
 
 ## 0. Probes and reviews
 
