@@ -86,7 +86,11 @@ While the wall clock is unset, Nova SHALL accept no server whose certificate dat
 - **THEN** the connection opens
 
 ### Requirement: A connection has a bounded cost
-At most one TLS connection SHALL be open at a time. It SHALL take at most 16,384 B of heap, TCP buffers included, only while it exists, and SHALL be refused with `no_memory` when less than the HTTP heap floor would stay free. While no connection is open, TLS SHALL hold no heap.
+At most one TLS connection SHALL exist at a time, and a second one SHALL be refused at once with `busy`. A connection SHALL take at most 16,384 B of heap, TCP buffers included, only while it exists, and SHALL be refused with `no_memory` when less than the HTTP heap floor would stay free. While no connection is open, TLS SHALL hold no heap.
+
+#### Scenario: Second connection
+- **WHEN** a connection is open and another one is asked for
+- **THEN** the second one is refused with `busy` and the first one goes on
 
 #### Scenario: Low heap
 - **WHEN** opening a connection would leave less than 32,768 B free
@@ -94,7 +98,7 @@ At most one TLS connection SHALL be open at a time. It SHALL take at most 16,384
 
 #### Scenario: Repeated failures
 - **WHEN** 50 connections in a row fail at different steps of the handshake
-- **THEN** the free heap returns to its value before the first one
+- **THEN** the free heap returns to its value before the first one, and MQTT and the badge reader work as before
 
 ### Requirement: Oversized data ends the connection
 A record or a handshake message that does not fit the 6,144 B reception buffer SHALL end the connection with an error. A connection cut without a TLS close SHALL be reported as an error, never as the end of the data.
@@ -130,11 +134,19 @@ While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms
 - **WHEN** a server accepts the TCP connection and never answers
 - **THEN** the connection ends with `timeout` within 15 s, and its memory is freed
 
+#### Scenario: Network lost during the handshake
+- **WHEN** the station loses its network while a handshake waits for the server
+- **THEN** the connection ends within 15 s, and its memory is freed
+
 ### Requirement: The stack keeps its margin with TLS
-The main stack used with a TLS handshake, two event streams and an MQTT session SHALL be at most 24,576 B.
+The main stack used with a TLS handshake and two event streams SHALL be at most 24,576 B, whichever task opens the connection.
 
 #### Scenario: Longest chain accepted
 - **WHEN** Nova verifies a chain of three RSA certificates up to an RSA 4096 authority
+- **THEN** the main stack used is at most 24,576 B
+
+#### Scenario: Four false intermediates
+- **WHEN** a server sends 4 false intermediates that all carry the name of the authority
 - **THEN** the main stack used is at most 24,576 B
 
 ### Requirement: Nothing secret in the log

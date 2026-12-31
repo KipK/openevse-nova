@@ -20,6 +20,7 @@ Crates touched: `api` (admission, address, answers of the server, tested on the 
 | B8 | The UI is 131,057 B of 131,072 B | build of `9046623d` |
 | B9 | Pages is enabled on the repository, source GitHub Actions, HTTPS enforced; nothing is published yet | GitHub API, 2026-12-31 |
 | B10 | A file of a release page starts at `github.com` (B1), which redirects to `release-assets.githubusercontent.com`. That second host has the RSA chain of B2 and serves ranges. Neither answer has an `access-control-allow-origin`, so the charger's page cannot read the file or its address either. `api.github.com` has the P-384 chain too | `openssl`, `curl` on another project's release, 2026-12-31 |
+| B11 | With 2,048 B of TCP reception, an answer of 4,873 B takes about 3 round trips. A file of 1,500,000 B, 367 ranges, then stays within 300 s, flash included, up to a round trip of about 200 ms | calculated; 31 ms from the board to GitHub, `m6-tls-client` A23. Not tried: 367 ranges on one connection (20 were, B3) |
 
 ## Decisions
 
@@ -46,6 +47,8 @@ The page reads `latest.json` on a press, compares it with the version shown, and
 
 `POST /api/v1/installer/firmware/download`. `upload.rs` is split: admission, PIN, hold, pause proof, MQTT's memory, sectors and switch are shared; only the source of the bytes differs (request body, or ranges). The request stays open until the end and answers what the upload answers. So: no new task, no job to follow, no new state, and `firmware_update` already shows the progress.
 
+Order, once MQTT holds nothing, in one step without a wait: `tls::Memory`, then the work block with its reserve (`m6-tls-client` D4). The admission adds `Memory::BYTES` to what an update needs. The memory is kept to the last range, then freed before the switch.
+
 The size is known only after the first range. The checks that need it (slot, end of image) come then, before the first erase.
 
 A phone may give up on a request without an answer for a minute. The page therefore follows `firmware_update` in the state, as it does today, and concludes from it if the request is lost.
@@ -54,7 +57,7 @@ A phone may give up on a request without an answer for a minute. The page theref
 
 `Range: bytes=n-n+4095` on one connection kept open. One range is one flash sector. Accepted: status 206, `Content-Range` with the expected start and an unchanged total, `Content-Length` equal to the range, no `Transfer-Encoding` nor `Content-Encoding`. Anything else ends the update. Header lines are read one at a time in 256 B, 4,096 B in all; other lines are skipped.
 
-A cut resumes at the next sector over a new connection. Three cuts in a row without a new sector end the update. Bounds kept from the upload: 10 s without data, 300 s in all.
+A cut resumes at the next sector over a new connection. Three cuts in a row without a new sector end the update. Bounds: 10 s for a read, which returns once a whole record is there, 5 s for a request to leave, 300 s in all. Each cut, a refused box of the handshake included, ends the connection and aborts the socket; the next one uses the same memory. The connection is not closed at the end, only aborted: the whole answer is there.
 
 ### D5. Memory
 
@@ -67,7 +70,9 @@ Figures of `m3-vehicle-data` on the classic board, MQTT given up, reserve of tod
 | 1, not proven | 82,136 | 63,072 | 19,064 | 13,760 | 5,304 |
 | 2, not proven | 75,384 | 63,072 | 12,312 | 13,760 | refused, `busy` |
 
-`m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The study could not promise two streams. Ranges make it possible while the pause is proven. To be confirmed in 0.2 of `m6-tls-client` and 4.2 here.
+`m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The study could not promise two streams. Ranges make it possible while the pause is proven. To be confirmed in 4.2.
+
+The box of the handshake, about 2,250 B of the 13,760, is freed before the next sector. At a reconnection it may be taken from the reserve of the update, never from the HTTP floor.
 
 ### D6. What makes an image trusted
 
@@ -77,7 +82,15 @@ The server is verified by TLS. The image must then be whole (SHA-256 of the form
 
 ### D7. Without the charger's own download
 
-The page could read the image from the same site (B2) and send it as a file: no TLS, no memory, about 200 B of page. The difference: the page must stay open and the phone needs Internet and the charger at once, and Home Assistant could not start an update later. Not chosen, since the request is a download by the charger. It is the way out if probe 0.2 of `m6-tls-client` fails.
+The page could read the image from the same site (B2) and send it as a file: no TLS, no memory, about 200 B of page. The difference: the page must stay open and the phone needs Internet and the charger at once, and Home Assistant could not start an update later. Not chosen, since the request is a download by the charger. It is the way out if the download does not fit in memory or stack.
+
+### D8. The release image gets TLS
+
+`tls.rs` leaves `test-hooks`. The release limit becomes 1,572,864 B, the one already set for an image with TLS, and the limit without TLS goes away. The client takes 544 B of static RAM (`m6-tls-client` A2), which the heap gives. About 36,000 B of flash are left for this change and `m6-mqtt-tls`.
+
+### D9. Another site for the tests
+
+Test images only: `POST /debug/update-site {"address","port","authority"}` sends the next downloads to a local server, with a test authority. The name checked and the path stay those of the release. A release image has neither the route nor the authority.
 
 ## Failure modes
 
@@ -87,11 +100,13 @@ The page could read the image from the same site (B2) and send it as a file: no 
 | Admission | Charge, PIN, unconfirmed image, other update | Same refusals as the upload; nothing fetched |
 | | No clock | 409 `clock_not_set` |
 | Hold taken | Pause not proven and heap too low | 503 `busy`, hold released, MQTT back |
+| Memory | TLS memory or work block refused | 503 `busy`, hold released, MQTT back; nothing erased |
 | Connection | Name, certificate, network | 502 `download_failed` with its reason; nothing erased |
 | First range | Version not published (404) | 502, reason `not_published`; nothing erased |
 | | Larger than the slot | 413, nothing erased |
 | | Not Nova, other chip, other version | 422 `invalid_image`; nothing erased, the descriptor is in the first 4,096 B |
-| Next ranges | Cut | Resumed at the next sector, three times |
+| Next ranges | Cut, silence, no memory for the handshake | Resumed at the next sector with the same memory; after three in a row without a sector, 502 with the reason of the last one |
+| | Empty record from the server or from someone on the path | Restart of the Wi-Fi board with `embedded-tls` 0.19.0; the previous image starts |
 | | Total changed, wrong range | 502; the slot is partly written, the running image is not touched |
 | | Vehicle plugged in | Stays paused, the update goes on |
 | | Off by the user | Stored between two sectors, as today |

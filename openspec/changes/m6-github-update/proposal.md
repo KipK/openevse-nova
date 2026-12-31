@@ -24,6 +24,7 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 - `local-api`: the route and its errors.
 - `web-ui`: the button, and the one more file the page may read from GitHub.
 - `http-server`: size limit of the page.
+- `firmware-runtime`: size limit of the release image, now with TLS.
 
 ## Impact
 

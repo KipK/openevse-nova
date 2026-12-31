@@ -25,7 +25,7 @@ After `m6-ap-memory` and `m6-tls-client`. Independent of `m6-github-update`, but
 ## 3. Firmware
 
 - [ ] 3.1 One connection type for the session, on the clear connection first. Check: L2 MQTT tests unchanged; size recorded
-- [ ] 3.2 The encrypted case: admission of the memory, handshake, orderly close, wipe, waits after an error. Check: size against 1,572,864 B, stack, `HELD_BYTES` exact
+- [ ] 3.2 The encrypted case: `tls::Memory` in the admission, handshake, orderly end, wipe, errors of `m6-tls-client` D7, waits after an error. Check: size against 1,572,864 B, stack, `HELD_BYTES` exact
 - [ ] 3.3 Code review by a read-only `senior-dev` and safety review of the group. Check: no open finding
 
 ## 4. Emulator

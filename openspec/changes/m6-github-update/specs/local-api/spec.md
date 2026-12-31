@@ -25,3 +25,14 @@ A download that cannot be fetched SHALL be answered 502 `download_failed` with a
 #### Scenario: No clock
 - **WHEN** the wall clock is unset
 - **THEN** the response is 409 `clock_not_set`, no hold is taken and MQTT stays connected
+
+### Requirement: Lost connections and short memory have their own answers
+A download that ends after connections lost in a row SHALL give the reason of the last one, `tcp` when it was cut once open. A download without the memory for its first connection SHALL be answered 503 `busy`.
+
+#### Scenario: Three cuts
+- **WHEN** the site cuts three connections in a row once open, without a new sector
+- **THEN** the response is 502 `download_failed` with the reason `tcp`, and the running version goes on
+
+#### Scenario: Memory short
+- **WHEN** the free heap cannot hold the encrypted connection beside the update
+- **THEN** the response is 503 `busy`, nothing was erased, the hold is released and MQTT comes back

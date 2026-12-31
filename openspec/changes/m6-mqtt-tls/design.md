@@ -57,7 +57,9 @@ The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. 
 
 *Rejected* (review of 2026-12-31): to wait for data on the socket, then run `poll()` to its end. Two messages in one record leave the second one in TLS while the socket is empty, and a record without data leaves `poll()` waiting: both need more code of our own around the library.
 
-The end of a session keeps its order: `offline`, disconnect, TLS close, within the existing second.
+The end of a session keeps its order: `offline`, disconnect, abort, within the existing second. No TLS close: the broker has the DISCONNECT.
+
+The session goes on owning its socket. With the option on, `tls::Memory` replaces its two TCP buffers, and it runs `tls::handshake` between the TCP connection and the CONNECT (`m6-tls-client` D7). `held_bytes()` reads 0 only once that memory is freed, as today.
 
 ### D6. Memory
 
@@ -82,8 +84,9 @@ From C8 and the 544 B of A2, about 65,300 B would stay free with one page open. 
 | | TLS 1.2 broker, no common algorithm | `tls_handshake`, next try after 60 s |
 | | Clear port with the option on, or the reverse | An error, usual delay |
 | | No clock | `clock_not_set`, tried again when the clock is set |
-| | Not enough memory | `no_memory`, usual delay |
-| Session | Record above 6,144 B | Session ended, counted as oversized, usual delay |
+| | Not enough memory, or `busy` | `no_memory`, usual delay |
+| | Badge reader in a transfer, or an Off, during the handshake | As in `m6-tls-client` D7 and D1b |
+| Session | Record above 6,144 B (`InsufficientSpace`) | Session ended, counted as oversized, usual delay |
 | | Broker certificate renewed, exact match stored | `tls_certificate` until the new one is given. The guide advises to give the authority |
 | | Update, factory reset, network lost | As today: dropped and freed |
 | Readings | Any end of session | They keep their time and expire; load shedding uses its fallback |

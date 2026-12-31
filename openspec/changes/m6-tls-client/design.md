@@ -4,7 +4,7 @@
 
 Decided by the owner and not reopened: TLS 1.3 only with `embedded-tls` (2026-12-19), 150,000 B of flash kept for TLS (2026-12-25), HTTPS for the local page postponed (2026-12-27). Asked on 2026-12-31: the lightest footprint in flash and RAM.
 
-Crates touched: new `crates/tls-verify` (`no_std`, tested on the host), `firmware/esp32`.
+Crates touched: new `crates/tls-verify` and `crates/tls-client` (`no_std`, tested on the host), `firmware/esp32`.
 
 ## Facts
 
@@ -22,7 +22,7 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 | A8 | `embedded-tls` does not put a certificate message back together when it is split over several records: the connection fails | host, `openssl s_server -max_send_frag 1024` |
 | A9 | GitHub's servers ignore the TLS extension that asks for smaller records | host, `-maxfraglen 4096` |
 | A10 | A P-256 broker certificate, an RSA 2048 one reached by IP address, and an RSA 4096 chain are accepted in 6,144 B | host, local `openssl s_server` |
-| A11 | Inlined in the MQTT task, the handshake gives a frame of 21,504 B. Behind a `dyn Future`, 2,160 B | link |
+| A11 | Inlined in the MQTT task, the handshake gives a frame of 21,504 B. Behind a `dyn Future`, 2,160 B. Both on the MQTT path | link |
 | A12 | A key update from the server is not supported: the connection ends | `handshake/mod.rs:231–235` |
 | A13 | The boxed future of a connection is 3,520 B, the 1,272 B of `TlsConnection` included | link, DWARF |
 | A14 | P-384 costs 142,112 B more with the `p384` crate, **7,852 B** with a verification of our own that shares the multiplication of RSA, SHA-384 included. RSA alone: 5,100 B | study §2; `crates/tls-verify` compiled for the ESP32 |
@@ -37,7 +37,15 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 | A24 | RAPI frames left every 5,002 ms during these openings, as at rest: the control thread runs before the verification, even with one core | same; no controller was connected |
 | A25 | On its `main` (`b976b3c`), `embedded-tls` refuses a server without certificate (#215) and resumes dropped calls (#220). The empty record still panics (#243, open; #228 fixed it and was closed). Nothing of this is published: 0.19.0 is the last version, and the next one waits for `embassy-crypto` (#237) | repository, 2026-12-31 |
 | A26 | That `main` links the `rsa` crate as soon as RSA is offered, for client certificates that Nova never sends: the test image grew by about 206,000 B, bench included, against 120,928 B for 0.19.0 | link; #225 proposed the way out and was closed |
-| A17 | One connection takes 15,300 B of heap, buffers included. The main stack stays at its earlier peak, 18,220 B | board, same probe |
+| A17 | One connection took 15,296 B of heap with 4,096 B of TCP reception; D4 takes 2,048 B, never tried on a board. The main stack stayed at its earlier peak, 18,220 B, with the handshake in a task of its own | board, same probe, `m6_bench.rs` |
+| A27 | The badge reader has no reset line. A transfer needs core 0 several times within 100 ms, and a reader blocked in the middle answers again only after a power cut. Flash writes and steps of PIN hashing wait for it with `quiet()`, 250 ms at most | `src/reader_bus.rs`; that a signature blocks it is deduced, not tried |
+| A28 | The station's stack has 12 socket slots, all counted: DNS, DHCP, mDNS, SNTP, MQTT, 7 for HTTP. One more resets the unit | `src/net.rs:33`; `smoltcp` 0.13.1, `socket_set.rs:83` |
+| A29 | MQTT gives its memory up on request, at any wait. Its socket is gone before `held_bytes()` reads 0 | `src/mqtt.rs`, `watch`, `attempt` |
+| A30 | An update leaves 45,208 B free, 57,496 B when the pause is not proven. This is checked with the work block, and again at the first sector | `src/ota.rs`, `Block::take`, `start` |
+| A31 | Storing an Off takes up to 658 ms, 720 ms behind another store. HTTP and storage run on core 0, with one core as with two | L2, `m1-firmware-integration` D7; `src/cores.rs` |
+| A32 | The main stack already reaches 22,548 B in the L2 suite, on a path not identified. `rustls-webpki` calls itself once more for each intermediate, 4 at most | `m3-vehicle-data` design; `verify_cert.rs:145` |
+| A33 | With the link down, the network stack does not run its own time limits | `m6-ap-memory` D3 |
+| A34 | From the emulator, `10.0.2.1` is the test machine. Names of test servers do not resolve there. A request body holds 1,024 B at most, and the `/debug` routes answer without waiting | `tests/l2/mqtt_support.py`; `crates/api/src/guard.rs`; `src/http.rs`, `debug_answer` |
 
 ## Decisions
 
@@ -45,7 +53,7 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 
 The certificates are ours to check. `rustls-webpki` is the validator of rustls: paths, constraints, critical extensions, usage, names. It borrows the certificates where they were received, so the chain is never copied. Only the server's public key (at most 540 B) is kept until the signature of the handshake is checked.
 
-The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-31): its defects are corrected in the library itself, and Nova takes the next published version. This replaces the reduced copy of our own made the same day (commits `2ad2f163` and `8c022a3c`), which would have been ours to maintain. Its state meanwhile:
+The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-31): its defects are corrected in the library itself, and Nova takes the next published version. Its state meanwhile:
 
 | Defect of 0.19.0 | Until the next version |
 |---|---|
@@ -57,13 +65,29 @@ The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-
 
 *Rejected*: `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password; depending on the development version of the library: not published, and larger (A26).
 
-### D1b. Three signatures at most
+### D1b. Three signatures at most, and what an Off waits for
 
 `rustls-webpki` may check up to 100 signatures in one call (A22), and that call cannot be interrupted. Our algorithms count them: after 3 signatures of certificates they answer "invalid" without computing, and the connection is refused. GitHub Pages and `github.com` need 2 with the four authorities of the image. The third is for a new root signed by one of them.
 
-Three P-384 signatures take 0.83 s (A16). Meanwhile the control thread runs (A24); the page, MQTT and the settings wait. This is within the 1000 ms allowed to store an Off.
+The other tasks run between two records of the server, never inside one. The control thread runs all the time (A24). Core 0 is kept, then an Off given at the worst moment is stored (A16, A31, added up, not measured):
 
-A socket that already holds the whole answer never waits, so the library would check the certificates and the proof of the key in one go. The socket given to it therefore lets the other tasks run before each read, that is between two records. Each pause gives every waiting task one turn, and storing an Off takes several turns. With three P-384 signatures and a P-384 key, an Off may therefore still wait about 1.1 s (0.83 + 0.27, by A16), and always does when everything comes in one record. Only a server whose certificates are accepted gets that far, and GitHub needs two signatures with the four authorities of the image: accepted. The former design, one signature at a time with a pause between two, needs a verifier that can wait, which the library does not have (#194).
+| Certificates | Core 0 in one go | Off stored, from the request |
+|---|---:|---:|
+| GitHub Pages: 2 RSA signatures, RSA key | about 0.2 s | about 0.9 s |
+| 3 P-384 signatures | 0.83 s | about 1.55 s |
+| The same, with a P-384 key, all in one record | 1.1 s | about 1.8 s |
+
+So the bounds of the spec, 1000 ms for the Off and 900 ms in one go, do not hold with P-384.
+
+**Waiting for the owner** (task 0.4). The specs keep 1000 ms and 900 ms until then.
+
+| Option | Cost |
+|---|---|
+| **Recommended**: an Off given while an encrypted connection opens is stored within 2000 ms, and core 0 is kept at most 1200 ms in one go | An exception in `tls-client` and `config`. Exposed: a power cut within these 2 s, after which the former mode comes back. The controller itself gets the Off about 1.1 s late at worst; during an update it is already held paused |
+| Two signatures at most instead of three | Core 0 at most 0.82 s, the Off still about 1.55 s; the reserve for a new root is lost |
+| The handshake waits while a setting is being stored | More code, and an Off that arrives during a computation still waits for its end |
+
+A verifier that can wait between two signatures needs a change of the library (#194).
 
 ### D2. RSA and P-384: verification only, in `tls-verify`
 
@@ -77,25 +101,36 @@ Code of our own in this place is a risk. It is held by the published Wycheproof 
 
 TLS 1.3, `TLS_AES_128_GCM_SHA256`, key exchange on P-256, certificates signed by RSA (SHA-256, 384 or 512) or by ECDSA on P-256 or P-384 (SHA-256 or 384); the server proves its own key with RSA-PSS SHA-256, P-256 with SHA-256 or P-384 with SHA-384. An authority made on P-384 with the default options of OpenSSL signs with SHA-256, hence the pairs. The cipher and the curve of the exchange are the ones every TLS 1.3 server must support. P-384 serves certificates only.
 
-### D4. Buffers
+### D4. Memory
 
 | For one connection | Bytes |
 |---|---:|
-| Reception | 6,144 |
-| Emission | 1,024 |
-| Connection, verifier and future, during the handshake | about 3,000, to be measured with the real socket |
+| Reception, in one block | 6,144 |
 | TCP, 2,048 + 1,024 | 3,072 |
-| **Total** | **about 13,300** |
+| Emission | 1,024 |
+| **`Memory`, for as long as its owner wants** | **10,240** |
+| State of the connection, in its owner's future | 1,272 |
+| Box of the handshake, freed when it ends | 2,248 at most (A13), to be measured |
+| **Total** | **13,760** |
 
-The study needed 39,688 B. A use must then keep the records small: the update asks for ranges, MQTT 5 announces 512 B. A larger record ends the connection with an error, never with a write out of the buffer.
+The library needs the reception in one block: it is taken first. A use must keep the records small: the update asks for ranges, MQTT 5 announces 512 B. A larger record ends the connection with an error, never with a write out of the buffer. Nova does not ask for small records (A9). A broker that did obey would split its certificate, which cannot be read (A8).
 
-Nova does not ask for small records (A9). A broker that did obey would split its certificate, which cannot be read (A8).
+Each allocation can be refused, and none goes under the HTTP floor of 32,768 B. What was taken before a refusal is freed.
 
-Memory is taken when a connection opens, each allocation refused rather than going under the HTTP heap floor of 32,768 B, and freed when it ends.
+An update must leave more than that floor (A30). It takes `Memory` first, then its work block, in one step without a wait: the check of the work block then counts both. It keeps `Memory` across its reconnections; only the box of the handshake is taken again, against the HTTP floor, and freed before the next sector.
 
 ### D5. Stack
 
-The handshake is always polled through `Pin<Box<dyn Future>>` (A11). Static analysis then gives, for the deepest path: 2,768 (executor) + 2,160 + 992 + 4,000 (verifier) + 2,160 (chain of three) + 304 + 4,384 (RSA) = 16,768 B, without the executor's own caller and the interrupts. P-384 needs about 6,000 B instead of 4,384, so about 18,400 B. The board stayed under 18,220 B (A17). Measured again on the final code. The limit stays 24,576 B used. `verify_certificate` alone can be made smaller if the board says so.
+The handshake is polled through `Pin<Box<dyn Future>>`, built in a function that is never inlined, or the compiler could see through it (A11).
+
+| Path | Bytes |
+|---|---:|
+| MQTT, chain of three, RSA 4096: 2,768 + 2,160 + 992 + 4,000 + 2,160 + 304 + 4,384 | 16,768 |
+| The same with P-384 | about 18,400 |
+| Update, inside the HTTP server and the update's own future | **not known**, 2.1 |
+| Four intermediates instead of two (A32) | about 1,440 more |
+
+The limit is 24,576 B used, and other paths already reach 22,548 B (A32). Task 2.1 adds up the update's path before the rest is written. If it does not fit, the handshake alone gets a small task of its own.
 
 ### D6. Known authorities
 
@@ -107,9 +142,59 @@ The dates of these authorities are not checked, as `rustls-webpki` does for any 
 
 If GitHub leaves Let's Encrypt, the remote update stops working and says so. Sending a file from the browser still works.
 
-### D7. One connection at a time
+### D7. `tls.rs`
 
-A lock with one owner. The update takes it from MQTT, which already gives its memory up for an update.
+One connection at a time. No lock and no wait: MQTT already gives its memory up for an update and stays away until the end (A29). A flag in `Memory` refuses a second one at once with `busy`; it guards the spec, not the two uses. They share one socket slot (A28).
+
+The caller owns the memory, then the socket, then the connection, as `mqtt::attempt` does today. On every exit it ends them in the reverse order.
+
+```rust
+/// The buffers of one connection; at most one exists. Kept across reconnections.
+pub struct Memory { records: Vec<u8>, tcp_rx: Vec<u8>, tcp_tx: Vec<u8>, out: Vec<u8>, bus: Bus, _one: One }
+impl Memory {
+    pub const BYTES: usize = 6144 + 2048 + 1024 + 1024;
+    /// No wait, largest first, each down to the HTTP floor. `Busy` or `NoMemory`.
+    pub fn take() -> Result<Memory, Error>;
+    /// For `TcpSocket::new`, and for `connection`.
+    pub fn split(&mut self) -> (Tcp<'_>, Records<'_>);
+    /// For MQTT, whose password was in the buffers.
+    pub fn wipe(&mut self);
+}
+/// The bus of the badge reader, held between two reads of a handshake only.
+struct Bus { on: Cell<bool>, held: Cell<Option<reader_bus::Held>> }
+pub struct Paced<'a, 's> { socket: &'a mut TcpSocket<'s>, bus: &'a Bus } // Read + Write
+pub type Connection<'a, 's> = TlsConnection<'a, Paced<'a, 's>>;
+
+pub enum Error { Busy, NoMemory, ClockNotSet, Timeout, Certificate(CertificateError), Handshake(TlsError) }
+
+pub const HANDSHAKE_MAX: Duration = Duration::from_secs(15);
+pub const READ_MAX: Duration = Duration::from_secs(10); // set by the caller around each read
+pub const WRITE_MAX: Duration = Duration::from_secs(5); // the same, around a write and its flush
+
+/// On a socket that the caller has resolved and connected, 10 s each.
+pub fn connection<'a, 's>(socket: &'a mut TcpSocket<'s>, records: Records<'a>) -> Connection<'a, 's>;
+/// The clock first, then the boxed handshake, 15 s in all. The box, the verifier and the reader's
+/// bus are free after it, even when this future is dropped.
+pub async fn handshake(connection: &mut Connection<'_, '_>, host: &str, trust: Trust<'_>) -> Result<(), Error>;
+/// Abort, 200 ms at most for the RST to leave, drop. MQTT uses it too.
+pub async fn reset(socket: TcpSocket<'_>);
+```
+
+- **Time limits** are Embassy timers: those of the network stack stop with the link (A33). A call that runs out of time is dropped, and the connection is then over.
+- **Reader** (A27): `handshake` waits for the bus before the first message, and `Paced` each time a read brings bytes, that is before each computation. The next read frees the bus and lets the other tasks run before it waits. After the handshake `Paced` leaves the bus alone, or each sector written would wait for it. As elsewhere, 250 ms without the bus and the computation goes on.
+- **No TLS close**: neither use needs one. MQTT has sent its DISCONNECT, the update has its whole answer; the socket is then aborted.
+- **Log**: the reason of a refusal is written as a fixed text, not with `{:?}`, whose names would go to the static RAM.
+
+| `Error` | Name | When |
+|---|---|---|
+| `Busy` | `busy` | A connection already exists |
+| `NoMemory` | `no_memory` | A buffer or the box of the handshake is refused |
+| `ClockNotSet` | `clock_not_set` | Dates to check, and no clock |
+| `Timeout` | `timeout` | 15 s |
+| `Certificate` | `tls_certificate` | Certificate refused; a host that no certificate can name |
+| `Handshake` | `tls_handshake` | Everything else before the connection is open, a cut included |
+
+Once open, the caller gets the `TlsError` of the crate. `InsufficientSpace` is a record too large; any other one is a lost connection.
 
 ### D8. The time
 
@@ -128,31 +213,58 @@ Upstream has it on the same chip, off by default, with about 45 KB of free heap 
 
 ### D10. Size limits
 
-The release image includes TLS from now on, with the limit already set for it, 1,572,864 B. The separate limit without TLS goes away. About 36,000 B are left for both uses, P-384 counted.
+In this change TLS is in the test images only: nothing calls it in a release image. The limit of the release image, its static RAM and its heap change with the first use, in `m6-github-update`.
 
-`test esp32s3` was 1,459,408 B on 2026-12-30; with TLS it would pass its limit of 1,572,864 B. That image is never shipped: its limit becomes 1,769,472 B, 90 % of the slot.
+`test esp32s3` was 1,459,408 B on 2026-12-30; with TLS it would pass its limit of 1,572,864 B. The images that are never shipped get 1,769,472 B, 90 % of the slot.
+
+### D11. Test route
+
+`POST /debug/tls`, test images only, with an installer session on a board like the other `/debug` routes:
+
+`{"address":"10.0.2.1","port":8443,"host":"tls.test","authority":1,"send":200,"read":4096}`
+
+| Point | Choice |
+|---|---|
+| Address and name | Apart, since test names do not resolve (A34) |
+| Authorities | Built into the test images and chosen by number; 0 is the four of the release. A body is too small for a certificate |
+| Where it runs | In the request, in a box of its own like the upload: the nesting of the update, so the stack read is the one that counts |
+| MQTT | Gives its memory and its socket up first, as for an update: a 13th socket would reset the unit (A28) |
+| Answer | Error, times, signatures, free heap before, lowest and after, main stack |
 
 ## Failure modes
 
 | Step | Event | Result |
 |---|---|---|
-| Opening | Not enough memory | `no_memory`, what was taken is freed, the caller tries later |
-| | No clock | `clock_not_set`, no connection |
-| | Another connection is open | Refused at once, or waits for MQTT to give up its own |
-| Handshake | Wrong name, date, authority or signature | `tls_certificate`, closed before any application data |
+| Memory | Not enough | `no_memory`, what was taken is freed, the caller tries later |
+| | Another connection exists | `busy` at once, the first one goes on |
+| | An HTTP client or the access point wants memory at the same time | Whoever comes last is refused alone at the HTTP floor |
+| Connection | No clock | `clock_not_set`, nothing is sent |
+| | No free socket slot | Cannot happen: MQTT and the update never have one together |
+| Handshake | No memory for its box | `no_memory`; an update counts it as a cut and tries again |
+| | Wrong name, date, authority or signature | `tls_certificate`, closed before any application data |
 | | Chain too long or split | `tls_certificate` or `tls_handshake`, closed |
 | | No certificate, or no proof of its key | `tls_handshake`, closed before any application data |
 | | Empty record, handshake message in an open session | **Restart of the Wi-Fi board** with 0.19.0 (D1), an error with the next version |
 | | More than 3 signatures to check | `tls_certificate`, closed |
-| | Server silent | Ended after 15 s |
-| | Station lost, factory reset, update | Future dropped, socket aborted, memory freed |
+| | Server silent, link down | `timeout` after 15 s |
+| | Badge reader in a transfer | The computation waits for its end, 250 ms at most |
+| | Off by the user | Applied and stored after the computation under way (D1b) |
+| | Dropped by its caller: network lost, factory reset, update | Box, verifier and reader's bus freed at once, socket aborted, then the memory |
 | Exchange | Record larger than the buffer, key update | Connection ended with an error |
 | | Connection cut without a proper close | An error, never the normal end of a transfer |
+| | Call dropped or out of time | The connection is over; the caller opens another |
+| End | Caller's own future dropped | No RST; everything is freed, and the server times out alone |
 | Any | Restart or power cut | Nothing is stored: nothing to repair |
-| Cryptographic step | Long computation on core 0 | Bounded by the requirement; measured in 0.2 |
+
+| Always true | Checked in |
+|---|---|
+| Two connections never exist together | 2.1, 3.1 |
+| After any end, the heap, the socket slot and the reader's bus are as before | 3.1 |
+| No computation of a handshake falls in a transfer of a reader that answers | 3.2, 4.1 |
+| Nothing is sent before the server has proven its key | 1.7 |
 
 ## Risks
 
-- **Time on the processor.** Known now (A16): up to 0.83 s without the page, MQTT or a write of the settings, at each opening with P-384.
+- **Time on the processor.** Up to 1.1 s without the page, MQTT or a write of the settings, at each opening with P-384 (D1b). The emulator's speed on these computations is not known: only the board can tell.
 - **The next version of `embedded-tls`.** Its date is not known, its interface changes, and it is larger as it stands (A26). Nova is not published with TLS before the two panics are gone, unless the owner decides otherwise.
 - **Two versions of SHA-256** in the image, as `embedded-tls` uses the older one. Accepted; included in A1.

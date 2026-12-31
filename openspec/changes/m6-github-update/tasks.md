@@ -5,7 +5,7 @@ After `m6-tls-client`. Same branch.
 ## 0. Before the code
 
 - [x] 0.1 Owner: GitHub Pages enabled (source: GitHub Actions), the two points of the proposal decided. Done 2026-12-31
-- [ ] 0.2 Read again the limits of Pages (B4). Publish a test site with one image from a throwaway branch and read it with the host probe. Check: chain, ranges, headers and the behaviour of the cache right after a new version
+- [ ] 0.2 Read again the limits of Pages (B4). Publish a test site with one image from a throwaway branch and read it with the host probe. All its ranges on one connection, with 2,048 B of TCP reception and a round trip lengthened to 200 ms. Check: chain, ranges, headers, time (B11), requests accepted on one connection, and the behaviour of the cache right after a new version
 - [ ] 0.3 [L1] Page prototype in both languages. Check: `tools/ui-size.sh origin/main`, the limit of the proposal is enough for this change and the next one
 - [ ] 0.4 Design review by a fresh `architect`, then `safety-reviewer` on the shared update path. Check: no open high finding
 
@@ -24,12 +24,13 @@ After `m6-tls-client`. Same branch.
 ## 3. Firmware
 
 - [ ] 3.1 Split `upload.rs` into the shared path and the source of the bytes, without a change of behaviour. Check: the L2 update tests pass unchanged; size and stack recorded
-- [ ] 3.2 The download source on the TLS client, lock taken once MQTT gave its memory up, everything released on each exit. Check: both images link; size recorded against 1,572,864 B
+- [ ] 3.2 The download source on `tls.rs`: memory in the order of D3, kept across reconnections, everything released on each exit. Test site of D9. Check: both images link; a refusal at each allocation gives everything back
+- [ ] 3.2b The release image with TLS (D8): `build.sh`, `check-guard.sh`, `firmware.yml`, `nightly.yml`, `heap.rs`. Check: size against 1,572,864 B, main stack over its floor, `check-guard.sh` refuses an oversized image
 - [ ] 3.3 Code review and safety review of the group. Check: no open finding
 
 ## 4. Emulator
 
-- [ ] 4.1 [L2] Local site with a test authority: success with one and two streams, client gone, short cut, lost network, wrong version, wrong chip, damaged byte, 404, 200, redirection, changed size. Check: scenarios of `published-updates`; the hold released and MQTT back after each failure
+- [ ] 4.1 [L2] Local site through D9: success with one and two streams, client gone, short cut, lost network, three reconnections, low heap at the start and at a reconnection, wrong version, wrong chip, damaged byte, 404, 200, redirection, changed size. Check: scenarios of `published-updates`; the hold released and MQTT back after each failure
 - [ ] 4.2 [L2] Off, RAPI gap, lowest heap and stack during a download. Check: bounds of `firmware-update` and `tls-client`
 
 ## 5. Page and guides

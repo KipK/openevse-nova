@@ -7,7 +7,8 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 - [x] 0.1 Host and link probes: chains of GitHub, buffer sizes, split messages, private authorities, image size, frames of the stack. Done 2026-12-31: facts A1 to A15, sources in `.local/probes/m6-tls-2026-12-31/`
 - [x] 0.2 [L3] 4 MB dev board (v1.0, one core), throwaway image, 2026-12-31: each step timed, connections to GitHub Pages and `github.com`. A16, A17 and A23 to A26 filled in. Not done: a P-256 broker (no answer), the 16 MB board, a controller on the line; all three are in 4.1
 - [x] 0.3 Design review by a fresh `architect`. Done 2026-12-31: four high findings (A20 to A22, length of one step), all folded into D1 and D1b
-- [ ] 0.3b Second review before group 2, with the results of 0.2 and `crates/tls-client` on the published library (1.7). Check: no open high finding
+- [x] 0.3b Second review before group 2. Done 2026-12-31: five high findings, four folded into D4, D7 and D11, the fifth (time to store an Off, D1b) is 0.4
+- [ ] 0.4 Owner, then `safety-reviewer`: the time to store an Off while an encrypted connection opens, D1b. The answer goes into the specs `tls-client` and `config`. Blocks 3.2, not 2.1 to 2.3
 
 ## 1. `crates/tls-verify`
 
@@ -26,20 +27,21 @@ Branch `m6-tls`, worktree `/home/alib/wt-nova/m6-tls`. Not merged to `main` befo
 
 ## 2. Firmware
 
-- [ ] 2.1 `tls.rs`: one owner at a time, fallible allocations, handshake behind `dyn Future`, 15 s bound, named errors, abort and release on every exit. Check: `release esp32` and `test esp32s3` link; heap balance of A2 written in `heap.rs`
-- [ ] 2.2 `build.sh`, `check-guard.sh`, `ci.yml` and `firmware.yml`: the new limits. Check: `check-guard.sh` refuses an oversized image of each kind
-- [ ] 2.3 Test route `POST /debug/tls` (test images only): opens a connection to a given host with a given authority and reports the result, times, heap and stack. Check: 404 on a release image
-- [ ] 2.4 Code review of the group. Check: no open finding
+- [ ] 2.1 First the stack of the update's path, added up as in D5, written there. Then `tls.rs` as in D7, compiled with `test-hooks` only. The generator gets a purpose of its own (`rng.rs`: the table `FIRST` grows with it), and the comment of the socket slots in `net.rs` names the shared one. Check: `test esp32` and `test esp32s3` link, `release esp32` is unchanged in size and static RAM; the static RAM of the test image is balanced in `heap.rs`; the size of the handshake's box written in D4
+- [ ] 2.2 `build.sh`, `check-guard.sh`, `firmware.yml` and `nightly.yml`: 1,769,472 B for test and emulator images, the release limit unchanged. Check: `check-guard.sh` refuses an oversized image of each kind
+- [ ] 2.3 Test route of D11, with its test authorities. Check: 404 on a release image; with MQTT connected, 20 openings without a reset, and MQTT comes back after each
+- [ ] 2.4 Code review of the group, and `safety-reviewer` for the reader's bus. Check: no open finding
 
 ## 3. Emulator
 
-- [ ] 3.1 [L2] A local TLS server with test authorities: each error of the spec, silent server, long chain, cut in the middle, low heap, 50 failures in a row. Check: scenarios of `tls-client`
-- [ ] 3.2 [L2] Off, RAPI gap and stack during repeated handshakes, with three P-384 signatures and a P-384 key among them, on two cores and with the single-core image. Check: 1000 ms, 2000 ms, 24,576 B
+- [ ] 3.1 [L2] A local TLS server with the test authorities: each error of D7, silent server, network lost during the handshake, long chain, cut in the middle, low heap, second connection, 50 failures in a row. Check: scenarios of `tls-client`; heap, reader and MQTT back after each
+- [ ] 3.2 [L2] After 0.4. Off, RAPI gap, time in one go (`core0_lag_worst_us`) and stack during repeated handshakes: three P-384 signatures with a P-384 key, and four false intermediates; two event streams open, simulated reader polled; on two cores and with the single-core image. Check: the bounds of the spec, 2000 ms, 24,576 B, no transfer of the reader cut. The times are indicative, 4.1 decides
 - [ ] 3.3 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 4. Board
 
-- [ ] 4.1 [L3] Owner, both dev boards, final image: the readings of 0.2 again through `/debug/tls`. Check: result noted here
+- [ ] 4.1 [L3] Owner, both dev boards, test image with `/debug/tls`, the controller simulated by `bench_controller.sh`: the readings of 0.2 again with 2,048 B of TCP reception; Off during a P-384 handshake, RAPI gap, time in one go, stack. Check: the bounds of the spec, result noted here and in A17
+- [ ] 4.2 [L3] Owner, a unit with the badge reader: 50 handshakes while it polls. Check: it still reads a badge, without a power cut
 
 ## 5. End
 
