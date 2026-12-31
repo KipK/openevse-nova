@@ -32,6 +32,9 @@ function packStyles(): Plugin {
   };
 }
 
+// The words of the charger's two-line screen are in the locale files, but the page never shows them.
+const pageTexts = (texts: Record<string, string>) => Object.fromEntries(Object.entries(texts).filter(([key]) => !key.startsWith('lcd.')));
+
 // Ship the message keys once: the French texts follow the order of the English ones, about 5 kB less after gzip.
 function packFrench(): Plugin {
   const id = '\0nova-french';
@@ -41,10 +44,11 @@ function packFrench(): Plugin {
     enforce: 'pre',
     resolveId: (source) => source.endsWith('/locales/fr.json') ? id : undefined,
     load(loaded) {
+      if (loaded.endsWith('/locales/en.json')) return JSON.stringify(pageTexts(en));
       if (loaded !== id) return;
       const texts: Record<string, string> = fr;
-      const keys = Object.keys(en);
-      if (keys.length !== Object.keys(fr).length || keys.some(key => !(key in fr))) this.error('en.json and fr.json need the same keys');
+      const keys = Object.keys(pageTexts(en));
+      if (keys.length !== Object.keys(pageTexts(fr)).length || keys.some(key => !(key in fr))) this.error('en.json and fr.json need the same keys');
       return `import en from '/src/locales/en.json';
         const texts = ${JSON.stringify(keys.map(key => texts[key]))};
         export default Object.fromEntries(Object.keys(en).map((key, index) => [key, texts[index]]));`;

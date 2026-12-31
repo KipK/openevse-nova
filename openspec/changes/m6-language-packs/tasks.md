@@ -10,11 +10,11 @@ Starts once `m6-tls-client` and `m6-github-update` are on `main`.
 
 ## 1. Translations
 
-- [ ] 1.1 [L1] Check of the packs in `npm run check`: keys, placeholders, plural forms, HTML, size, missing texts (warning, or error for a version). Check: one failing fixture per rule
+- [ ] 1.1 [L1] Check of the packs (`web-ui/scripts/locales.mjs`, written on 2026-12-31) in `npm run check`, and the packs made from the files without `lcd.*`: keys, placeholders, plural forms, HTML, size, missing texts (warning, or error for a version). Check: one failing fixture per rule
 - [ ] 1.2 `es`, `it`, `pt`: translation and second reading. Check: 1.1 passes without a missing text
 - [ ] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech
 - [ ] 1.4 `zh`, `ja`, `ko`: same. Check: same
-- [ ] 1.5 [L1] Words of the two-line screen in `es`, `de`, `cs`, `nl`, `it`, `pt`: tables of `evse-core`, 16 columns, ASCII. Check: every state, cause and extreme value in the eight languages; each short word read again by a fresh agent beside the screen it stands for
+- [ ] 1.5 [L1] Words of the two-line screen: tables of `evse-core` made from the `lcd.*` keys of the translation files, eight languages, 16 columns, ASCII. Check: every state, cause and extreme value in the eight languages; each short word read again by a fresh agent beside the screen it stands for
 - [ ] 1.6 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed
 
 ## 2. API and storage

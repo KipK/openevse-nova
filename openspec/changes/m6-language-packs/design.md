@@ -66,17 +66,17 @@ The download reads ranges of 4,096 B like the update, so at most one sector is i
 
 ### D8. Translations
 
-The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. The build checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML. A missing text is a warning on `main` and an error on a version tag.
+The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns. A missing text is a warning on `main` and an error on a version tag.
 
 Labels must fit: the layout tests of the Charge screen run in each language.
 
 ### D9. The two-line screen
 
-Its words stay in the image, for the eight languages in Latin letters: English, French, and Spanish, German, Czech, Dutch, Italian, Portuguese. They do not depend on a pack, so the screen keeps its language without Internet, after an update and with any three packs. Accents are dropped, German uses `ae`, `oe`, `ue`. Every language but English writes a decimal comma.
+Its words are in the same translation files as the page, under `lcd.*` (owner, 2026-12-31), so one file holds a whole language. The build makes the tables of `evse-core` from them, for the eight languages in Latin letters: English, French, and Spanish, German, Czech, Dutch, Italian, Portuguese. The page and the published packs leave these keys out. The words are in the image and do not depend on a pack, so the screen keeps its language without Internet, after an update and with any three packs. Accents are dropped, German uses `ae`, `oe`, `ue`. Every language but English writes a decimal comma.
 
 The choice stays apart from the page's: the screen is one for the house, the page is each browser's. The page only proposes its own language, or English for Chinese, Japanese and Korean, which are not in the list.
 
-*Rejected*: the words in the packs. The charger does not unpack them, so a second, plain part would be needed, and a removed pack would change the screen, to save 4 KB.
+*Rejected*: the words read from the packs. The charger does not unpack them, so a second, plain part would be needed, and a removed pack would change the screen, to save 4 KB.
 
 ## Failure modes
 
