@@ -990,11 +990,7 @@ fn encode_system(s: &SystemConfig) -> Result<RecordBytes, FieldError> {
         led_brightness_pct: led.brightness_pct,
         led_rest_brightness_pct: led.rest_brightness_pct,
         led_rest_delay_s: led.rest_delay_s,
-        display_text: match s.display_text {
-            DisplayText::Controller => 0,
-            DisplayText::En => 1,
-            DisplayText::Fr => 2,
-        },
+        display_text: s.display_text as u8,
         display_off_at_rest: s.display_off_at_rest,
         wake: (s.wake.wake_vehicle, s.wake.short_charge),
         manual_start: s.wake.manual_start,
@@ -1029,11 +1025,7 @@ pub fn decode_system(bytes: &[u8]) -> Result<SystemConfig, DecodeError> {
     )
     .map_err(DecodeError::Invalid)?;
     // A language of a newer image reads as the controller's text, not as an unreadable record.
-    let display_text = match entries.display_text {
-        1 => DisplayText::En,
-        2 => DisplayText::Fr,
-        _ => DisplayText::Controller,
-    };
+    let display_text = DisplayText::from_number(entries.display_text);
     let (wake_vehicle, short_charge) = entries.wake;
     Ok(SystemConfig {
         wake: WakeOptions {

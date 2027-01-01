@@ -541,8 +541,39 @@ fn scenario_turned_off() {
     i.language = DisplayText::default().language();
     assert_eq!(Rig::default().turn(0, &i).0, Screen::Controller);
     assert_eq!(DisplayText::default(), DisplayText::Controller);
-    assert_eq!(DisplayText::En.language(), Some(Language::En));
-    assert_eq!(DisplayText::Fr.language(), Some(Language::Fr));
+}
+
+/// `m6-language-packs` D11: one value per language of the screen, and its number in the record.
+#[test]
+fn scenario_eight_languages_of_the_screen() {
+    use DisplayText as T;
+    use Language as L;
+    let choices = [
+        (T::En, "en", L::En),
+        (T::Fr, "fr", L::Fr),
+        (T::Es, "es", L::Es),
+        (T::De, "de", L::De),
+        (T::Cs, "cs", L::Cs),
+        (T::Nl, "nl", L::Nl),
+        (T::It, "it", L::It),
+        (T::Pt, "pt", L::Pt),
+    ];
+    assert_eq!(T::from_number(0), T::Controller);
+    assert_eq!(T::parse("controller"), Some(T::Controller));
+    for (number, (text, name, language)) in (1u8..).zip(choices) {
+        assert_eq!(
+            (text.name(), text.language(), text as u8),
+            (name, Some(language), number)
+        );
+        assert_eq!(T::parse(name), Some(text));
+        assert_eq!(T::from_number(number), text);
+    }
+    for unknown in [9, u8::MAX] {
+        assert_eq!(T::from_number(unknown), T::Controller);
+    }
+    for absent in ["ja", "zh", "ko", "", "DE"] {
+        assert_eq!(T::parse(absent), None);
+    }
 }
 
 #[test]

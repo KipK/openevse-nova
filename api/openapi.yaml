@@ -3151,7 +3151,8 @@ paths:
       summary: Read who writes the controller's display
       description: |
         Of the page Light and screen (`display`): with a session unless that page is open.
-        `controller` (the default): the charger's own text; `en`, `fr`: Nova's, in that language.
+        `controller` (the default): the charger's own text; `en`, `fr`, `es`, `de`, `cs`, `nl`, `it`,
+        `pt`: Nova's, in that language.
         Nova writes only the display of a controller of version 8.2 or later; the choice is stored
         whatever the controller. `off_at_rest` (true by default): the display that Nova writes goes
         dark with the LEDs at rest, except during a charge; false: it stays lit. It is not
@@ -3198,7 +3199,7 @@ paths:
                 value: {display_text: fr, off_at_rest: true}
               unknown:
                 summary: "Unknown language (422)"
-                value: {display_text: de, off_at_rest: true}
+                value: {display_text: ja, off_at_rest: true}
       responses:
         "200":
           description: Stored and in force.
@@ -10384,7 +10385,7 @@ components:
       properties:
         display_text:
           type: string
-          enum: [controller, en, fr]
+          enum: [controller, en, fr, es, de, cs, nl, it, pt]
         off_at_rest:
           type: boolean
     InstallerDisplayTextUpdate:
@@ -10395,7 +10396,9 @@ components:
         display_text:
           type: string
           maxLength: 16
-          description: '`controller`, `en` or `fr`; otherwise 422 `invalid_field`.'
+          description: |
+            `controller`, `en`, `fr`, `es`, `de`, `cs`, `nl`, `it` or `pt`; otherwise 422
+            `invalid_field`.
         off_at_rest:
           type: boolean
     InstallerHostNames:

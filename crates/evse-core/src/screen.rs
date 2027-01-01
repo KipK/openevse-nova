@@ -52,7 +52,7 @@ pub enum Language {
 
 const LANGUAGES: usize = Language::Pt as usize + 1;
 
-/// Who writes the display, as the installer chose.
+/// Who writes the display, as the installer chose. The number of a value is the one stored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayText {
     /// The controller's own text.
@@ -60,29 +60,49 @@ pub enum DisplayText {
     Controller,
     En,
     Fr,
+    Es,
+    De,
+    Cs,
+    Nl,
+    It,
+    Pt,
 }
+
+/// In the order of the numbers. Tables and no `match`, for the same reason as [`WORDS`].
+static CHOICES: [DisplayText; LANGUAGES + 1] = {
+    use DisplayText::*;
+    [Controller, En, Fr, Es, De, Cs, Nl, It, Pt]
+};
+
+/// The languages of [`CHOICES`] after the controller.
+static SPOKEN: [Language; LANGUAGES] = {
+    use Language::*;
+    [En, Fr, Es, De, Cs, Nl, It, Pt]
+};
 
 impl DisplayText {
     /// Its name in the API.
     pub fn name(self) -> &'static str {
-        // Not a `match`, for the same reason as [`WORDS`].
-        static NAMES: [&str; DisplayText::Fr as usize + 1] = ["controller", "en", "fr"];
+        static NAMES: [&str; LANGUAGES + 1] =
+            ["controller", "en", "fr", "es", "de", "cs", "nl", "it", "pt"];
         NAMES[self as usize]
     }
 
     /// The language Nova writes in; `None` with the controller's own text.
     pub fn language(self) -> Option<Language> {
-        match self {
-            DisplayText::Controller => None,
-            DisplayText::En => Some(Language::En),
-            DisplayText::Fr => Some(Language::Fr),
-        }
+        (self as usize).checked_sub(1).map(|i| SPOKEN[i])
+    }
+
+    /// The value of a stored number; the controller's own text for one of a newer image.
+    pub fn from_number(number: u8) -> DisplayText {
+        CHOICES
+            .get(usize::from(number))
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn parse(name: &str) -> Option<DisplayText> {
-        [DisplayText::Controller, DisplayText::En, DisplayText::Fr]
-            .into_iter()
-            .find(|text| text.name() == name)
+        CHOICES.iter().copied().find(|text| text.name() == name)
     }
 }
 

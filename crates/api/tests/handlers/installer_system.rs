@@ -340,6 +340,13 @@ fn scenario_display_text_stored_and_applied() {
         ("fr", DisplayText::Fr, false),
         ("controller", DisplayText::Controller, true),
         ("fr", DisplayText::Fr, true),
+        // What a settings file carries is what `GET` gave, put back as it is.
+        ("es", DisplayText::Es, true),
+        ("de", DisplayText::De, false),
+        ("cs", DisplayText::Cs, true),
+        ("nl", DisplayText::Nl, true),
+        ("it", DisplayText::It, true),
+        ("pt", DisplayText::Pt, true),
     ] {
         let body = format!(r#"{{"display_text":"{name}","off_at_rest":{off_at_rest}}}"#);
         let ex = put_display_text(&mut rig, &body, true);
@@ -362,7 +369,7 @@ fn scenario_display_text_stored_and_applied() {
 #[test]
 fn scenario_display_text_unknown_language() {
     let mut rig = rig();
-    for bad in ["de", "", "EN", "Controller"] {
+    for bad in ["ja", "zh", "ko", "", "EN", "Controller"] {
         let body = format!(r#"{{"display_text":"{bad}","off_at_rest":true}}"#);
         let ex = put_display_text(&mut rig, &body, true);
         sample("InstallerDisplayText", "unknown", &ex);
