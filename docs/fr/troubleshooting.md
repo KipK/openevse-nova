@@ -9,6 +9,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 - [La borne est chaude](#la-borne-est-chaude) ou [une protection est désactivée](#la-santé-de-la-borne)
 - [Des valeurs envoyées en HTTP sont refusées ou absentes](#valeurs-envoyées-en-http)
 - [Une mise à jour ne marche pas](#une-mise-à-jour-ne-marche-pas)
+- [Une langue n’arrive pas](#une-langue-narrive-pas)
 - [La voiture attend le soleil](solar-charging.md#les-messages-de-lécran-charge) ou [une plage horaire](scheduled-charging.md#lheure-et-le-fuseau-horaire)
 - [La borne attend le compteur](load-shedding.md#quand-quelque-chose-ne-va-pas)
 - [La voiture suivante ne charge pas](#limite-atteinte-ou-coupure-de-courant)
@@ -86,6 +87,20 @@ Ouvrez **Réglages** > **Firmware**. La version en cours ne change que si la mis
 | **La mise à jour n’a pas abouti** ou **Le téléchargement a échoué** | Réessayez plus tard, ou envoyez le fichier de mise à jour |
 
 [Comment mettre à jour](user-guide.md#mettre-nova-à-jour) · [Envoyer un fichier](installation.md#mettre-à-jour-le-firmware)
+
+## Une langue n’arrive pas
+
+[Comment fonctionnent les langues](user-guide.md#choisir-sa-langue)
+
+| Ce que vous voyez | Que faire |
+|---|---|
+| Aucun bouton de langue en haut | Les boutons ne s’affichent que si la borne est sur le Wi-Fi de la maison et que son réseau `nova-` est coupé. Si vous avez déjà appuyé sur **English**, choisissez dans **Réglages** > **Langue** |
+| **La borne n’atteint pas Internet.** | Vérifiez que votre box a Internet. Juste après le démarrage de la borne, attendez une minute. Sans Internet, elle reste en anglais |
+| **Réessayez après la charge.** | MQTT est activé et la voiture charge. Attendez la fin, ou appuyez sur **Pause**, puis choisissez de nouveau la langue |
+| **Retirez d’abord une langue.** | Trois sont déjà gardées. Retirez-en une dans **Réglages** |
+| **Trop d’essais. Réessayez plus tard.** | Attendez jusqu’à une heure |
+| **La borne est occupée. Réessayez.** ou **Le téléchargement a échoué.** | Attendez quelques minutes, et la fin de la mise à jour s’il y en a une. Puis réessayez |
+| Des textes restent en anglais après une mise à jour | Ouvrez la page quand aucune charge n’est en cours, avec Internet sur la borne |
 
 ## La borne est chaude
 

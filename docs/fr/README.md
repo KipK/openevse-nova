@@ -13,6 +13,7 @@ Depuis votre téléphone ou votre ordinateur, suivez la charge de votre voiture 
 - [Voir la batterie de ma voiture et arrêter à 80 %](vehicle.md)
 - [Comprendre pourquoi la charge ralentit quand la maison consomme plus](load-shedding.md)
 - [Ajouter Nova à mon téléphone](https-access.md)
+- [Avoir la page dans ma langue](user-guide.md#choisir-sa-langue)
 - **[Ma voiture ne charge pas ou je ne retrouve plus la borne](troubleshooting.md)**
 
 Toute personne connectée à votre Wi-Fi peut démarrer ou arrêter la charge et modifier les horaires. Pour démarrer, vous pouvez [exiger un badge](badges.md). Les autres réglages demandent le mot de passe installateur, sauf si vous [ouvrez une page](installation.md#choisir-les-pages-qui-demandent-le-mot-de-passe).
