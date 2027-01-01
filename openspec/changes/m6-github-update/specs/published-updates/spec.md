@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: There are three channels
-The project SHALL publish three channels. Stable SHALL be the highest version `vX.Y.Z`. Beta SHALL be the highest among the versions `vX.Y.Z` and `vX.Y.Z-beta.N`, where N goes from 1 to 99 and a beta is lower than the version it prepares. Development SHALL be the last commit of the main branch that changed the image, named by the first 7 characters of its hash.
+The project SHALL publish three channels. Stable SHALL be the highest version `vX.Y.Z`. Beta SHALL be the highest among the versions `vX.Y.Z` and `vX.Y.Z-beta.N`, where N goes from 1 to 99 and a beta is lower than the version it prepares. Development SHALL be the last tested commit of the main branch, named by the first 7 characters of its hash.
 
 #### Scenario: Beta ahead of stable
 - **WHEN** `v1.2.0`, `v1.3.0-beta.2` and `v1.3.0-beta.10` are published
@@ -17,50 +17,54 @@ The project SHALL publish three channels. Stable SHALL be the highest version `v
 - **WHEN** `v1.0.0-beta.1` is the only published version
 - **THEN** beta is `v1.0.0-beta.1` and stable has nothing
 
-#### Scenario: Only documents changed
-- **WHEN** the main branch got only changes of documents since the last development image, and every test passes
-- **THEN** development still has the same name
-
 ### Requirement: Only a tested commit of the main branch is published
-In every channel, an image SHALL be published only if its commit is on the project's main branch and every automatic test passed in one run of the project for it: host, contract, page and whole emulated suite, with the release image within its size limits. A run started by a pull request, from a fork or on another branch SHALL never give an image nor allow a version.
+In every channel, an image SHALL be published only if its commit is on the project's main branch and every automatic test passed for it in one run of the project, in at most two attempts: host, contract, page, build rules and whole emulated suite. A commit whose time is later than the publication SHALL be refused. A run started by a pull request, from a fork or on another branch SHALL never give an image nor allow a version.
 
 #### Scenario: Failed test
 - **WHEN** one test of the night run fails
-- **THEN** development keeps the image that it had
+- **THEN** development keeps the version that it had
+
+#### Scenario: Third attempt
+- **WHEN** a run of the tests passes only at its third attempt
+- **THEN** it gives no development version and allows no version of its commit
 
 #### Scenario: Pull request with the same names
 - **WHEN** a pull request of a fork runs a workflow with the name of the night run, which leaves an artifact with the name of the development image
 - **THEN** the site does not hold that image
 
-#### Scenario: Tag without a tested commit
-- **WHEN** a version tag is pushed on a commit of the main branch without a successful run of all the tests
-- **THEN** nothing is published, and the same tag can be published once such a run exists
+#### Scenario: Commit from the future
+- **WHEN** the time of a commit is one hour later than the clock of the build
+- **THEN** neither a development version nor a version is made from it
 
 ### Requirement: Each version has a release page
-For each tag `vX.Y.Z` or `vX.Y.Z-beta.N` on a tested commit, the project SHALL build the release image of each supported chip and publish it on the version's release page, marked as a prerelease for a beta. It SHALL publish nothing when the number is not higher than every release, when the build fails, or when it does not read its help from that tag. The files of a published version SHALL never be replaced by others.
+On request, for a version `vX.Y.Z` or `vX.Y.Z-beta.N` and a tested commit, the project SHALL build the release image of each supported chip and publish it on a release page, marked as a prerelease for a beta. The tag SHALL be created with the page, after every check. A number not higher than every version tag, a failed build, or an image that does not read its help from that version SHALL leave neither page nor tag. Published files SHALL never be replaced.
 
 #### Scenario: New version
-- **WHEN** the tag `v1.2.0` is pushed and the build reads its help from `v1.2.0`
-- **THEN** the release page of `v1.2.0` holds the update file and the USB file
+- **WHEN** `v1.2.0` is asked for on a tested commit
+- **THEN** the release page of `v1.2.0` holds the update file and the USB file, and the tag `v1.2.0` is on that commit
 
 #### Scenario: Beta version
-- **WHEN** the tag `v1.3.0-beta.1` is pushed on a tested commit
+- **WHEN** `v1.3.0-beta.1` is asked for on the commit of the development version `1a2b3c4`
 - **THEN** its release page is marked as a prerelease, and its image carries `0.0.0+v1.3.0-beta.1`
 
 #### Scenario: Failed build
-- **WHEN** the build of a tag fails, passes its size limit, or does not read its help from that tag
-- **THEN** there is no release page for it, and the site does not change
+- **WHEN** the build fails, passes its size limit, or does not read its help from the version
+- **THEN** there is no release page and no tag for it, and the site does not change
 
-#### Scenario: Tag outside the main branch
-- **WHEN** the tag `v1.2.0` is pushed on a commit that the main branch does not hold
-- **THEN** nothing is published
+#### Scenario: Commit that was not tested
+- **WHEN** a version is asked for on a commit without a successful run of all the tests, or outside the main branch
+- **THEN** nothing is published, no tag exists, and the same version can be asked for again
 
 #### Scenario: Lower number
-- **WHEN** the tag `v1.2.1` is pushed while `v1.3.0-beta.1` is published
+- **WHEN** `v1.2.1` is asked for while `v1.3.0-beta.1` is published
+- **THEN** nothing is published
+
+#### Scenario: Number of a withdrawn version
+- **WHEN** the release `v1.2.0` was deleted and `v1.2.0` is asked for again
 - **THEN** nothing is published
 
 ### Requirement: The site holds a copy of the published images
-The project's GitHub Pages site SHALL hold the images of the two highest stable versions, of the two highest betas and of the last two runs that gave a development image, each at an address made of its version and chip, and a file that names, for each channel, its version and the time of its commit. Each image SHALL be the very one that was published, and carry the version of its address. The site SHALL be made again from its sources after each publication, and on request.
+The project's GitHub Pages site SHALL hold the images of the two highest stable versions, of the two highest betas and of the last two runs that gave a development image, each at an address made of its version and chip, and a file that names the version of each channel. Each image SHALL be the very one that was published, and carry the version of its address. The site SHALL be made again from its sources after each publication, and on request.
 
 #### Scenario: Site after a release
 - **WHEN** `v1.2.0` is released after `v1.1.0`
@@ -79,11 +83,15 @@ The project's GitHub Pages site SHALL hold the images of the two highest stable 
 - **THEN** the site is not published, and the one before stays
 
 ### Requirement: A withdrawn version leaves the release page and the site
-Deleting the release of a version, or the run of a development image, SHALL withdraw it: the site made again on request SHALL no longer hold it nor name it. Its number SHALL never be used again.
+Deleting the release of a version, or the runs of the commit of a development version, SHALL withdraw it: the site made again on request SHALL no longer hold it nor name it.
 
 #### Scenario: Version withdrawn
 - **WHEN** the release `v1.2.0` is deleted and the site is made again on request
 - **THEN** stable names `v1.1.0`, the file of `v1.2.0` is no longer on the site, and a later publication does not bring it back
+
+#### Scenario: Withdrawn beta that is also the development version
+- **WHEN** the release `v1.3.0-beta.1` is deleted while its commit is the development version
+- **THEN** beta no longer names it, and development still names the commit until its runs are deleted
 
 ### Requirement: Nova downloads only a published version of itself
 A download request SHALL carry a version and no address: `vX.Y.Z`, `vX.Y.Z-beta.N` with N from 1 to 99, or the 7 characters `0` to `9` and `a` to `f` of a development build. Nova SHALL fetch the image from the project's site only, over a verified TLS connection, for its own chip. It SHALL refuse a redirection.

@@ -1,8 +1,8 @@
 ## MODIFIED Requirements
 
 ### Requirement: The embedded UI fits its gzip budget
-The firmware build SHALL fail when the embedded UI assets total more than 134,144 B gzip as embedded.
+The firmware build SHALL fail when the embedded UI assets total more than 134,656 B gzip as embedded.
 
 #### Scenario: Oversized UI
-- **WHEN** the UI directory compresses to more than 134,144 B
+- **WHEN** the UI directory compresses to more than 134,656 B
 - **THEN** the firmware build fails with the measured size

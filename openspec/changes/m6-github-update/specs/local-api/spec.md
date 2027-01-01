@@ -36,10 +36,3 @@ A download that ends because the memory for its connection is refused, the first
 #### Scenario: Memory short
 - **WHEN** the free heap cannot hold the encrypted connection beside the update
 - **THEN** the response is 503 `busy`, nothing was erased, the hold is released and MQTT comes back
-
-### Requirement: Info gives the time of the running image
-`GET /api/v1/info` and the `info` message SHALL include `build_unix_s`, the Unix time of the commit that the running image was built from. The contract SHALL list it, without a change of `api_version`.
-
-#### Scenario: Two images in order
-- **WHEN** two images are built from a commit and from a later one of the main branch
-- **THEN** each one reports the time of its commit, and the second time is not lower than the first

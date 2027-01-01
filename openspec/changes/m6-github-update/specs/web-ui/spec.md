@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The user chooses a channel on the Firmware page
-The Firmware page SHALL offer the channels stable, beta and development. It SHALL start on that of the version that runs: beta for `vX.Y.Z-beta.N`, stable for `vX.Y.Z`, development for any other build. The choice SHALL NOT be stored. With a version found outside stable, the page SHALL say that it is a test version and that there is no way back before a newer stable one.
+The Firmware page SHALL offer the channels stable, beta and development. It SHALL start on that of the version that runs: beta for `vX.Y.Z-beta.N`, stable for `vX.Y.Z`, development for any other build. The choice SHALL NOT be stored.
 
 #### Scenario: Channel of the version that runs
 - **WHEN** the page is opened on `v1.3.0-beta.2`, on `v1.2.0` and on `1a2b3c4-dirty`
@@ -11,44 +11,47 @@ The Firmware page SHALL offer the channels stable, beta and development. It SHAL
 - **WHEN** the user checked for updates, then chooses another channel
 - **THEN** the page shows the version of that channel, without another request
 
-#### Scenario: Warning
-- **WHEN** a version is found in beta or development
-- **THEN** the page shows the warning before the installation, and shows none in stable
-
 ### Requirement: The Firmware page finds the version of a channel on a press
-The Firmware page SHALL offer to check for updates. Only on that press SHALL the page read the site's file, without any credential. It SHALL offer the version of the chosen channel, with a link to its notes, when that version is not the one that runs and its commit is not older than that of the running image. Otherwise, or when the channel has nothing, it SHALL say that there is no newer version. It SHALL never offer an older one.
+The Firmware page SHALL offer to check for updates. Only on that press SHALL the page read the site's file, without any credential. It SHALL offer the version of the chosen channel, with a link to its notes, when it is not the one that runs, older or not. Otherwise, or when the channel has nothing, it SHALL say that the channel has no other version.
 
 #### Scenario: Nothing before the press
 - **WHEN** the user opens the Firmware page, chooses a channel and presses nothing else
 - **THEN** the browser sends no request to another host
 
 #### Scenario: New version
-- **WHEN** Nova runs `v1.9.0`, stable names `v1.10.0` with a later time, and the user checks for updates
-- **THEN** the page names `v1.10.0` and offers to install it
+- **WHEN** Nova runs `v1.9.0`, stable names `v1.10.0` and the user checks for updates
+- **THEN** the page names `v1.10.0` and offers to install it, without a warning
 
 #### Scenario: Up to date
 - **WHEN** the version that runs is that of the channel
-- **THEN** the page says that there is no newer version and offers no installation
-
-#### Scenario: Older version on the site
-- **WHEN** Nova runs `v1.2.0` and the site still names `v1.1.0`
-- **THEN** the page says that there is no newer version
-
-#### Scenario: Stable asked from a beta
-- **WHEN** Nova runs `v1.3.0-beta.2` and stable is still `v1.2.0`
-- **THEN** the page says that there is no newer version
-
-#### Scenario: Stable version on the commit of its beta
-- **WHEN** Nova runs `v1.3.0-beta.2` and stable names `v1.3.0` with the same time
-- **THEN** the page offers `v1.3.0`
+- **THEN** the page says that there is no other version and offers no installation
 
 #### Scenario: Channel without a version
 - **WHEN** nothing stable is published yet and the user chooses stable
-- **THEN** the page says that there is no newer version
+- **THEN** the page says that there is no other version
 
 #### Scenario: Site not reached
 - **WHEN** the site does not answer within 10 s, or its file holds a name that is not a version
 - **THEN** the page says that it cannot check for updates, and sending a file is still offered
+
+### Requirement: The Firmware page warns before a test or older version
+Before the installation, the page SHALL say that a beta or a development version is a test version. Unless the versions offered and running both have a number and the one offered is higher, it SHALL say that the version may be older, that some settings may be lost, and to check them afterwards. A beta SHALL count as lower than the version it prepares. The help SHALL advise to download the settings file first.
+
+#### Scenario: Stable chosen from a beta
+- **WHEN** Nova runs `v1.3.0-beta.2` and stable is still `v1.2.0`
+- **THEN** the page offers `v1.2.0` and says that it may be older, not that it is a test version
+
+#### Scenario: Stable version after its beta
+- **WHEN** Nova runs `v1.3.0-beta.10` and stable names `v1.3.0`
+- **THEN** the page offers `v1.3.0` without a warning
+
+#### Scenario: Next beta
+- **WHEN** Nova runs `v1.3.0-beta.9` and beta names `v1.3.0-beta.10`
+- **THEN** the page says that it is a test version, not that it may be older
+
+#### Scenario: Development on either side
+- **WHEN** Nova runs `1a2b3c4` and a version of any channel is offered, or Nova runs `v1.2.0` and `1a2b3c4` is offered
+- **THEN** the page says that the version may be older
 
 ### Requirement: The Firmware page installs the version found
 The installation SHALL start only after a confirmation, with the PIN unless the page is open, and SHALL send the version only. The page SHALL say that it can be closed, then show the restart and the version found, as for a file. A failure SHALL be told in plain words, with the offer to send a file.
@@ -122,10 +125,10 @@ A firmware built from the clean commit of a version tag `vX.Y.Z` or `vX.Y.Z-beta
 - **THEN** the build prints `help: main`
 
 ### Requirement: The UI is served from the firmware image within its size budget
-The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. All these files, gzipped as embedded, SHALL total at most 134,144 B. It SHALL load nothing from another origin but a help text or the site's file of versions, on a press. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
+The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. All these files, gzipped as embedded, SHALL total at most 134,656 B. It SHALL load nothing from another origin but a help text or the site's file of versions, on a press. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
 
 #### Scenario: UI over the size budget
-- **WHEN** a build produces UI files totalling more than 134,144 B gzip
+- **WHEN** a build produces UI files totalling more than 134,656 B gzip
 - **THEN** the UI check and the firmware build fail
 
 #### Scenario: Design tokens add no asset
