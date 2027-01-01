@@ -74,8 +74,8 @@ over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account
   controller costs almost no memory.
 - **Charging is a pure state machine.** Readings, commands and the time go in, decisions come out. This code knows
   nothing of the hardware or the network, so thousands of situations are replayed on a PC in seconds, and the very same
-  code then runs in the charger. On all but the oldest ESP32 chips it has a processor core of its own, away from the
-  web page and the network.
+  code then runs in the charger. It has a processor core of its own, away from the web page and the network
+  ([except on older ESP32 chips](#older-esp32-chips-everything-on-one-core)).
 - **Memory is planned in advance.** Tasks and their stacks are sized when the firmware is built, and the build fails
   if the stack or the image no longer fits. When memory runs short, the web page or an update is told to try again; the
   charge goes on.
@@ -86,6 +86,25 @@ over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account
 
 Espressif's Wi-Fi driver is still C, and some bugs are possible in any language.
 **[The details, and the limits](#why-bare-metal-async-rust)**
+
+### Older ESP32 chips: everything on one core
+
+The ESP32 has two processor cores. Normally, Nova gives one to charging and the other to the network and the web page.
+
+Chips made before revision 3.0 have a hardware fault, which Espressif documents as
+[erratum CPU-3.10](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/index.html#cpu-3-10-when-each-cpu-reads-certain-different-address-spaces-simultaneously-a-read-error-may-occur): when both cores read certain
+registers at the same moment, one of them can get a wrong value. A wrong value in the middle of an exchange with the
+controller is not acceptable in a charger.
+
+ESP-IDF, under the original firmware, has a workaround for it. The Rust libraries that Nova is built on do not, and do
+not officially support these chips. So Nova takes the sure way: **the second core never starts, and the fault cannot
+happen.**
+
+- **Nothing to set.** Nova reads the revision of the chip when it starts, and chooses by itself. The file to install is
+  the same.
+- **The same features**, and the same charging code.
+- **Charging still comes first.** It runs at the highest priority and interrupts the web page and the network whenever
+  it needs the processor.
 
 ## What Nova does not do
 
@@ -112,7 +131,7 @@ Only install files from a trusted source: Nova checks that a file is sound, not 
 
 | Part | Support |
 |---|---|
-| WiFi module | Official `openevse_wifi_v1` boards: classic ESP32, 4 MB and 16 MB flash, every chip revision |
+| WiFi module | Official `openevse_wifi_v1` boards: classic ESP32, 4 MB and 16 MB flash, chip revision 1.0 or later ([one core in use](#older-esp32-chips-everything-on-one-core) before 3.0) |
 | Network | Wi-Fi, with the charger's own access point as a fallback |
 | Display | 16×2 character LCD driven by the controller |
 | Badge reader (optional) | PN532 on I2C (address 0x24, SDA GPIO21, SCL GPIO22), for 13.56 MHz ISO 14443-A badges such as MIFARE |
@@ -206,9 +225,8 @@ compiles into a state machine that needs no stack of its own.
   not a hung thread.
 - **Charging control is kept apart from the network.** The control loop and the RAPI link to the
   controller run on their own CPU core, with their own executor, so network load does not hold up
-  the link to the controller. First-generation ESP32 chips (before revision 3.0) have a
-  silicon erratum that rules this layout out. On those chips the control loop runs as the
-  highest-priority thread on core 0.
+  the link to the controller. On chips before revision 3.0 it is the highest-priority thread of the
+  [only core in use](#older-esp32-chips-everything-on-one-core).
 - **Fewer locks.** Tasks on one executor never preempt each other, so shared state only changes at
   `.await` points. A lock is needed only for state shared across cores or with the radio.
 
