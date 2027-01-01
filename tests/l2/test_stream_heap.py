@@ -1,8 +1,8 @@
 """L2: heap with up to four long-lived slots (change `m1-web-ui`, task 3.6, design D19): the free heap and its low-water
 mark (`/debug/stats`) idle and with 1, 2, 3 and 4 open event streams, each figure 6 s after the last change; then
 with 4 streams and an installer upload (refused 503 `too_many_clients`, the slot count is the long-lived total), then
-with 3 streams and an upload (refused 503 `busy`: the free heap, about 59.2 kB, is under the 63,040 B an upload needs,
-work block 5,544 + reserve 57,496; the streams stay up; since `m6-ap-memory` the station's access point services hold
+with 3 streams and an upload (refused 503 `busy`: the free heap, about 59.2 kB, is under the 63,072 B an upload needs,
+work block 5,576 + reserve 57,496; the streams stay up; since `m6-ap-memory` the station's access point services hold
 nothing and the rest of the heap is held for this row and the 3-stream held rows), then with 2 streams and an upload running (one slot each): the requirement (owner 2026-12-19, an upload is admitted
 beside 2 streams on a station unit: HA and the client doing the update), asserted: accepted, running, floor held.
 Since `m1-setup-network` D8 (the access point's boxed socket set and DNS state) plus 352 B of later changes every row is
@@ -28,8 +28,8 @@ controller, so the link is down, no hold can be proven and the full reserve appl
 held rows run on the chain (`test_reset.chain_unit`: the simulator behind nova-rapi-relay `--augment`, no vehicle
 connected, so the hold is proven):
 - 2 streams + a held upload: accepted, `min_free` at or above 32,768 B;
-- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 50,752 B
-  and the full need of 63,040 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
+- 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 50,784 B
+  and the full need of 63,072 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
 - 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset.
 
 With MQTT (change `m2-mqtt-client` task 6.5, design D2, D5, R8; NOVA_L2_MQTT=1): a station unit whose `nvs` holds an
@@ -70,7 +70,7 @@ MIN_FREE_FLOOR = 32768  # the free heap's low-water mark must stay above this on
 # `m6-ap-memory` the access point's services hold nothing while it is off, so 3 streams no longer bring the free heap
 # under the upload's need by themselves: the rest is held (`/debug/heap-leave`).
 BUSY_AT_STATION = 3
-# What is left free for the rows with 3 streams: under the full need (63,040 B) and over the held need (50,752 B).
+# What is left free for the rows with 3 streams: under the full need (63,072 B) and over the held need (50,784 B).
 THREE_STREAMS_LEFT = 60_000
 UPLOAD_BYTES = 100_000
 OTA_0 = 0x10000  # the first app slot of partitions/min_spiffs.csv in a merged image
@@ -321,8 +321,8 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
 
 # ---- the held rows (m2-ota-not-while-charging 6.7) -------------------------------------------------------------------
 
-HELD_NEED = 50_752  # work block 5,544 B + the held reserve 45,208 B (design D7)
-FULL_NEED = 63_040  # work block 5,544 B + the full reserve 57,496 B
+HELD_NEED = 50_784  # work block 5,576 B + the held reserve 45,208 B (design D7)
+FULL_NEED = 63_072  # work block 5,576 B + the full reserve 57,496 B
 
 
 class _Logged:
@@ -356,7 +356,7 @@ def _held_upload_row(unit: dict, streams: list[WsClient], token: str, own_image:
     or refused 503 `busy` (streams kept, nothing taken). The rows are read 6 s after the last change."""
     port = unit["port"]
     sock = _upload(port, STATION, token, own_image)
-    first = _answer(sock, 20 if expect_busy else 5)  # busy: after the proof wait (3 s) and the PIN
+    first = _answer(sock, 20 if expect_busy else 5)  # busy: after the proof wait (3 s), the PIN and the heap (1.5 s)
     if expect_busy:
         assert first, "no answer to an upload that the heap cannot hold"
         assert _refused_503(first)["code"] == "busy", first[:200]
@@ -381,10 +381,11 @@ def _mqtt_state(unit: dict) -> str:
 
 def _running_upload(port: int, host: str, token: str, own_image: bytes) -> socket.socket:
     """An upload admitted and fed its first 100,000 B: not answered before its body (an answer within 5 s is a
-    refusal, e.g. 503 `busy` from a yield that did not free the heap in time). A refusal at the first sector comes
-    after the body: `_heap` reports it."""
+    refusal, e.g. 503 `busy` from a yield that did not free the heap in time). A refusal after that comes with the
+    body: `_heap` reports it."""
     sock = _upload(port, host, token, own_image)
-    first = _answer(sock, 5)  # a refusal comes after the proof wait (3 s, no controller here) and the yield (0.5 s)
+    # A refusal comes after the proof wait (3 s, no controller here), the yield and the wait for the heap (1.5 s).
+    first = _answer(sock, 6)
     assert first is None, f"the upload was answered before its body: {first[:200] if first else first!r}"
     _send_body(sock, own_image)
     return sock

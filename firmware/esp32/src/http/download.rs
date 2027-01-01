@@ -7,7 +7,7 @@
 //! and the switch. `api::firmware_update` holds the address and the reading of the answers (`site`),
 //! and decides what is tried again (`attempts`). Here are the memory, the network and the clocks.
 //!
-//! The memory of the connection and the work block are taken in the step that follows MQTT's, and kept
+//! The memory of the connection and the work block are taken in one step, once MQTT's is free, and kept
 //! until the last sector: a connection that is lost is opened again with the same memory. The socket
 //! ends before that memory, and both before MQTT may come back, or the unit would have one socket too
 //! many.
@@ -98,9 +98,14 @@ async fn fetch(
     ready: &Ready,
     version: &Version,
 ) -> Result<Written, ApiError> {
-    // No `.await` since the MQTT session was seen holding nothing.
-    let mut memory = Memory::take().map_err(refusal)?;
-    let mut image = Image::new(ready)?;
+    let mut taken = None;
+    ready
+        .take_memory(tls::MEMORY_BYTES, &mut || {
+            taken = Memory::take().ok().zip(Image::new(ready).ok());
+            taken.is_some()
+        })
+        .await?;
+    let (mut memory, mut image) = taken.ok_or(ApiError::Busy)?;
     let mut site = Site {
         stack,
         version,

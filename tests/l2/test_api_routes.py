@@ -42,6 +42,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 API = "/api/v1/"
 WRONG_PIN = "000000"
 FIRMWARE = "installer/firmware"
+DOWNLOAD = "installer/firmware/download"
 CERTIFICATE = "installer/mqtt/certificate"
 NO_SESSION = (401, "unauthorized")
 # The pages that can be open, in the order `info` names them (design D1).
@@ -149,6 +150,8 @@ WRITES = [
     ("POST", "installer/controller/restart", {}, 409, {"code": "link_not_ready"}),
     ("POST", "installer/factory-reset", {"confirm": "factory-reset", "current_pin": WRONG_PIN}, 401, {"code": "wrong_pin"}),
     ("POST", "auth/pin", {"new_pin": "135790", "current_pin": WRONG_PIN}, 401, {"code": "wrong_pin"}),
+    # This unit has no clock to check a certificate with.
+    ("POST", DOWNLOAD, {"version": "v1.2.0"}, 409, {"code": "clock_not_set"}),
     ("POST", FIRMWARE, None, 401, {"code": "pin_required"}),
 ]
 # The reports of the readings (`m3-http-inputs`), which only the input token opens: a good value of each.
@@ -274,7 +277,9 @@ def test_no_session_no_installer_route(unit):
             continue
         for sent, bearer in ((body, None), (b"garbage", None), (body, "0" * 32)):
             answer = send(unit, method, path, sent, bearer)
-            if code(answer) != NO_SESSION:
+            # A download reads its body before the session (`api::firmware_update`, order of refusals).
+            expected = (400, "invalid_body") if (path, sent) == (DOWNLOAD, b"garbage") else NO_SESSION
+            if code(answer) != expected:
                 wrong.append((method, path, sent, bearer, answer))
     assert not wrong
 
@@ -394,7 +399,7 @@ def test_logout_ends_the_session(unit, token):
 def test_scenario_each_page_opens_its_routes_and_no_other(unit):
     """Scenarios of "pages open one by one": without a token, with no page open, with the ten, then with each alone,
     every route behind a session answers as its pages say. An open read is 200, an open write gets as far as its body
-    (400), an open upload as far as the image (422); all else is 401. Each change of the pages follows the one before
+    (400), an open upload as far as the image (422), an open download as far as the clock (409); all else is 401. Each change of the pages follows the one before
     at once, and is accepted."""
     token = login(unit)
     routes = gated_routes()
@@ -406,6 +411,8 @@ def test_scenario_each_page_opens_its_routes_and_no_other(unit):
             expected_code = None
             if path == FIRMWARE:
                 served, expected_code = 422, "invalid_image"
+            elif path == DOWNLOAD:
+                sent, served, expected_code = {"version": "v1.2.0"}, 409, "clock_not_set"
             elif method != "GET":
                 sent, served, expected_code = b"garbage", 400, "invalid_body"
             expected = (served, expected_code) if set(pages) & set(opened) else NO_SESSION

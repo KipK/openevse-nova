@@ -9,6 +9,29 @@ The announced size of an image SHALL be the `Content-Length` of an upload, and t
 
 ## MODIFIED Requirements
 
+### Requirement: The image is streamed without a full-image buffer
+The firmware SHALL write the image to the inactive OTA slot as it arrives, holding at most one 4096 B sector of it in RAM. It SHALL refuse an upload with 503 `busy` unless the free heap left after its work block still covers the read-cache hot reserve and the cache slot table, plus the 24 hot read-cache lines unless the update hold is proven. The memory of an update SHALL be taken whole, in one step with this check, and nothing SHALL be refused for the heap after it. When the heap is short at that step, the firmware SHALL wait for it at most 1500 ms before it answers, and SHALL NOT wait when it is there at once.
+
+#### Scenario: Image larger than free RAM
+- **WHEN** an installer uploads a 1,848,192 B image to a unit with about 105 KB of free heap
+- **THEN** the upload completes, the free heap drops only by the update's work block and its request state, and both are freed when the update ends
+
+#### Scenario: Heap too low for an update
+- **WHEN** free heap minus the work block would fall below the read-cache hot reserve plus the cache slot table
+- **THEN** the response is 503 `busy` and nothing is written
+
+#### Scenario: Held upload keeps its reserve at its first sector
+- **WHEN** an upload with a proven hold took its work block with the free heap covering the held reserve but not the full reserve
+- **THEN** its first sector is written and the update is not refused with 503 `busy`
+
+#### Scenario: Heap too low for an update without a proven hold
+- **WHEN** the update hold is not proven and free heap minus the work block would fall below the read-cache hot reserve plus its hot lines and the slot table
+- **THEN** the response is 503 `busy` and nothing is written
+
+#### Scenario: Upload during a store of the settings
+- **WHEN** an admitted upload reaches its heap check while a store holds its read cache, and the heap is enough once the store has ended, within 1500 ms
+- **THEN** the upload is accepted
+
 ### Requirement: Firmware upload is an installer-only raw-body request
 An image sent by a client SHALL be accepted only as `POST /api/v1/installer/firmware` with an installer session or on an open Firmware page, `Content-Type: application/octet-stream` and a `Content-Length`. Other media types SHALL get 415, a missing length 411 `length_required`, and a missing or invalid session 401 while Firmware is not open. The 1024 B body bound of other routes SHALL NOT apply to this route.
 

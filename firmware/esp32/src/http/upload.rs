@@ -14,9 +14,9 @@
 //! the page is open), in one synchronous step, the charge is checked again on the latest snapshot
 //! and the update hold is raised through the `Upload`'s token (`matched`), then core 1 is woken. A
 //! wait of at most 3000 ms for the proof that the controller sleeps follows (`wait_for_proof`),
-//! then the MQTT yield below, then the work block is taken with the held or the full reserve; the
-//! reserve travels to the `config` task in the block. A foreign upload takes no hold, waits for no proof and keeps the full reserve. The
-//! whole order: PIN (protected page only), `matched`, proof wait, MQTT yield, work block.
+//! then the MQTT yield below, then the memory of the update ([`Ready::take_memory`]) with the held or
+//! the full reserve. A foreign upload takes no hold, waits for no proof and keeps the full reserve. The
+//! whole order: PIN (protected page only), `matched`, proof wait, MQTT yield, memory.
 //!
 //! Bounds: the body reader's deadline is replaced by 300 s for the whole upload, and each read has
 //! its own 10 s; either ends the update with 400 `invalid_body` and nothing switched. Every answer
@@ -26,8 +26,11 @@
 //! MQTT yield (change `m2-mqtt-client` task 5.6, design D5): `fw::admit` counts the heap the MQTT
 //! session holds as free; after the proof wait, the upload takes the MQTT resume token and waits at
 //! most 2000 ms ([`YIELD_WAIT`], 20 ms polls) for the session to hold no heap, at once when it holds
-//! none, never on the `yielded` status; then the work block as before. Held bytes not 0 in time: 503
-//! `busy`.
+//! none, never on the `yielded` status. Held bytes not 0 in time: 503 `busy`.
+//!
+//! Memory: a store of the settings borrows about 21 KB of the heap for its cache while it runs. What the
+//! update needs is checked and taken in one step, at once when it is there, else every 20 ms for at most
+//! 1500 ms ([`HEAP_WAIT`]), then 503 `busy`. Nothing is taken from the heap for the update after that.
 //!
 //! [`admission`], [`ready`], [`Image`], [`switch`] and [`answer`] are also those of an image that the
 //! charger downloads itself (`download.rs`).
@@ -88,14 +91,18 @@ const SECTOR: usize = nvs_map::FLASH_SECTOR;
 /// (`m6-mqtt-tls` D6).
 pub(crate) const YIELD_WAIT: Duration = Duration::from_millis(2000);
 const YIELD_POLL: Duration = Duration::from_millis(20);
+/// The longest wait for the heap that a store of the settings borrows, at the poll period above. On the
+/// emulator a store takes 45 to 315 ms, one that collects a sector 933 ms; a board can be slower.
+const HEAP_WAIT: Duration = Duration::from_millis(1500);
 
-// An update never outlives its hold (`m6-github-update` D4b): the proof, MQTT's memory, the bytes of a
-// download or of an upload, about 10 s for the last flash call behind a store of the user and the
-// final check, then the restart.
+// An update never outlives its hold (`m6-github-update` D4b): the proof, MQTT's memory, the heap of a
+// store, the bytes of a download or of an upload, about 10 s for the last flash call behind a store of
+// the user and the final check, then the restart.
 const _: () = assert!(DOWNLOAD_MAX_MS == TOTAL_TIMEOUT.as_millis());
 const _: () = assert!(
     PROOF_WAIT_MS
         + YIELD_WAIT.as_millis()
+        + HEAP_WAIT.as_millis()
         + DOWNLOAD_MAX_MS
         + 10_000
         + nvs_map::RESTART_AFTER_SWITCH_MS
@@ -260,8 +267,14 @@ async fn receive<R: Read>(
     let total = ready.upload.fits(body.content_length() as u64)?;
     // In a block: the image and its parser end before the switch.
     let written = {
-        // No `.await` since the MQTT session was seen holding nothing.
-        let mut image = Image::new(&ready)?;
+        let mut image = None;
+        ready
+            .take_memory(0, &mut || {
+                image = Image::new(&ready).ok();
+                image.is_some()
+            })
+            .await?;
+        let mut image = image.ok_or(ApiError::Busy)?;
         image.announce(total, &ready);
         let mut reader = body.body().reader().with_different_timeout(TOTAL_TIMEOUT);
         while !image.complete() {
@@ -322,7 +335,16 @@ pub(super) fn admission<T>(
         hub: api.shared.hub,
         latch: api.shared.ota.latch(),
     };
-    api.with_policy(|policy| with_auth(|auth| admit(policy, &unit, auth)))?
+    let admitted = api.with_policy(|policy| with_auth(|auth| admit(policy, &unit, auth)))?;
+    if matches!(admitted, Err(ApiError::Busy)) && !unit.heap.allows(true) {
+        let heap = unit.heap;
+        ota::note_heap(
+            "not admitted",
+            heap.free_bytes as usize,
+            (heap.work_block_bytes + heap.reserve_held_bytes) as usize,
+        );
+    }
+    admitted
 }
 
 /// An admitted update that may write: what it holds until its end. Declared before what uses it, so
@@ -337,8 +359,38 @@ pub(super) struct Ready {
     reserve: usize,
 }
 
-/// The step-up PIN, the hold and its proof, then the memory of the MQTT session (module doc). Returns
-/// with no `.await` after that memory was seen free: the caller takes its own in the same step.
+impl Ready {
+    /// `take` takes the memory of the update, or nothing: [`Image::new`], and `download_bytes` more for
+    /// a download. Tried again while the heap is short ([`HEAP_WAIT`]). MQTT takes nothing meanwhile.
+    pub(super) async fn take_memory(
+        &self,
+        download_bytes: usize,
+        take: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ApiError> {
+        let needed = ota::UPDATE_HEAP_BYTES + download_bytes + self.reserve;
+        let started = Instant::now();
+        let mut waits = false;
+        loop {
+            let free = crate::heap::free();
+            // The whole first: a part taken in vain could be what a store or the Wi-Fi needs just then.
+            // No `.await` from this check to the end of `take`.
+            if free >= needed && take() {
+                return Ok(());
+            }
+            if started.elapsed() >= HEAP_WAIT {
+                ota::note_heap("the heap stays short", free, needed);
+                return Err(ApiError::Busy);
+            }
+            if !waits {
+                ota::note_heap("waits for the heap", free, needed);
+                waits = true;
+            }
+            Timer::after(YIELD_POLL).await;
+        }
+    }
+}
+
+/// The step-up PIN, the hold and its proof, then the memory of the MQTT session (module doc).
 pub(super) async fn ready(
     api: Api,
     check: UploadCheck,
@@ -417,7 +469,7 @@ struct Announced {
 }
 
 impl Image {
-    /// Takes the work block, the check on the real heap included.
+    /// Takes the work block, the check on the real heap included. Through [`Ready::take_memory`].
     pub(super) fn new(ready: &Ready) -> Result<Image, ApiError> {
         Ok(Image {
             block: Some(Block::take(ready.reserve).ok_or(ApiError::Busy)?),

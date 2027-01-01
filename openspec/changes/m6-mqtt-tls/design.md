@@ -100,7 +100,7 @@ What makes it larger is the signature of client certificates, which Nova never m
 
 A broker that refuses for days costs at most 932 ms of core 0 in one go, about once a minute.
 
-An update waits **2,000 ms** instead of 500 for MQTT's memory: a computation keeps core 0 up to 932 ms (bound 1,200), then the socket has 200 ms to leave. The hold of an update (`m6-github-update` D4b) becomes 5 + 300 + 10 + 63 = 378 s at worst, below its 400 s.
+An update waits **2,000 ms** instead of 500 for MQTT's memory: a computation keeps core 0 up to 932 ms (bound 1,200), then the socket has 200 ms to leave. The hold of an update (`m6-github-update` D4b) becomes 6.5 + 300 + 10 + 63 = 379.5 s at worst, with the 1.5 s for the heap that a store borrows, below its 400 s.
 
 ### D7. Memory
 

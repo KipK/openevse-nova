@@ -14,7 +14,9 @@ A6). The foreign image is the `spikes/fw-nostd` esp32s3 build (NOVA_L2_FOREIGN, 
 L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1. Logs in `artifacts/ota-refusals/`.
 """
 import os
+import re
 import struct
+import threading
 import time
 
 import pytest
@@ -22,14 +24,15 @@ import pytest
 from ota_chain import (ARTIFACTS, REPO, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, banners, chain_ota_unit,
                        control_frames, last_note, login_token, optional_image, ota_images, otadata_now, park_vehicle, post_json,
                        relay_state,
-                       run_upload, sim_state, start_charge, state_doc, wait_charging, wait_confirmed_boot, wake_controller,
+                       run_upload, sim_state, start_charge, state_doc, wait_charging, wait_confirmed, wait_confirmed_boot, wake_controller,
                        build_suffix, _log)
-from test_http import http_request, wait_until
+from test_http import STATION, http_request, wait_until
 from test_ota import (BANNER, OTA_0, OTA_1, _erases, _otadata, _raw_upload,
                       _read_answer, _seal, _segments, curl_upload)
-from test_reset import _sim, _state
+from test_reset import _sim, _state, chain_unit
 from test_scenarios import _wait_state
 from test_smoke_chain import _control
+from test_stream_heap import _connect
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
@@ -94,6 +97,39 @@ def _unplug_and_save(emu: ChainEmu) -> None:
 
 def _other(emu: ChainEmu, images: dict):
     return images["b"] if build_suffix(emu) == "a" else images["a"]
+
+
+def test_scenario_foreign_upload_during_a_store(images, foreign):
+    """A confirmed foreign image posted while the config task stores a record, a page open beside it: the read cache of
+    the store holds about 21 KB, the upload waits for it and is accepted. On a unit of its own, aged so that the store
+    collects and lasts."""
+    with chain_unit(images["a_merged"], WORKDIR / "store", emu_timeout="1200s",
+                    nvs_args=("--aged-for-installer-ma", "20000")) as chained:
+        emu = ChainEmu(chained)
+        wait_confirmed(emu)
+        _plug(emu, "disconnect")  # so soon after the boot, no session to save
+        page = _connect(emu.port, STATION)
+        token, start = login_token(emu), len(_log(emu))
+        put = threading.Thread(target=lambda: http_request(
+            emu.port, "PUT", "/api/v1/installer/limits", timeout=120,
+            headers={"Content-Type": "application/json", **chained["auth"]},
+            body=b'{"max_current_ma": 20000, "phases": 1}'))
+        put.start()
+        wait_until(lambda: "config: store Installer begins" in _log(emu)[start:], timeout_s=60, what="the store",
+                   step_s=0.02)
+        r = curl_upload(emu, foreign, WORKDIR, token=token, query=CONFIRM)
+        put.join(timeout=120)
+        page.close()
+        text = _log(emu)[start:]
+
+        def at(line: str) -> int:
+            return int(re.search(rf"^\s*(\d+) .*{line}", text, re.M).group(1))
+
+        asked = at(r"ota: upload \d+: hold not proven")
+        begins, ends = at("config: store Installer begins"), at("config: store Installer ok=true")
+        assert begins <= asked <= ends, f"the upload did not meet the store: nothing tested ({begins}, {asked}, {ends})"
+        assert "ota: waits for the heap" in text, "the store left enough: nothing tested"
+        assert r["status"] == 202 and r["doc"]["foreign"] is True, r
 
 
 def test_scenario_upload_right_after_an_ota_boot(unit, images):

@@ -57,6 +57,7 @@
 //! start: dropped with it on a failed switch, held to the restart on a successful one.
 
 use core::cell::Cell;
+use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -114,8 +115,8 @@ const _: () = assert!(HEAP_RESERVE_HELD_BYTES == HEAP_RESERVE_BYTES - 24 * 512);
 // beside, then change the need in `tests/l2/test_stream_heap.py` and the figures in `api`'s tests.
 const _: () = assert!(HEAP_RESERVE_HELD_BYTES == 45_208);
 /// What an update takes from the heap after admission: the work block and the `config` task's
-/// [`Update`]. Admission, [`Block::take`] and [`start`] each check the D4 rule against it in the
-/// same synchronous step as their own allocation.
+/// [`Update`]. Admission checks the D4 rule against it, then [`Block::take`] does, and takes the
+/// whole in the same synchronous step: nothing is checked, or refused, after that.
 pub const UPDATE_HEAP_BYTES: usize = WORK_BLOCK_BYTES + core::mem::size_of::<Update>();
 /// How often the final check looks at the latest reading while it waits.
 const CHECK_POLL_MS: u64 = 20;
@@ -135,6 +136,12 @@ fn now_ms() -> u64 {
 #[inline(never)]
 pub fn note(upload: u32, text: &str) {
     info!("ota: upload {upload}: {text}");
+}
+
+/// `ota: <text>, <free> B free, <needed> B needed`: an update that the heap delays or refuses.
+#[inline(never)]
+pub fn note_heap(text: &str, free: usize, needed: usize) {
+    info!("ota: {text}, {free} B free, {needed} B needed");
 }
 
 /// `ota: upload <upload>: <text>` at warn level: a refusal or a failure.
@@ -276,18 +283,18 @@ impl Drop for ProgressShown {
 pub struct Block {
     sector: HeapVec<u8>,
     readback: HeapVec<u8>,
-    /// The reserve this upload was admitted with ([`HEAP_RESERVE_BYTES`] or
-    /// [`HEAP_RESERVE_HELD_BYTES`]); the `config` task's [`start`] checks the same one (design
-    /// A10, I11): a held upload must not be refused there with the full figure.
-    reserve: usize,
+    /// The memory of the [`Update`], which the first sector brings to the `config` task's [`start`].
+    /// Not taken there: a store, or two frames of the Wi-Fi in the heap at that moment, would refuse
+    /// the update.
+    update: Option<Box<MaybeUninit<Update>>>,
     /// Keeps MQTT down while the block exists, whoever holds it (m2-mqtt-client D5, F1, I9).
     _counted: UploadMemory<'static>,
 }
 
 impl Block {
-    /// Both buffers, or `None` when the heap cannot give them with `reserve` still free after
-    /// them and the [`Update`] the first sector boxes (design D4). Checked here, not only at
-    /// admission: the PIN loop and the proof wait between them yield to every other core-0 task.
+    /// The whole of [`UPDATE_HEAP_BYTES`], or `None` when the heap cannot give it with `reserve`
+    /// still free after it (design D4). Checked here, not only at admission: the PIN loop and the
+    /// proof wait between them yield to every other core-0 task.
     pub fn take(reserve: usize) -> Option<Block> {
         if crate::heap::free().saturating_sub(UPDATE_HEAP_BYTES) < reserve {
             return None;
@@ -295,8 +302,8 @@ impl Block {
         Some(Block {
             sector: crate::http::try_buffer(SECTOR)?,
             readback: crate::http::try_buffer(CHUNK)?,
-            reserve,
-            // Last: counted only once both buffers are taken, in the same synchronous step.
+            update: Some(crate::http::try_box_with((), |()| MaybeUninit::uninit()).ok()?),
+            // Last: counted only once the rest is taken, in the same synchronous step.
             _counted: crate::mqtt::upload_memory(),
         })
     }
@@ -659,9 +666,9 @@ impl Updater {
             // have been admitted.
             Some((_, true)) => return Err((block, ApiError::UpdateInProgress)),
             _ => {
-                // The previous update (no switch begun) goes first: `start` must not count it.
+                // The previous update (no switch begun) goes first.
                 self.update = None;
-                match start(upload, total_bytes, block.reserve) {
+                match start(upload, total_bytes, &mut block.update) {
                     Ok(update) => self.update = Some(update),
                     Err(e) => return Err((block, e)),
                 }
@@ -970,9 +977,12 @@ fn call_class(action: &OtaAction) -> &'static str {
     }
 }
 
-/// A new update's plan, from the published layout.
-/// `reserve`: the one the upload was admitted with (design A10, I11).
-fn start(upload: u32, total_bytes: u32, reserve: usize) -> Result<Box<Update>, ApiError> {
+/// A new update's plan, from the published layout, in `memory` ([`Block::take`]).
+fn start(
+    upload: u32,
+    total_bytes: u32,
+    memory: &mut Option<Box<MaybeUninit<Update>>>,
+) -> Result<Box<Update>, ApiError> {
     let p = published().ok_or(ApiError::OtaUnavailable)?;
     let (Some(layout), Some(running_at), Some((target_index, _))) =
         (p.layout, p.running, p.target())
@@ -988,12 +998,9 @@ fn start(upload: u32, total_bytes: u32, reserve: usize) -> Result<Box<Update>, A
         plan.sectors(),
         plan.range().start
     );
-    // The D4 rule again for the `Update` itself (the block is already out of the heap).
-    if crate::heap::free().saturating_sub(core::mem::size_of::<Update>()) < reserve {
-        note_warn(upload, "the update would cut into the heap reserve");
-        return Err(ApiError::Busy);
-    }
-    crate::http::try_box_with((), |()| Update {
+    // Gone with the first sector: a later one without its update is none of ours.
+    let memory = memory.take().ok_or(ApiError::StorageError)?;
+    let update = Update {
         upload,
         layout,
         target_index,
@@ -1005,10 +1012,9 @@ fn start(upload: u32, total_bytes: u32, reserve: usize) -> Result<Box<Update>, A
         switch: SwitchPhase::None,
         hold: None,
         resume: None,
-        // Made inside the closure: counted only once the box is there.
         _counted: crate::mqtt::upload_memory(),
-    })
-    .map_err(|()| ApiError::Busy)
+    };
+    Ok(Box::write(memory, update))
 }
 
 impl Update {
