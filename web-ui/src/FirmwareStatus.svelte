@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t, getLang, formatNumber } from './lib/i18n.svelte';
+  import { t, getLocale, formatNumber } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
   import { published } from './lib/help';
   import type { ApiError } from './lib/api';
@@ -10,7 +10,7 @@
   const update = $derived(connection.firmware);
   const remaining = $derived(update.remaining(now));
   const rolledBack = $derived(connection.health.layer !== 'browser' && connection.latest?.warnings.includes('last_update_failed'));
-  const percent = $derived(new Intl.NumberFormat(getLang(), { style: 'percent' }).format(update.progress));
+  const percent = $derived(new Intl.NumberFormat(getLocale(), { style: 'percent' }).format(update.progress));
 
   function phaseKey() {
     if (update.phase === 'asking') return 'auth.busy';

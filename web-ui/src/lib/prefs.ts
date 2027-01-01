@@ -1,7 +1,10 @@
 // The only module that touches browser storage (lint, I4): language and theme, and the installer token, which is a secret
 // and stays in the storage of this tab. Never the PIN or a password.
 // Every call names its key as a literal so the lint can check it.
-export type Lang = 'en' | 'fr';
+/** English, in the image, then the languages that Nova can keep. */
+export const languages = ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko'] as const;
+export type Lang = typeof languages[number];
+const isLang = (code: string | null | undefined): code is Lang => languages.includes(code as Lang);
 export type ThemeChoice = 'auto' | 'light' | 'dark';
 
 /** The session token as Nova issues it. */
@@ -16,11 +19,12 @@ function safe<T>(action: () => T, fallback: T): T {
   }
 }
 
-/** Stored choice, else the browser language when French, else English (D11). */
+/** Stored choice, else the language of the browser when Nova can keep it, else English (D11). */
 export function initialLang(): Lang {
   const stored = safe(() => localStorage.getItem('nova.lang'), null);
-  if (stored === 'en' || stored === 'fr') return stored;
-  return (navigator.language ?? '').toLowerCase().startsWith('fr') ? 'fr' : 'en';
+  if (isLang(stored)) return stored;
+  const browser = navigator.language?.toLowerCase().split('-')[0];
+  return isLang(browser) ? browser : 'en';
 }
 
 export function storeLang(lang: Lang): void {

@@ -723,7 +723,8 @@ test('keyboard navigation preserves one stream and opens the live status without
   await links.first().click();
   await expect(page.locator('.live-charge')).toBeVisible();
   expect(await page.evaluate(() => window.chargeTestSocket.sockets.length)).toBe(1);
-  expect(requests.sort()).toEqual(['/', '/api/v1/state', '/app.js']);
+  // French, that this charger does not say it keeps: asked for, then read.
+  expect(requests.sort()).toEqual(['/', '/api/v1/languages/fr', '/api/v1/languages/fr', '/api/v1/state', '/app.js']);
 });
 
 test('navigation changes sides at 900 px and Status remains accessible with warnings', async ({ page }) => {

@@ -145,12 +145,12 @@ it('marks a refused .local host', async () => {
   expect(screen.getByText(/a \.local name/)).toBeTruthy();
 });
 
-it('shows yielded as a pause for a firmware update, the counters and the last error', async () => {
+it('shows yielded as a pause for an update or a download, the counters and the last error', async () => {
   await start(json(200, document_({
     state: 'yielded', last_error: 'protocol', last_error_age_ms: 4000, connected_for_ms: null,
     dropped: { retained: 2, unknown_topic: 3, oversized: 1 },
   })));
-  expect(screen.getByText('Paused for a firmware update')).toBeTruthy();
+  expect(screen.getByText('Paused for an update or a download')).toBeTruthy();
   expect(screen.getByText(/The broker’s answer could not be read\./)).toBeTruthy();
   expect(screen.getByText(/try that protocol/)).toBeTruthy();
   expect(screen.getByText('2 retained, 3 unknown topic, 1 too large')).toBeTruthy();
@@ -196,8 +196,8 @@ it('shows a failed read and retries', async () => {
 
 it('has the warning text in both languages', () => {
   for (const lang of ['en', 'fr'] as const) {
-    expect(locales[lang]['warning.mqtt_config_unreadable']).toBeTruthy();
-    expect(locales[lang]['warning_detail.mqtt_config_unreadable']).toBeTruthy();
+    expect(locales[lang]!['warning.mqtt_config_unreadable']).toBeTruthy();
+    expect(locales[lang]!['warning_detail.mqtt_config_unreadable']).toBeTruthy();
   }
 });
 

@@ -63,6 +63,8 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
         return route.fulfill({ path: new URL('app.js', assets).pathname, contentType: 'text/javascript' });
       case 'GET /api/v1/state':
         return route.fulfill({ json: snapshot });
+      case 'GET /api/v1/languages/fr':
+        return route.fulfill({ path: new URL('../src/locales/fr.json', import.meta.url).pathname, contentType: 'application/json' });
       case 'GET /api/v1/info':
         return route.fulfill({ json: netInfo });
       case 'POST /api/v1/auth/pin':

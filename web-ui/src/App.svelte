@@ -10,6 +10,7 @@
   import Firmware from './Firmware.svelte';
   import Gate from './Gate.svelte';
   import History from './History.svelte';
+  import LanguageOffer from './LanguageOffer.svelte';
   import Light from './Light.svelte';
   import InstallerEnergy from './InstallerEnergy.svelte';
   import Network from './Network.svelte';
@@ -155,6 +156,7 @@
     {/if}
     <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
   </header>
+  <LanguageOffer {connection} />
   <!-- The Firmware page closes the stream for its own update: no alarm about old figures there. -->
   {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null && !(page === 'firmware' && connection.firmware.active))}
     <div class="browser-strip" aria-live="polite">

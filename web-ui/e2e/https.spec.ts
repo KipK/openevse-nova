@@ -37,7 +37,8 @@ async function openBehindLogin(context: BrowserContext, page: Page, baseURL: str
     if (path === '/api/v1/auth/login') return route.fulfill({ json: { token, idle_timeout_s: 600, expires_in_s: 3600 } });
     if (path === '/api/v1/installer/system') return route.fulfill({ json: system });
     if (path === '/api/v1/installer/host-names') return route.fulfill({ json: { extra_host_names: system.extra_host_names } });
-    if (path.startsWith('/api/')) return route.fulfill({ json: {} });
+    // The pack of a language comes from the preview server, as the assets do.
+    if (path.startsWith('/api/') && !path.startsWith('/api/v1/languages/')) return route.fulfill({ json: {} });
     return route.fulfill({ response: await context.request.get(baseURL + path) });
   });
   await page.routeWebSocket(/.*/, async ws => {
