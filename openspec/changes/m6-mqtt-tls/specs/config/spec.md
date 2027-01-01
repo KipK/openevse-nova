@@ -7,12 +7,20 @@ The option SHALL be stored in the MQTT record, and SHALL read as off when the re
 - **WHEN** Nova reads an MQTT record written before this option existed
 - **THEN** every setting keeps its value and the option is off
 
-### Requirement: The broker certificate survives power cuts and updates
-The broker certificate SHALL be stored in the data partition, outside the area of the session history, and SHALL survive restarts and updates. A power cut during a store SHALL leave the previous certificate or the new one. A failed store SHALL leave the previous one in use and SHALL be reported. No write or erase SHALL touch another area of the flash.
+### Requirement: The broker certificate is kept in one sector
+The broker certificate SHALL be stored in sector 30 of the data partition, counted from 0, and SHALL survive restarts and updates. Storing or removing it SHALL write or erase nothing else. A store that is cut or fails SHALL leave the former certificate, the new one or none, never a part of one; a failure SHALL be reported. Data that Nova did not write there SHALL count as no certificate. Each flash operation SHALL start only when no setting or mode save is due.
+
+#### Scenario: Update
+- **WHEN** a certificate is stored and Nova is updated
+- **THEN** the new version uses the same certificate
 
 #### Scenario: Power cut during a store
 - **WHEN** power is cut at any flash operation while a second certificate is stored
-- **THEN** after the restart Nova uses the first or the second one, whole
+- **THEN** after the restart Nova holds the first one, the second one or none, and another one can be stored
+
+#### Scenario: Data of another firmware
+- **WHEN** the partition holds a file system of the upstream firmware
+- **THEN** no certificate is stored, and a broker of a known authority is accepted
 
 #### Scenario: History beside it
 - **WHEN** a unit with 50 sessions stores, replaces and removes a certificate
@@ -22,12 +30,12 @@ The broker certificate SHALL be stored in the data partition, outside the area o
 - **WHEN** a user sets mode Off while a certificate is being written
 - **THEN** the Off is stored within 1000 ms
 
-### Requirement: An unreadable broker certificate stops the encrypted connection
-When a certificate was stored and cannot be read, Nova SHALL show the warning `mqtt_certificate_unreadable` and SHALL NOT connect with the option on until a certificate is stored or removed. It SHALL NOT use the known authorities instead. The mark of a new image SHALL NOT be blocked.
+### Requirement: A damaged broker certificate stops the encrypted connection
+When the stored certificate cannot be read or fails its integrity check, Nova SHALL open no encrypted connection until another one is stored or it is removed, and SHALL show the error `tls_certificate`. It SHALL NOT use the known authorities instead. The mark of a new image SHALL NOT be blocked.
 
 #### Scenario: Damaged certificate
-- **WHEN** the stored certificate fails its integrity check at start and the option is on
-- **THEN** the warning is shown, no connection to the broker is made, and charging is unaffected
+- **WHEN** the stored certificate fails its integrity check and the option is on
+- **THEN** the status shows `tls_certificate`, no connection to the broker is made, and charging is unaffected
 
 ## MODIFIED Requirements
 
@@ -67,5 +75,5 @@ A factory reset SHALL store mode Off, then erase session history, broker certifi
 - **THEN** the list is empty, both options are off and commissioning is still required
 
 #### Scenario: Broker certificate erased
-- **WHEN** a factory reset completes on a unit with a broker certificate stored
+- **WHEN** a factory reset completes on a unit with a broker certificate stored, or starts while one is being stored
 - **THEN** after the restart no certificate is stored and the encryption option is off

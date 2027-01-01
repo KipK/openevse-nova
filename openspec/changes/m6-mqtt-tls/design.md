@@ -2,21 +2,26 @@
 
 ## Context
 
-Crates touched: `config` (option, validation), `nvs-map` (certificate sectors), `api` (resource, errors), `firmware/esp32` (session). The connection itself is `m6-tls-client`; its facts A1 to A17 apply.
+The connection itself is `m6-tls-client`; its facts A1 to A34 and D1b, D5 and D7 apply. Reviewed on 2027-01-01 by `architect` and `safety-reviewer`; both reviews are folded in here.
 
 ## Facts
 
 | # | Fact | Evidence |
 |---|---|---|
-| C1 | A record holds at most 560 B, and the MQTT record can already be near it. A certificate does not fit | `m5-overrun-signal` task 0.2; `session-history` design |
-| C2 | The history uses the first 8 KiB of the 128 KiB data partition; the rest is free | `nvs-map/src/history.rs` |
-| C3 | The session runs `poll()` in a `select` and drops it when a publish is due | `firmware/esp32/src/mqtt.rs:886, 961` |
-| C4 | Dropping a TLS read loses bytes with `embedded-tls` 0.19.0, and nothing with its next version (`m6-tls-client` A15, A25). `poll()` of `minimq` can be dropped when the read under it can | `crates/tls-client`, tests; `firmware/esp32/src/mqtt.rs`, "Cancellation"; both together **unverified**, 0.1 |
+| C1 | A record holds at most 560 B, and the MQTT record can be near it. A certificate does not fit | `config/src/codec.rs`, `MAX_RECORD_LEN` |
+| C2 | The data partition has 32 sectors on the 4 MB table, 864 on the 16 MB one. Used: 0 and 1 by the history, 2 to 29 by the language packs (`m6-language-packs`), the last one by the flash test of the test images. Sector 30 is free on both | `partitions/*.csv`; `nvs-map/src/partition.rs` |
+| C3 | The session runs `poll()` in a `select` and drops it when a publish is due | `firmware/esp32/src/mqtt.rs`, `session` |
+| C4 | `poll()` also writes and flushes: the PINGREQ and what is left to send. It can be dropped only if the read, the write and the flush under it can. Our `TlsConnection` ends the connection on any dropped call | `minimq` 0.13.6, `session/drive.rs`; `tls-client/src/connection.rs`, `start` |
 | C5 | `minimq` costs 28,896 B; built twice, for a clear and an encrypted connection, it could cost that twice | `firmware/esp32/Cargo.toml` |
-| C6 | `rustls-webpki` refuses a self-signed certificate used by the broker itself (`CaUsedAsEndEntity`). This is what one `openssl req -x509` command makes | host probe |
-| C7 | Private authorities with P-256, RSA 2048 and RSA 4096 keys are accepted, by name or by address | host probe, A10 |
-| C8 | Free heap on the classic board with MQTT and one page: 75,312 B | `m3-vehicle-data` design, 2026-12-26 |
-| C9 | A broker's data records stay small. The 512 B announced in MQTT 5 bounds a packet, not a record: a broker may put a burst of retained messages in one | **unverified**, probe 0.2 with a burst of retained messages |
+| C6 | `rustls-webpki` refuses a self-signed certificate used by the broker itself. This is what one `openssl req -x509` command makes | host probe |
+| C7 | Private authorities with P-256, RSA 2048 and RSA 4096 keys are accepted, by name or by address | host probe, `m6-tls-client` A10 |
+| C8 | 4 MB board, two event streams, no MQTT session: 93,180 B free. A clear session holds 6,456 B | `m6-tls-client` 4.1, 2026-12-31; `m3-mqtt-discovery` A4 |
+| C9 | A broker's data records stay small. The 512 B announced in MQTT 5 bounds a packet, not a record: a burst of retained messages may share one | **unverified**, probe 0.2 |
+| C10 | `release esp32` is 1,548,848 B of 1,572,864 B: 24,016 B left. The page has 1,577 B left and its prototype needs about 1,600 | builds of 2027-01-01 |
+| C11 | `main` of `embedded-tls` made the test image larger by about 206,000 B, bench included, against 120,928 B for 0.19.0 | `m6-tls-client` A26 |
+| C12 | MQTT settings are refused (409) until the running image is confirmed. An image that goes back by itself does it before that | `config/src/manager.rs`, `mqtt_stage_allowed`; `firmware/esp32/src/validity.rs` |
+| C13 | A request buffer holds 2,048 B with the headers, a body 1,024 B. The `config` task alone writes the flash | `firmware/esp32/src/http.rs`; `api/src/guard.rs`; `config_task.rs` |
+| C14 | The stored settings have a revision. When it changes, every reading is cleared, a connected session closes in order within 1 s, another attempt is cut at once | `mqtt.rs`, `completed`, `watch`; `api/src/mqtt/dispatch.rs` |
 
 ## Decisions
 
@@ -26,72 +31,121 @@ Crates touched: `config` (option, validation), `nvs-map` (certificate sectors), 
 |---|---|
 | Nothing | The authorities in the image (`m6-tls-client` D6) |
 | A certificate | That one alone: as an authority, or as the exact certificate of the broker |
+| A damaged one | Nobody: no connection is opened, the error is `tls_certificate` |
 
-The exact match answers C6: the broker presents the very certificate that the user gave and proves that it holds the key. Its name and dates are not checked then, and no clock is needed, which also serves a house without Internet. Any other certificate goes through the full check.
+The exact match answers C6: the broker presents the very certificate that the user gave and proves that it holds the key. Its name and dates are not checked then, and no clock is needed, which also serves a house without Internet. Any other certificate goes through the full check. `tls_client::Trust` already does all this.
 
 *Rejected*: "accept any certificate", which protects a password from nobody who can answer in place of the broker; trusting the first certificate seen, which breaks at each renewal.
 
-### D2. Storage of the certificate
+### D2. One sector for the certificate
 
-Sectors 2 and 3 of the data partition, after the history. One certificate of at most 2,048 B in DER, with a format number, a length, a sequence number and a CRC. A new one goes to the other sector and is read back; the old one is erased after. A power cut leaves one of the two. Sector writes follow the rules of the history: one flash call per step, settings first, range checked before each call.
+Sector 30 of the data partition: a mark of Nova with a format number, then the length, a CRC and at most 2,048 B of DER. To store: erase, write all but the mark, read it back, write the mark. To remove: erase. One flash call per step, in the `config` task after the settings, the range checked before each call, as for the history.
 
-It is read into memory only while a connection opens.
+| Found | Meaning |
+|---|---|
+| No mark: blank, another firmware's data, a store that was cut | None stored |
+| Mark, right CRC | Stored |
+| Mark and wrong CRC, or a read error | Damaged (D1) |
 
-*Rejected*: the settings partition (C1); a file system.
+So a power cut or a write error during a replacement may lose the former certificate. The user has the file and sends it again. Until then the known authorities apply, which opens nothing to a private broker. At the start only the mark is read.
 
-### D3. Settings
+*Rejected*: two sectors and a sequence number, to keep the former one: more code for a rare cut with the user present; the settings partition (C1); a file system.
 
-`tls`, one optional entry of the MQTT record. Absent means off, so nothing changes at the update. The certificate has its own route because of its size, and is sent as DER: the page turns a PEM file into DER, so the charger needs no text decoder.
+### D3. From the page to the flash, and to the session
+
+- `tls` is one optional entry of the MQTT record, 4 B, written only when on. A full record refuses it like any text too long.
+- The page sends the certificate as DER on a route of its own. The body, 2,048 B at most, goes to a heap buffer, above the HTTP floor or 503 `busy`. It is checked there: one certificate, a key that Nova can use. The buffer then goes to `config` as a job in the slot of the MQTT settings: a second change gets 503 `busy`, an image not confirmed 409.
+- **A store or a removal acts as a change of the settings** (C14), also when it fails after the erase: new revision, readings cleared, session or opening ended. No reading or command of the former session counts afterwards.
+- An attempt notes the revision first, then asks `config` for the certificate once the TCP connection is open. A change in between moves the revision and cuts the attempt. The copy is freed with the handshake.
+
+The entry needs its line among the exceptions of `schema.rs`: an older image ignores it and would connect in clear. *Not taken*: a new version of the record, which that image could not read. Going back by hand is not supported before publication (owner), and the automatic return comes before the option can be changed (C12). Left: a confirmed image damaged in the flash, if the other slot holds a version without TLS.
 
 ### D4. The password is never sent in clear by surprise
 
 - No fallback to a clear connection.
 - Turning `tls` off with a password stored asks for the password, like a change of host.
-- Storing or removing the certificate asks for an installer session, even while the MQTT page is open: with a certificate of their own, someone on the network could take the place of the broker and receive the password.
+- The certificate route always asks for a session, even while the MQTT page is open: with a certificate of their own, someone on the network could take the place of the broker and receive the password.
+
+*Not taken*: a session for the other MQTT settings too. The user chooses which pages ask for the password, and MQTT does by default (owner). The guide says that an open MQTT page lets anyone on the network change the broker.
 
 ### D5. The session
 
-One type of connection with two cases, clear and encrypted, so `minimq` is built once (C5).
+One type of connection with two cases, clear and encrypted, so `minimq` is built once (C5). The session goes on owning its socket: `tls::Memory` replaces its two TCP buffers, and `tls::handshake` runs between the TCP connection and the CONNECT. `held_bytes()` reads 0 only once that memory is freed. The end keeps its order, `offline`, DISCONNECT, abort, without a TLS close.
 
-The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the next published version of `embedded-tls`, whose reads can be dropped (C3, C4), so the encrypted session is written after `m6-tls-client` 1.8. Nova is not published with TLS before that version anyway.
+The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the next version of `embedded-tls` (C4, `m6-tls-client` 1.8), without which Nova is not published with TLS anyway. It must fit: `release esp32` at most **1,560,864 B** with it, which leaves the 12,000 B of this change (C10, C11).
 
-*Rejected* (review of 2026-12-31): to wait for data on the socket, then run `poll()` to its end. Two messages in one record leave the second one in TLS while the socket is empty, and a record without data leaves `poll()` waiting: both need more code of our own around the library.
+> **Result of probe 0.3**: to be written here.
 
-The end of a session keeps its order: `offline`, disconnect, abort, within the existing second. No TLS close: the broker has the DISCONNECT.
+**If it does not fit, or comes too late**: 0.19.0, with reads dropped only before the first byte of a record. Nothing is lost then: the header is the first thing read, and nothing is kept before it (`record_reader.rs`, `next_record_header`). `TlsConnection` would count the bytes of the record, and the loop would let one that has begun end before it publishes; keepalives would need the same care. **Unverified**, and the two panics would stay: publishing is then a question for the owner.
 
-The session goes on owning its socket. With the option on, `tls::Memory` replaces its two TCP buffers, and it runs `tls::handshake` between the TCP connection and the CONNECT (`m6-tls-client` D7). `held_bytes()` reads 0 only once that memory is freed, as today.
+*Rejected*: to wait for data on the socket, then run `poll()` to its end. Two messages in one record leave the second one in TLS while the socket is empty.
 
-### D6. Memory
+### D6. When a connection is opened
+
+| | |
+|---|---|
+| Image not confirmed yet, about 30 s after an update | No encrypted one: a broker that makes Nova reset must not cause the return to the former version |
+| Restart requested | None, clear or encrypted |
+| `tls_certificate` | 60 s later: only these attempts compute signatures |
+| `clock_not_set` | 60 s later, or within 5 s of the clock being set |
+| Any other end, a cut during the handshake included | The usual delay: 2 s doubling to 60 s, back to 2 s after a session of 60 s |
+
+A broker that refuses for days costs at most 932 ms of core 0 in one go, about once a minute.
+
+An update waits **2,000 ms** instead of 500 for MQTT's memory: a computation keeps core 0 up to 932 ms (bound 1,200), then the socket has 200 ms to leave. The hold of an update (`m6-github-update` D4b) becomes 5 + 300 + 10 + 63 = 378 s at worst, below its 400 s.
+
+### D7. Memory
 
 | | Bytes |
 |---|---:|
-| Reception and emission of TLS | 7,168 |
-| State of the connection | 1,296 |
-| More TCP reception, 1,024 to 2,048 | 1,024 |
-| **While connected** | **9,488** |
-| More, during the handshake: its box, the stored certificate | 3,824 at most |
+| Free, two event streams, no MQTT (C8) | 93,180 |
+| Clear session | 6,456 |
+| More when encrypted: TLS buffers 7,168, state 1,296, TCP reception 1,024 | 9,488 |
+| **Free, encrypted session** | **77,236** |
+| More during the handshake: its box 1,776, the certificate 2,048 | 3,824 |
+| **Free, during the handshake** | **73,412** |
 
-From C8 and the static RAM of A2, about 65,000 B would stay free with one page open. `m6-ap-memory` gives about 15,000 B back while the access point is off: about 80,000 B, above the limit of 73,728 B, which therefore stays. The owner accepted 65,536 B if the board shows less (2026-12-31). An update frees all of it first, as today.
+Calculated, to be read in 4.2 and 6.1. Limit: 73,728 B once connected.
 
-MQTT holds this memory for as long as it is connected. It therefore takes it only if the HTTP floor, `CACHE_HTTP_HEADROOM` and the blocks of the access point (`m6-ap-memory`) stay free beside it: a page can then always be opened to give an Off, and the access point can always start.
+MQTT holds this memory as long as it is connected, so it takes it only if `CACHE_HOT_RESERVE` and the table of the fast cache (`CACHE_SLOT_TABLE_BYTES`) stay free beside it, the handshake included: a page can then be opened to give an Off, and its store stays fast. That is about 56,000 B, against 73,412 B calculated. Nothing is kept for the access point (`m6-ap-memory` D3).
+
+Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in 3.2, against 24,576 B.
 
 ## Failure modes
 
 | Step | Event | Result |
 |---|---|---|
-| Settings | Power cut while the certificate is written | The old or the new one, never a mix |
-| | Both sectors unreadable | As without a certificate, warning `mqtt_certificate_unreadable`, no connection while the option is on |
-| | Write error | 503, the old one stays |
-| Connection | Certificate refused | `tls_certificate`, next try after 60 s |
-| | TLS 1.2 broker, no common algorithm | `tls_handshake`, next try after 60 s |
-| | Server silent (`timeout`), clear port with the option on, or the reverse | An error, usual delay: 2 s doubling to 60 s, back to 2 s only after a session of 60 s |
-| | Handshake accepted, then closed by the broker | The same: never faster than the usual delay, since each opening may delay an Off |
-| | No clock | `clock_not_set`, tried again when the clock is set |
+| Sending | Client gone before the end, body too long, not a certificate | Nothing stored, the former one stays |
+| | Client gone after it | The store goes on |
+| | A store and a removal at once, or with another MQTT change | The second one gets 503 `busy` |
+| Store | Power cut or restart, at any step | The former one before the erase, the new one after the mark, none between |
+| | Write error | 503, none stored, the session ends |
+| | Factory reset | The step under way ends, the job is dropped, sector 30 is erased in its turn |
+| | Off by the user | Stored before the next step |
+| Start | Another firmware's data in the sector | None stored |
+| | Damaged certificate | No encrypted connection, `tls_certificate`, charging not affected |
+| | No usable data partition | 503 to a store; the known authorities apply |
+| Connection | Certificate refused | `tls_certificate`, 60 s |
+| | TLS 1.2, clear port, client certificate asked for, chain over 6,144 B | `tls_handshake`, or `timeout` if the broker stays silent; usual delay |
+| | Cut, broker that starts again | The same errors, usual delay |
+| | Accepted, then closed by the broker | Usual delay |
+| | No clock, dates to check | `clock_not_set` (D6) |
 | | Not enough memory, or `busy` | `no_memory`, usual delay |
-| | Badge reader in a transfer, or an Off, during the handshake | As in `m6-tls-client` D7 and D1b |
-| Session | Record above 6,144 B (`InsufficientSpace`) | Session ended, counted as oversized, usual delay |
+| | Certificate or settings changed meanwhile | Cut at once, new attempt with the new ones |
+| | Restart or update asked meanwhile | The computation under way ends, 1,200 ms at most, then all is freed |
+| | Off, overrun signal or badge meanwhile | As in `m6-tls-client` D1b and D7 |
+| | Record that makes `embedded-tls` 0.19.0 panic | Reset of the Wi-Fi board at each opening: not published before 1.8. The controller goes on, a new image on trial is kept (D6) |
+| Session | Record above 6,144 B | Session ended, counted as oversized, usual delay |
+| | Certificate replaced or removed | Session ended, readings cleared (D3) |
 | | Broker certificate renewed, exact match stored | `tls_certificate` until the new one is given. The guide advises to give the authority |
 | | Update, factory reset, network lost | As today: dropped and freed |
-| Readings | Any end of session | They keep their time and expire; load shedding uses its fallback |
-| Update to this version | Option absent | Clear connection as before |
-| Automatic return to the previous version | Option already turned on | Not possible before the new version is confirmed: settings are refused until then |
+| Readings | Any end of session | Load shedding uses its fallback once they expire or are cleared |
+| Update | Image never confirmed | No encrypted session until it is replaced at the next restart |
+| | Automatic return to the former version | The option is as that version left it (C12) |
+
+| Always true | Checked in |
+|---|---|
+| Nothing is sent to a broker accepted with a certificate that was replaced or removed | 4.1 |
+| A reading or a command from before a change of certificate never counts after it | 2.3, 4.1 |
+| No flash call for the certificate leaves sector 30 | 1.2 |
+| With the option on, nothing is sent in clear to the broker | 4.1 |
