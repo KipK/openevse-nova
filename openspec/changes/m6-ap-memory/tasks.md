@@ -22,7 +22,7 @@ Branch `m6-tls`, before `m6-tls-client`.
 
 ## 3. Hardware, owner
 
-- [ ] 3.1 [L3] Dev board with a phone: first setup, network cut then back, button window beside the station. Check: the pages opened through the station come back by themselves when the access point starts and stops; free heap before and after noted here
+- [ ] 3.1 [L3] Dev board with a phone: first setup, network cut then back, button window beside the station. Check: the pages opened through the station come back by themselves when the access point starts and stops; free heap before and after noted here. Owner, 2027-01-01, `release esp32` of `56eabd1e`: button window beside the station, pages back by themselves, factory reset and first setup all work. Left: the network cut, with the router
 
 ## 4. End
 
