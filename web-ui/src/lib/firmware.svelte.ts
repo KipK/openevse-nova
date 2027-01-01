@@ -1,4 +1,4 @@
-import { ApiError, type ApiClient } from './api';
+import { ApiError, type ApiClient, type UpdateState } from './api';
 
 export async function readDescriptor(file: File) {
   const descriptor = await file.slice(32, 288).arrayBuffer();
@@ -37,38 +37,73 @@ function delay(ms: number, signal: AbortSignal) {
   });
 }
 
-/** Lives with the connection so changing the page cannot reopen the stream or interrupt the upload. */
+/** A file to send, or the published version that Nova downloads itself. */
+export type UpdateImage = Parameters<ApiClient['updateFirmware']>[0];
+
+/** How long a lost request is waited for before the page says that nothing runs (change `m6-github-update`, D3b). */
+const LOST_MS = 10_000;
+
+/**
+ * Lives with the connection so changing the page cannot reopen the stream or interrupt the update.
+ * The page follows the charger, not the request: whoever started an update, its gate and progress are in the state.
+ */
 export function createFirmware({ api, beginUpload, endUpload, expireSession }: Transport) {
-  let phase = $state<'idle' | 'closing' | 'uploading' | 'retrying' | 'restarting' | 'finished'>('idle');
+  // `asking`: our download request is not seen to be accepted yet. `running`: Nova runs an update that this page does not
+  // send. `following`: our request was lost, nothing seen yet.
+  let phase = $state<'idle' | 'closing' | 'asking' | 'uploading' | 'running' | 'retrying' | 'following' | 'restarting' | 'finished'>('idle');
+  let outcome = $state<'incomplete' | 'not_started'>();
   let error = $state<ApiError>();
   let progress = $state(0);
   let blockedUntil = $state(0);
   let foreign = $state(false);
   let accepted: { version: string; previousBuild: string | undefined } | undefined;
   let job: AbortController | undefined;
+  /** The build that ran when the gate was seen closed; null when only progress was seen (a foreign image). */
+  let former: string | null | undefined;
+  /** `seq` of the last state with the gate closed. */
+  let seq = 0;
+  /** The build that the download of a lost request leads to. */
+  let wanted: UpdateImage | undefined;
+  let lostUntil = 0;
 
-  async function upload(file: File, pin: string | null, isForeign: boolean, previousBuild: string | undefined) {
+  /** Whether the state shows an update: its gate, or its progress alone (no gate for a foreign image). */
+  function look(state: UpdateState, build: string) {
+    const held = state.closed_gates?.includes('firmware_update');
+    const update = state.firmware_update;
+    if (held) {
+      former = build;
+      seq = state.seq!;
+    } else if (update) former ??= null;
+    else return false;
+    if (update && update.total_bytes > 0) progress = Math.min(1, update.received_bytes / update.total_bytes);
+    return true;
+  }
+
+  async function upload(image: UpdateImage, pin: string | null, previousBuild: string | undefined) {
     if (job || phase === 'restarting' || (pin !== null && !api.hasToken) || Date.now() < blockedUntil) return;
     const controller = new AbortController();
     const { signal } = controller;
     job = controller;
     phase = 'closing';
-    error = undefined;
+    error = outcome = former = undefined;
     progress = 0;
-    foreign = isForeign;
-    let outcome: 'response' | 'network_error' | undefined;
+    wanted = image;
+    foreign = typeof image !== 'string' && image.foreign;
+    let answer: 'response' | 'network_error' | undefined;
     try {
       // An open page needs no session: nothing is asked first.
       // A browser can lose the 401 of a refused upload (the connection closes under the image), and a reload keeps a
-      // session that may have ended: ask first. Any other failure is for the upload itself to report.
+      // session that may have ended: ask first. Any other failure is for the update itself to report.
       if (pin !== null) await api.installer('GET', '/api/v1/installer/limits').catch((reason: ApiError) => { if (reason.unauthorized) throw reason; });
       if (signal.aborted) return;
       await beginUpload();
       if (signal.aborted) return;
       const send = () => {
-        phase = 'uploading';
+        phase = typeof image === 'string' ? 'asking' : 'uploading';
         progress = 0;
-        return api.uploadFirmware(file, pin, isForeign, signal, value => { progress = value; });
+        return api.updateFirmware(image, pin, signal, state => {
+          if (look(state, previousBuild ?? '') && phase === 'asking') phase = 'running';
+        });
       };
       let version: string;
       try {
@@ -81,7 +116,7 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
         version = await send();
       }
       pin = '';
-      outcome = 'response';
+      answer = 'response';
       phase = 'restarting';
       expireSession();
       // The 202 may arrive before the old firmware drops the stream. Nova gives the
@@ -90,18 +125,24 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
       if (!signal.aborted) accepted = { version, previousBuild };
     } catch (reason) {
       if (signal.aborted) return;
-      error = reason instanceof ApiError ? reason : new ApiError('network_error', 0);
-      outcome = error.status ? 'response' : 'network_error';
-      if (error.status === 429) {
-        const seconds = error.details.retry_after_s;
-        error = undefined;
-        blockedUntil = Date.now() + (typeof seconds === 'number' && seconds > 0 ? seconds : 1) * 1000;
+      const failure = reason instanceof ApiError ? reason : new ApiError('network_error', 0);
+      answer = failure.status ? 'response' : 'network_error';
+      // No answer, or one that is not Nova's (a proxy that gave up): the update may run, or have run.
+      if (failure.code === 'network_error' || failure.code === 'bad_response') {
+        phase = former === undefined ? 'following' : 'running';
+        lostUntil = Date.now() + LOST_MS;
+        return;
       }
+      former = undefined;
       phase = 'idle';
+      if (failure.status === 429) {
+        const seconds = failure.details.retry_after_s;
+        blockedUntil = Date.now() + (typeof seconds === 'number' && seconds > 0 ? seconds : 1) * 1000;
+      } else error = failure;
     } finally {
       pin = '';
       job = undefined;
-      endUpload(outcome);
+      endUpload(answer);
     }
   }
 
@@ -111,15 +152,40 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
     get active() { return phase !== 'idle' && phase !== 'finished'; },
     get foreign() { return foreign; },
     get error() { return error; },
-    clearError() { error = undefined; },
+    /** How an update ended when no answer says it. */
+    get outcome() { return outcome; },
+    clearError() { error = outcome = undefined; },
     get progress() { return progress; },
     remaining(now: number) { return Math.max(0, Math.ceil((blockedUntil - Math.max(now, Date.now())) / 1000)); },
-    observe(info: { build: string; firmware_version: string }, rolledBack: boolean) {
-      if (!accepted) return;
-      const version = info.firmware_version + (info.build ? '+' + info.build : '');
-      if (rolledBack || info.build !== accepted.previousBuild || version === accepted.version) {
-        accepted = undefined;
-        phase = 'finished';
+    /** `info` and a state of the same stream connection. */
+    observe(info: { build: string; firmware_version: string }, state: UpdateState & { warnings: string[] }) {
+      const failed = state.warnings.includes('last_update_failed');
+      if (accepted) {
+        const version = info.firmware_version + (info.build ? '+' + info.build : '');
+        // The same version again: the old firmware, its gate still closed, already carries it.
+        if (failed || info.build !== accepted.previousBuild
+          || version === accepted.version && !state.closed_gates?.includes('firmware_update')) {
+          accepted = undefined;
+          phase = 'finished';
+        }
+      }
+      if (job || phase === 'restarting') return;
+      const before = phase;
+      if (look(state, info.build)) {
+        if (before !== 'running') {
+          phase = 'running';
+          progress = state.firmware_update ? progress : 0;
+          error = outcome = undefined;
+        }
+      } else if (before === 'running') {
+        // The same build after a restart may be that version again; another build reloads the page. Neither is claimed.
+        if (info.build === former && (failed || !(state.seq! < seq))) outcome = 'incomplete';
+        former = undefined;
+        phase = 'idle';
+      } else if (before === 'following' && Date.now() >= lostUntil) {
+        // The whole update was missed: the version asked for runs.
+        if (info.build !== wanted) outcome = 'not_started';
+        phase = 'idle';
       }
     },
     teardown() { job?.abort(); },

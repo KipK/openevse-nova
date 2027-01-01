@@ -8,7 +8,7 @@ import { storedToken, storeToken, tokenFormat } from './prefs';
 /** Codes of `api/openapi.yaml` error bodies, plus the three the client itself produces. */
 export type ApiCode =
   | 'body_too_large' | 'boost_not_needed' | 'busy' | 'charge_in_progress' | 'clock_not_set' | 'command_refused' | 'confirmation_required' | 'console_disabled' | 'controller_disabled'
-  | 'controller_state_unknown' | 'controller_total_changed' | 'duration_out_of_range' | 'energy_out_of_range' | 'gate_closed' | 'image_not_confirmed' | 'image_too_large'
+  | 'controller_state_unknown' | 'controller_total_changed' | 'download_failed' | 'duration_out_of_range' | 'energy_out_of_range' | 'gate_closed' | 'image_not_confirmed' | 'image_too_large'
   | 'import_not_allowed' | 'inputs_changed' | 'limits_not_set' | 'save_pending' | 'schedule_mode_active' | 'schedule_off' | 'session_changing' | 'solar_mode_active' | 'solar_off' | 'stuck_relay' | 'texts_too_long'
   | 'invalid_body' | 'invalid_field' | 'invalid_image' | 'length_required' | 'limit_out_of_range' | 'link_not_ready' | 'locked_out'
   | 'method_not_allowed' | 'mode_off' | 'not_found' | 'origin_rejected' | 'ota_unavailable' | 'outcome_unknown'
@@ -93,12 +93,20 @@ function base64(text: string): string {
   return btoa(bin);
 }
 
+/** What the state says of an update: the gate `firmware_update`, and the bytes received once the size is known. */
+export interface UpdateState {
+  /** Charger events since its start: lower than before after a restart. */
+  seq?: number;
+  closed_gates?: string[];
+  firmware_update?: { received_bytes: number; total_bytes: number } | null;
+}
+
 /**
  * The progress of an update is what Nova has received of the image (`firmware_update` of the state), not what the browser
  * has handed to its system. One read at a time, the next 1 s after the previous one ended, until the returned function is
- * called. They run beside the upload, outside the queue and the health layer: a failed one changes nothing.
+ * called. They run beside the update, outside the queue and the health layer: a failed one changes nothing.
  */
-function watchUpload(progress: (fraction: number) => void): () => void {
+function watchUpload(seen: (state: UpdateState) => void): () => void {
   let ended = false;
   let abort: AbortController | undefined;
   // The pause before a read, then the bound of that read.
@@ -108,8 +116,8 @@ function watchUpload(progress: (fraction: number) => void): () => void {
     timer = setTimeout(() => current.abort(), 5000);
     try {
       const res = await fetch('/api/v1/state', { signal: current.signal, cache: 'no-store', credentials: 'same-origin' });
-      const update = (await res.json()).firmware_update;
-      if (!ended && update?.total_bytes > 0) progress(Math.min(1, update.received_bytes / update.total_bytes));
+      const state: UpdateState = await res.json();
+      if (!ended) seen(state);
     } catch {
       // The next read may answer.
     }
@@ -280,10 +288,13 @@ export class ApiClient {
   /**
    * Exclusive transport: call only after beginUpload() closes the stream and drains the HTTP queue.
    * A null `pin`: the Firmware page is open, and neither the session nor the password is sent.
+   * `image` is a file to send, or the published version that Nova is to download itself.
    */
-  async uploadFirmware(file: File, pin: string | null, foreign: boolean, signal: AbortSignal, progress: (fraction: number) => void) {
+  async updateFirmware(image: { file: File; foreign: boolean } | string, pin: string | null, signal: AbortSignal,
+    seen: (state: UpdateState) => void) {
     if (pin !== null && !this.token) throw new ApiError('unauthorized', 401);
-    const stopWatching = watchUpload(progress);
+    const download = typeof image === 'string';
+    const stopWatching = watchUpload(seen);
     const response = await new Promise<Response>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const networkError = () => reject(new ApiError('network_error', 0));
@@ -299,16 +310,19 @@ export class ApiClient {
       };
       xhr.onerror = xhr.onabort = xhr.ontimeout = networkError;
       xhr.onloadend = () => signal.removeEventListener('abort', abort);
-      xhr.open('POST', '/api/v1/installer/firmware' + (foreign ? '?confirm=foreign-image' : ''));
+      let route = '/api/v1/installer/firmware';
+      if (download) route += '/download';
+      else if (image.foreign) route += '?confirm=foreign-image';
+      xhr.open('POST', route);
       xhr.timeout = 305_000;
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('Content-Type', download ? JSON_TYPE : 'application/octet-stream');
       if (pin !== null) {
         xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
         xhr.setRequestHeader('Nova-Installer-Pin', base64(pin));
       }
       signal.addEventListener('abort', abort, { once: true });
       try {
-        xhr.send(file);
+        xhr.send(download ? JSON.stringify({ version: image }) : image.file);
       } catch {
         signal.removeEventListener('abort', abort);
         networkError();

@@ -156,7 +156,8 @@
     {/if}
     <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
   </header>
-  {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null)}
+  <!-- The Firmware page closes the stream for its own update: no alarm about old figures there. -->
+  {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null && !(page === 'firmware' && connection.firmware.active))}
     <div class="browser-strip" aria-live="polite">
       <strong><span class="browser-symbol" aria-hidden="true">{browserSymbol}</span>{t(health.banner?.key ?? 'charge.status.waiting')}</strong>
       {#if health.greyedAsOfMs !== null}

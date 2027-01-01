@@ -20,7 +20,7 @@
 #         in the emulator (`m6-tls-client` design D10).
 #         NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
-#         131,072 B gzipped.
+#         134,144 B gzipped.
 # A `release` build ends with `help: vX.Y.Z` (the commit has this version tag and the tree is clean) or `help: main`.
 # Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 12 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).

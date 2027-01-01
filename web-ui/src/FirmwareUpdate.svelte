@@ -1,7 +1,9 @@
 <script lang="ts">
   import InstallerForm from './InstallerForm.svelte';
+  import Help from './Help.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
-  import { readDescriptor } from './lib/firmware.svelte';
+  import { readDescriptor, type UpdateImage } from './lib/firmware.svelte';
+  import { isNewer, notesUrl, readLatest } from './lib/releases';
   import { pinFormat } from './lib/installer.svelte';
   import { sendCredential } from './lib/api';
   import type { createConnection } from './lib/connection.svelte';
@@ -17,6 +19,12 @@
   let invalidPin = $state(false);
   let selection = 0;
   let sent: typeof chosen;
+  // The latest version once the site named it, `busy` while it is asked, `failed` when it gave none.
+  let found = $state<string>();
+  const build = $derived(connection.info?.build);
+  const newer = $derived(found && build !== undefined && isNewer(found, build) ? found : undefined);
+  /** What the dialog asks to confirm. */
+  let asked = $state.raw<UpdateImage>();
   let pin = $state<HTMLInputElement>();
   let dialog: HTMLDialogElement;
 
@@ -47,33 +55,42 @@
     }
   }
 
-  function prepare(event: SubmitEvent) {
-    event.preventDefault();
-    if (!enabled || !chosen) return;
+  async function check() {
+    update.clearError();
+    found = 'busy';
+    found = await readLatest().catch(() => 'failed');
+  }
+
+  function prepare(image: UpdateImage | undefined) {
+    if (!enabled || !image) return;
     // An open page has no password field.
     invalidPin = !!pin && !pinFormat.test(pin.value);
     if (invalidPin) {
       pin!.focus();
       return;
     }
+    asked = image;
     dialog.showModal();
   }
 
   function confirm() {
-    if (!enabled || !chosen || !dialog.open || (!open && (!pin || !pinFormat.test(pin.value)))) return;
-    const { file, descriptor } = chosen;
-    const build = connection.info?.build;
+    const image = asked;
+    if (!enabled || !image || !dialog.open || (!open && (!pin || !pinFormat.test(pin.value)))) return;
+    const previous = build;
     const start = (password: string | null) => {
       dialog.close();
-      return update.upload(file, password, descriptor.foreign, build);
+      return update.upload(image, password, previous);
     };
     if (open) void start(null);
     else void sendCredential(pin!, start);
-    sent = chosen;
-    chosen = undefined;
+    // Only a file is put back after a refusal.
+    sent = typeof image === 'string' ? undefined : chosen;
+    if (sent) chosen = undefined;
   }
 
   function clearPassword() { if (pin) pin.value = ''; }
+
+  const foreign = $derived(typeof asked === 'object' && asked.foreign);
 
   function amps(value: number | null | undefined) {
     return value == null ? t('charge.missing') : t('unit.amps', { value: formatNumber(value / 1000) });
@@ -81,7 +98,31 @@
 </script>
 
 {#if !update.active}
-  <InstallerForm onsubmit={prepare}>
+  <InstallerForm onsubmit={event => {
+    event.preventDefault();
+    prepare(chosen && { file: chosen.file, foreign: chosen.descriptor.foreign });
+  }}>
+    <div class="with-help">
+      <button type="button" disabled={build === undefined || found === 'busy'} onclick={check}>{t(found === 'busy' ? 'auth.busy' : 'update.check')}</button>
+      <Help topic="update" label={t('update.check')} />
+    </div>
+    {#if newer}
+      <p role="status">{t('update.available', { version: newer })} <a href={notesUrl(newer)} target="_blank" rel="noopener noreferrer">{t('update.notes')}</a></p>
+    {:else if found === 'failed'}
+      <p data-notice role="status">{t('update.check_failed')}</p>
+    {:else if found && found !== 'busy'}
+      <p role="status">{t('update.up_to_date')}</p>
+    {/if}
+    {#if !open}
+      <label for="update-pin">{t('auth.pin')}</label>
+      <input id="update-pin" type="password" autocomplete="current-password" bind:this={pin} disabled={!enabled}
+        aria-invalid={invalidPin} aria-describedby={invalidPin ? 'update-pin-error' : undefined}
+        autocapitalize="none" spellcheck="false" oninput={() => { invalidPin = false; }} />
+      {#if invalidPin}<p id="update-pin-error" role="status">{t('auth.format')}</p>{/if}
+    {/if}
+    {#if newer}
+      <button class="primary" type="button" disabled={!enabled} onclick={() => prepare(newer)}>{t('update.install_version', { version: newer })}</button>
+    {/if}
     <label for="update-file">{t('update.file')}</label>
     <input id="update-file" type="file" accept=".bin,application/octet-stream" disabled={!enabled} onchange={select} />
     {#if reading}
@@ -91,31 +132,25 @@
     {:else if chosen}
       <p>{t('update.image', { project: chosen.descriptor.project || t('charge.missing'), version: chosen.descriptor.version || t('charge.missing') })}</p>
     {/if}
-    {#if !open}
-      <label for="update-pin">{t('auth.pin')}</label>
-      <input id="update-pin" type="password" autocomplete="current-password" bind:this={pin} disabled={!enabled}
-        aria-invalid={invalidPin} aria-describedby={invalidPin ? 'update-pin-error' : undefined}
-        autocapitalize="none" spellcheck="false" oninput={() => { invalidPin = false; }} />
-      {#if invalidPin}<p id="update-pin-error" role="status">{t('auth.format')}</p>{/if}
-    {/if}
     <button class="primary" type="submit" disabled={!enabled || !chosen}>{t('update.review')}</button>
   </InstallerForm>
 {/if}
 
 <dialog bind:this={dialog} aria-labelledby="update-confirm-title" onclose={clearPassword}>
-  <h2 id="update-confirm-title">{t(chosen?.descriptor.foreign ? 'update.foreign_title' : 'update.confirm_title')}</h2>
-  {#if chosen?.descriptor.foreign}
+  <h2 id="update-confirm-title">{t(foreign ? 'update.foreign_title' : 'update.confirm_title')}</h2>
+  {#if foreign}
     <dl>
       <div><dt>{t('details.cap.controller_max')}</dt><dd>{amps(connection.health.currentHidden ? null : connection.latest?.limits.controller_max_ma)}</dd></div>
       <div><dt>{t('installer.limits')}</dt><dd>{amps(connection.latest?.limits.installer_max_ma || null)}</dd></div>
     </dl>
     <p>{t('update.foreign_warning')}</p>
   {:else}
+    {#if typeof asked === 'string'}<p>{t('update.available', { version: asked })}</p>{/if}
     <p>{t('update.confirm_warning')}</p>
   {/if}
   <div class="buttons">
     <button type="button" onclick={() => { clearPassword(); dialog.close(); }}>{t('installer.cancel')}</button>
-    <button class="primary" type="button" disabled={!enabled || !chosen} onclick={confirm}>{t('update.install')}</button>
+    <button class="primary" type="button" disabled={!enabled || !asked} onclick={confirm}>{t('update.install')}</button>
   </div>
 </dialog>
 

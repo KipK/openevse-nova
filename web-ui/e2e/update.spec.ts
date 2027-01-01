@@ -81,3 +81,35 @@ test('native confirmation sends a raw ESP32 image and shows the new version afte
   await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
   await new Promise(resolve => { unit.close(resolve); unit.closeAllConnections(); });
 });
+
+test('a published version is read from the site under the page policy, then downloaded by Nova', async ({ page }) => {
+  const idle = states.charging;
+  const running = { ...idle, closed_gates: ['firmware_update'], firmware_update: { received_bytes: 400, total_bytes: 1000 } };
+  const published = { ...info, build: 'v1.1.0', open_pages: ['firmware'] };
+  let asked: string | null = null;
+  let streams = 0;
+  await page.route('**/api/v1/state', route => route.fulfill({ json: asked ? running : idle }));
+  await page.routeWebSocket('**/api/v1/events', ws => {
+    streams++;
+    ws.onClose(() => ws.close());
+    ws.send(JSON.stringify({ type: 'state', state: asked ? running : idle }));
+    ws.send(JSON.stringify({ type: 'info', info: published }));
+  });
+  await page.route('https://kipk.github.io/openevse-nova/latest.json', route => route.fulfill({
+    headers: { 'access-control-allow-origin': '*' }, json: { version: 'v1.2.0' },
+  }));
+  // A proxy that gives up.
+  await page.route('**/api/v1/installer/firmware/download', route => {
+    asked = route.request().postData();
+    return route.fulfill({ status: 504, contentType: 'text/html', body: '<html>Gateway Timeout</html>' });
+  });
+
+  await page.goto('/#update');
+  await page.getByRole('button', { name: 'Check for updates', exact: true }).click();
+  await page.getByRole('button', { name: 'Install v1.2.0' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Install firmware' }).click();
+  await expect(page.getByText('Update in progress. You can close this page.')).toBeVisible();
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '0.4');
+  expect(asked).toBe('{"version":"v1.2.0"}');
+  expect(streams).toBe(2);
+});

@@ -8,6 +8,7 @@ Sur l’écran **Charge**, touchez une alerte ou ouvrez **Détails** pour voir c
 - [La charge ralentit ou reste en pause](#pourquoi-la-charge-est-elle-limitée-ou-en-pause-)
 - [La borne est chaude](#la-borne-est-chaude) ou [une protection est désactivée](#la-santé-de-la-borne)
 - [Des valeurs envoyées en HTTP sont refusées ou absentes](#valeurs-envoyées-en-http)
+- [Une mise à jour ne marche pas](#une-mise-à-jour-ne-marche-pas)
 - [La voiture attend le soleil](solar-charging.md#les-messages-de-lécran-charge) ou [une plage horaire](scheduled-charging.md#lheure-et-le-fuseau-horaire)
 - [La borne attend le compteur](load-shedding.md#quand-quelque-chose-ne-va-pas)
 - [La voiture suivante ne charge pas](#limite-atteinte-ou-coupure-de-courant)
@@ -70,6 +71,21 @@ La limite la plus basse l’emporte toujours. Le message de l’écran Charge la
 | **Défaut de la borne** | La borne s’est arrêtée par sécurité. Voyez [le tableau ci-dessus](#en-cas-de-problème) |
 
 Une étiquette d’**alerte** en haut de l’écran Charge signale quelque chose à vérifier. Appuyez dessus pour en savoir plus.
+
+## Une mise à jour ne marche pas
+
+Ouvrez **Réglages** > **Firmware**. La version en cours ne change que si la mise à jour a réussi.
+
+| Ce que dit la page | Que faire |
+|---|---|
+| **Recherche impossible** | Vérifiez que votre téléphone ou ordinateur a Internet. Ou envoyez le fichier de mise à jour |
+| **La borne n’arrive pas à joindre GitHub, ou sa connexion est trop lente** | Vérifiez que votre box a Internet et que le Wi-Fi arrive bien à la borne. Ou envoyez le fichier de mise à jour |
+| **Cette version n’est pas encore prête** | Attendez dix minutes et relancez la recherche |
+| **Une charge est en cours** | Appuyez sur **Pause** sur l’écran **Charge**, puis réessayez |
+| **Aucune mise à jour en cours** | La demande n’est pas arrivée à la borne. Réessayez |
+| **La mise à jour n’a pas abouti** ou **Le téléchargement a échoué** | Réessayez plus tard, ou envoyez le fichier de mise à jour |
+
+[Comment mettre à jour](user-guide.md#mettre-nova-à-jour) · [Envoyer un fichier](installation.md#mettre-à-jour-le-firmware)
 
 ## La borne est chaude
 

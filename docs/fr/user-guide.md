@@ -166,6 +166,20 @@ Le 4 mai 2027 à 1 h 30 du matin, vous avez branché ; la voiture a pris 12,4 kW
 - **Toute personne sur votre réseau domestique peut lire la liste**, sans mot de passe.
 - **Seule la réinitialisation de la borne l’efface**. La remise à zéro du compteur d’énergie ne l’efface pas.
 
+## Mettre Nova à jour
+
+Votre borne peut aller chercher elle-même la dernière version publiée de Nova. La borne et votre téléphone ou ordinateur doivent tous deux avoir Internet.
+
+1. Ouvrez **Réglages** > **Firmware** et déverrouillez la page si elle le demande.
+2. Appuyez sur **Chercher une mise à jour**. La page répond **Nova est à jour.**, ou affiche **Nouvelle version** avec un lien **Nouveautés**.
+3. Appuyez sur **Installer** (le bouton indique la version), saisissez à nouveau le mot de passe installateur s’il est demandé, et confirmez.
+
+Le téléchargement prend quelques minutes. **La charge attend pendant la mise à jour** : faites-la quand la voiture peut patienter. Si la voiture charge, appuyez d’abord sur **Pause**.
+
+Vous pouvez fermer la page : la borne continue toute seule. Rouvrez-la pour voir l’avancement. À la fin, la borne redémarre et indique la nouvelle version sous **Version en cours**. Vos réglages sont conservés, et si la nouvelle version ne démarre pas correctement, la précédente revient.
+
+**Pas d’Internet, ou une connexion lente ?** Vous pouvez toujours [envoyer le fichier de mise à jour](installation.md#mettre-à-jour-le-firmware) depuis votre téléphone ou votre ordinateur. Les versions publiées sont sur la [page Releases](https://github.com/KipK/openevse-nova/releases) du projet. Par exemple, téléchargez le fichier chez vous, puis envoyez-le par le Wi-Fi propre à la borne.
+
 ## En cas de problème
 
 [Retrouvez le message affiché et la marche à suivre](troubleshooting.md).

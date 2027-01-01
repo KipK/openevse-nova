@@ -1,6 +1,6 @@
 // A scriptable `fetch`. It answers what the test scripted, records every request, and fails on two requests to Nova
-// in flight at once (I13: a third connection makes the access point reset the request). The help's host takes no
-// slot of the charger: its requests are recorded under their whole URL and may run beside Nova's.
+// in flight at once (I13: a third connection makes the access point reset the request). The hosts of the help and of the published versions take no
+// slot of the charger: their requests are recorded under their whole URL and may run beside Nova's.
 import type { Json } from './fixtures';
 
 export type Reply =
@@ -78,8 +78,8 @@ export class FakeFetch {
 
   readonly fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input), 'http://nova.local');
-    // Nova also answers on its station address, so only the help's host is not Nova.
-    const nova = url.host !== 'raw.githubusercontent.com';
+    // Nova also answers on its station address, so only the hosts of the help and of the published versions are not Nova.
+    const nova = !['raw.githubusercontent.com', 'kipk.github.io'].includes(url.host);
     const request: RecordedRequest = {
       method: (init.method ?? 'GET').toUpperCase(),
       path: nova ? url.pathname + url.search : url.href,

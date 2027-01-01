@@ -8,6 +8,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 - [Charging slows down or pauses](#why-is-charging-limited-or-paused)
 - [The charger is hot](#the-charger-is-hot) or [a safety check is off](#the-charger-health)
 - [Values sent over HTTP are refused or missing](#values-sent-over-http)
+- [An update does not work](#an-update-does-not-work)
 - [My car is waiting for sunshine](solar-charging.md#messages-on-the-charging-screen) or [a scheduled slot](scheduled-charging.md#time-and-time-zone)
 - [The charger is waiting for meter readings](load-shedding.md#when-something-looks-wrong)
 - [The next car won’t charge](#session-limits-and-power-cuts)
@@ -70,6 +71,21 @@ The lowest limit always wins. The message on the Charging screen names it.
 | **Charger fault** | The charger has stopped for safety. See [the table above](#if-something-is-wrong) |
 
 A **warnings** badge at the top of the Charging screen means something needs your attention. Press it to read more.
+
+## An update does not work
+
+Open **Settings** > **Firmware**. The running version only changes if the update succeeded.
+
+| What the page says | What to do |
+|---|---|
+| **Cannot check for updates** | Check that your phone or computer has Internet. Or send the update file |
+| **The charger cannot reach GitHub, or its connection is too slow** | Check that your router has Internet and that the Wi-Fi reaches the charger well. Or send the update file |
+| **This version is not ready yet** | Wait ten minutes and check again |
+| **A charge is in progress** | Tap **Pause** on the **Charging** screen, then try again |
+| **No update is running** | The request did not reach the charger. Try again |
+| **The update did not finish** or **The download failed** | Try again later, or send the update file |
+
+[How to update](user-guide.md#update-nova) · [Send a file](installation.md#update-the-firmware)
 
 ## The charger is hot
 

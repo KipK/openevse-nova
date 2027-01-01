@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { setLang } from '../src/lib/i18n.svelte';
 import { answerFixture, apiError, infoFixture, installFakeApi, json, networkError, silence, stateFixture, text, type FakeApi, type Reply } from './fake';
@@ -254,7 +254,7 @@ it('scenario_phone_back_online_during_an_upload', async () => {
   uploads[0]!.resetConnection();
   await advance(0);
   expect(fake.ws.sockets).toHaveLength(2);
-  expect(screen.getByText(/Connection reset or unexpected reply/)).toBeTruthy();
+  expect(screen.getByText('Connection lost. Checking the charger…')).toBeTruthy();
 });
 
 it('scenario_rolled_back', async () => {
@@ -382,7 +382,7 @@ it('retries 503 too_many_clients only once after one second and never reconnects
   await advance(2000);
   expect(uploads).toHaveLength(2);
   expect(fake.ws.sockets).toHaveLength(2);
-  expect(screen.getByText(/No upload slot is available/)).toBeTruthy();
+  expect(screen.getByText(/Too many connections/)).toBeTruthy();
 });
 
 it('requires a valid descriptor and a newly typed password, and keeps the password only in the step-up header', async () => {
@@ -458,7 +458,7 @@ it('ends a lockout without reporting a connection failure or retrying the upload
   await advance(3000);
   expect(password().disabled).toBe(false);
   expect(screen.queryByRole('timer')).toBeNull();
-  expect(screen.queryByText(/Connection reset or unexpected reply/)).toBeNull();
+  expect(screen.queryByText(/Unexpected reply/)).toBeNull();
   expect(uploads).toHaveLength(1);
 });
 
@@ -593,4 +593,218 @@ it('keeps the session of the tab after a factory reset that fails', async () => 
   await factoryReset('ResetPass42');
   expect(button('Lock')).toBeTruthy();
   expect(fake.http.sent('POST', '/api/v1/auth/logout')).toHaveLength(0);
+});
+
+describe('a published version', () => {
+  const site = 'https://kipk.github.io/openevse-nova/latest.json';
+  const download = '/api/v1/installer/firmware/download';
+  const published = { ...oldInfo(), build: 'v1.9.0' };
+
+  async function check(version = 'v1.10.0', info = published) {
+    fake.http.on('GET', site, json(200, { version }));
+    await start('charging', true, info);
+    expect(fake.http.sent('GET', site)).toHaveLength(0);
+    await fireEvent.click(button('Check for updates'));
+    await advance(0);
+  }
+
+  async function ask() {
+    await check();
+    expect(screen.getByRole('link', { name: 'What’s new' }).getAttribute('href'))
+      .toBe('https://github.com/KipK/openevse-nova/releases/tag/v1.10.0');
+    password().value = pin;
+    await fireEvent.click(button('Install v1.10.0'));
+    expect(within(screen.getByRole('dialog')).getByText('New version: v1.10.0')).toBeTruthy();
+    await install();
+  }
+
+  it('is named with its notes, then downloaded by Nova with the PIN', async () => {
+    await ask();
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]!.path).toBe(download);
+    expect(uploads[0]!.body).toBe('{"version":"v1.10.0"}');
+    expect(uploads[0]!.headers.get('Content-Type')).toBe('application/json');
+    expect(uploads[0]!.headers.get('Nova-Installer-Pin')).toBe(btoa(pin));
+    expect(screen.getByText('Please wait…')).toBeTruthy();
+    expect(screen.queryByText(/You can close this page/)).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it.each(['v1.9.0', 'v1.8.0'])('%s on the site: up to date, nothing to install', async version => {
+    await check(version);
+    expect(screen.getByText('Nova is up to date.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Install v/ })).toBeNull();
+  });
+
+  it('that cannot be asked leaves the file', async () => {
+    await check('unknown');
+    expect(screen.getByText('Cannot check for updates. You can send a file.')).toBeTruthy();
+    expect(screen.getByLabelText('Firmware image')).toBeTruthy();
+  });
+
+  it.each([
+    ['dns', /cannot reach GitHub/],
+    ['timeout', /cannot reach GitHub/],
+    ['not_published', /ten minutes/],
+    ['tls_certificate', /download failed/],
+    ['http', /download failed/],
+  ])('that fails with %s is told, and can be asked again', async (reason, text) => {
+    await ask();
+    uploads[0]!.respond(502, { error: { code: 'download_failed', reason } });
+    await advance(0);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(button('Install v1.10.0')).toBeTruthy();
+    // The channel is back: the file can be chosen and sent.
+    fake.ws.last.accept();
+    fake.ws.last.sendState(state());
+    await advance(0);
+    expect(screen.getByLabelText<HTMLInputElement>('Firmware image').disabled).toBe(false);
+    password().value = pin;
+    await select(image());
+  });
+
+  it('refused during a charge is not asked again by the page', async () => {
+    await ask();
+    uploads[0]!.respond(409, { error: { code: 'charge_in_progress' } });
+    await advance(5000);
+    expect(screen.getByText(/A charge is in progress/)).toBeTruthy();
+    expect(uploads).toHaveLength(1);
+  });
+
+  it('is not looked for before the press', async () => {
+    await start('charging', true, published);
+    await advance(20_000);
+    expect(fake.http.requests.filter(request => request.path.startsWith('https:'))).toEqual([]);
+    expect(screen.queryByText(/up to date|New version/)).toBeNull();
+  });
+
+  it('is offered to a development image', async () => {
+    await check('v1.2.0', { ...oldInfo(), firmware_version: '0.0.0', build: '9046623d' });
+    expect(button('Install v1.2.0')).toBeTruthy();
+  });
+
+  it.each([
+    ['does not answer', silence()],
+    ['cannot be reached', networkError()],
+    ['answers junk', text(200, '<html>')],
+    ['has none', text(404, 'Not found')],
+  ])('site that %s: said within 10 s, and the file stays', async (_, reply) => {
+    fake.http.on('GET', site, reply);
+    await start('charging', true, published);
+    await fireEvent.click(button('Check for updates'));
+    await advance(10_000);
+    expect(screen.getByText('Cannot check for updates. You can send a file.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Install v/ })).toBeNull();
+    await select(image());
+  });
+
+  it('shows the progress, the restart, then the version that runs', async () => {
+    const reading = (bytes: number) => json(200, { ...state(), closed_gates: ['firmware_update'], firmware_update: { received_bytes: bytes, total_bytes: 1_000_000 } });
+    fake.http.on('GET', site, json(200, { version: 'v1.10.0' }));
+    await start('charging', true, published, json(200, {}), [reading(200_000), reading(700_000)]);
+    await fireEvent.click(button('Check for updates'));
+    await advance(0);
+    password().value = pin;
+    await fireEvent.click(button('Install v1.10.0'));
+    await install();
+    await advance(1000);
+    expect(bar()).toBe('0.2');
+    // The stream is closed for the request: no alarm about old figures.
+    expect(screen.queryByText('Waiting for charger data')).toBeNull();
+    await advance(1001);
+    expect(bar()).toBe('0.7');
+    uploads[0]!.respond(202, { project: 'nova-esp32', version: '0.0.0+v1.10.0', foreign: false });
+    await advance(0);
+    expect(screen.getByText('Restarting…')).toBeTruthy();
+    await advance(3000);
+    fake.ws.last.accept();
+    fake.ws.last.sendState(state());
+    fake.ws.last.sendInfo({ ...published, firmware_version: '0.0.0', build: 'v1.10.0' });
+    await advance(0);
+    expect(screen.getByText('Running version: v1.10.0')).toBeTruthy();
+    expect(screen.queryByText('Restarting…')).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it.each([
+    [409, 'clock_not_set', /does not have the time yet/],
+    [503, 'busy', /Nova is busy/],
+    [409, 'update_in_progress', /already in progress/],
+    [409, 'image_not_confirmed', /still checking/],
+    [409, 'ota_unavailable', /unavailable on this unit/],
+    [422, 'invalid_image', /refused the image/],
+    [413, 'image_too_large', /exceeds/],
+    [503, 'storage_error', /could not write/],
+    [503, 'too_many_clients', /Too many connections/],
+    [415, 'unsupported_media_type', /image format/],
+    [400, 'invalid_body', /refused the request/],
+    [401, 'pin_required', /Enter the installer password again/],
+    [401, 'wrong_pin', /Incorrect installer password/],
+  ])('refused with %i %s is told', async (status, code, message) => {
+    await ask();
+    uploads[0]!.respond(status, { error: { code } });
+    // The page tries once more for a slot.
+    await advance(1000);
+    uploads[1]?.respond(status, { error: { code } });
+    await advance(0);
+    fake.ws.last.accept();
+    fake.ws.last.sendState(state());
+    await advance(0);
+    // A lost session asks for the password again, and still says why.
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
+  it.each([
+    ['cut', () => uploads[0]!.resetConnection()],
+    ['answered 504 by a proxy', () => uploads[0]!.respond(504, '<html>Gateway Timeout</html>')],
+  ])('%s is followed to its progress, then told when it does not complete', async (_, end) => {
+    await ask();
+    await advance(60_000);
+    end();
+    await advance(0);
+    expect(screen.getByText('Connection lost. Checking the charger…')).toBeTruthy();
+    expect(fake.ws.sockets).toHaveLength(2);
+    fake.ws.last.accept();
+    fake.ws.last.sendState({ ...state(), closed_gates: ['firmware_update'], firmware_update: null });
+    fake.ws.last.sendInfo(published);
+    await advance(0);
+    expect(screen.getByText('Update in progress. You can close this page.')).toBeTruthy();
+    fake.ws.last.sendState({ ...state(), closed_gates: ['firmware_update'], firmware_update: { received_bytes: 900, total_bytes: 1000 } });
+    await advance(0);
+    expect(bar()).toBe('0.9');
+    fake.ws.last.sendState(state());
+    await advance(0);
+    expect(screen.getByText('The update did not finish. Try again, or send a file.')).toBeTruthy();
+    expect(screen.getByLabelText('Firmware image')).toBeTruthy();
+    expect(uploads).toHaveLength(1);
+  });
+
+  it('that the charger never got is told, and can be asked again', async () => {
+    await ask();
+    uploads[0]!.resetConnection();
+    await advance(0);
+    fake.ws.last.accept();
+    fake.ws.last.sendState(state());
+    fake.ws.last.sendInfo(published);
+    await advance(9_000);
+    fake.ws.last.sendState(state());
+    expect(screen.queryByText('No update is running. Try again.')).toBeNull();
+    await advance(1_000);
+    fake.ws.last.sendState(state());
+    await advance(0);
+    expect(screen.getByText('No update is running. Try again.')).toBeTruthy();
+    expect(button('Check for updates')).toBeTruthy();
+  });
+
+  it('running since before the page opened is shown to everyone', async () => {
+    await start('charging', false, published);
+    fake.ws.last.sendState({ ...state(), closed_gates: ['firmware_update'], firmware_update: { received_bytes: 400, total_bytes: 1000 } });
+    await advance(0);
+    expect(bar()).toBe('0.4');
+    expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull();
+    fake.ws.last.sendState(state());
+    await advance(0);
+    expect(screen.getByText('The update did not finish. Try again, or send a file.')).toBeTruthy();
+    expect(button('Unlock')).toBeTruthy();
+  });
 });

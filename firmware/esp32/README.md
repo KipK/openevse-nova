@@ -128,7 +128,7 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 `nvs` image + app, for esp-emu). The build limits are 1,572,864 B for `release esp32` and
 1,769,472 B for the images that never ship: `test`, `emu`, and `release esp32s3`, which only runs in the emulator.
 Use `NOVA_SIZE_GATE` to lower the limit for any image kind. `build.rs`
-also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 131,072 B and prints its size; the
+also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 134,144 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
 header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3.
 `.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB. On esp32 that stack is what DRAM leaves after

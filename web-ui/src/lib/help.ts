@@ -7,7 +7,7 @@ export const topics = [
   'shedding', 'power_limit', 'current_limit', 'refresh_delay', 'fallback', 'rise_filter',
   'extra_host_names', 'solar', 'solar_reference', 'home_battery', 'accepted_grid_power', 'solar_hold', 'battery_power',
   'solar_power', 'vehicle', 'wake', 'session_limit', 'schedule', 'goal', 'time_zone', 'boost', 'badge',
-  'old_controller', 'input_token', 'grid_overrun',
+  'old_controller', 'input_token', 'grid_overrun', 'update',
 ] as const;
 export type Topic = (typeof topics)[number];
 
@@ -41,8 +41,11 @@ export function parseHelp(source: string): HelpText | null {
   };
 }
 
+/** A published version: the tag of its release, with three numbers as Nova accepts them. */
+export const published = /^v(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
+
 /** The tag of a published version, or `main` for any other build. */
-export const helpRef = (build?: string) => build && /^v\d+\.\d+\.\d+$/.test(build) ? build : 'main';
+export const helpRef = (build?: string) => build && published.test(build) ? build : 'main';
 
 export const guideUrl = (ref: string, path: string) => `https://github.com/${project}/blob/${ref}/docs/${path}`;
 

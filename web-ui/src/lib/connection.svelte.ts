@@ -1,6 +1,6 @@
 import { createFirmware } from './firmware.svelte';
 // One boot read and one live stream (D2). Transport callbacks update the shared view and API gate together.
-import { ApiClient } from './api';
+import { ApiClient, type UpdateState } from './api';
 import type { SessionLimit } from './charge';
 import type { Vehicle } from './vehicle';
 import { createInstaller, type PinStatus } from './installer.svelte';
@@ -23,6 +23,8 @@ export const capSources = ['comms_loss', 'cable', 'controller_max', 'installer',
 type CapSource = typeof capSources[number];
 
 export interface State extends HealthState {
+  /** Bytes received of an image, once its size is known. */
+  firmware_update?: UpdateState['firmware_update'];
   seq: number;
   installer: { pin_status: PinStatus; commissioned: boolean; limits_rev?: number; system_rev?: number; shedding_rev?: number; solar_rev?: number };
   settings_rev: number;
@@ -379,12 +381,12 @@ export function createConnection(options: ConnectionOptions = {}) {
       setConnection(true, hasState ? now : null);
       if (state) {
         for (const listener of stateListeners) listener(state);
-        if (hasInfo && info) firmware.observe(info, state.warnings.includes('last_update_failed'));
+        if (hasInfo && info) firmware.observe(info, state);
       }
       if (message?.type === 'info' && typeof message.info?.build === 'string') {
         info = message.info;
         hasInfo = true;
-        if (hasState) firmware.observe(message.info, latest?.warnings.includes('last_update_failed') ?? false);
+        if (hasState && latest) firmware.observe(message.info, latest);
         buildCheck.onInfo(message.info);
       } else if (message?.type === 'console' && cursor !== undefined) {
         cursor = { after: message.next, boot: message.boot };

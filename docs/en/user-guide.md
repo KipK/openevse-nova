@@ -166,6 +166,20 @@ On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2
 - **Anyone on your home network can read the list**, without a password.
 - **Only a factory reset clears it**. Resetting the energy counter does not.
 
+## Update Nova
+
+Your charger can fetch the latest published version of Nova by itself. The charger and your phone or computer both need Internet.
+
+1. Open **Settings** > **Firmware** and unlock the page if asked.
+2. Tap **Check for updates**. The page says **Nova is up to date.**, or shows **New version** with a **What’s new** link.
+3. Tap **Install** (the button shows the version), enter the installer password again if asked, and confirm.
+
+The download takes a few minutes. **Charging waits during the update**, so plan it when the car can wait. If the car is charging, **Pause** first.
+
+You can close the page: the charger goes on by itself. Open it again to see the progress. At the end the charger restarts and shows the new version under **Running version**. Your settings are kept, and if the new version does not start properly, the previous one comes back.
+
+**No Internet, or a slow connection?** You can still [send the update file](installation.md#update-the-firmware) from your phone or computer. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project. For example, download the file at home, then send it on the charger’s own Wi-Fi.
+
 ## If something is wrong
 
 [Find your message and what to do next](troubleshooting.md).

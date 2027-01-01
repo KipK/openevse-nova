@@ -59,7 +59,7 @@ A meter or a home automation that sends values over HTTP needs no password but a
 
 ## Update the firmware
 
-The firmware is Nova itself. You need the new firmware file, ending in `.bin`, made for your charger. **Install Nova files only, from a source you trust.** Nova checks the file but does not verify the publisher’s signature. Other firmware may ignore your maximum current.
+The firmware is Nova itself. The easiest way is to let [the charger download it](user-guide.md#update-nova). To send it yourself instead, you need the **update file** for your charger’s Wi-Fi board. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project: take `nova-esp32-vX.Y.Z.bin`, where `vX.Y.Z` is the version. The file ending in `-usb.bin` is not for this page. **Install Nova files only, from a source you trust.** Nova checks the file but does not verify the publisher’s signature. Other firmware may ignore your maximum current.
 
 1. If the car is charging, press **Pause**.
 2. Open **Settings** > **Firmware**. Unlock the page if it is protected.
