@@ -77,7 +77,7 @@ expect_refused 'exceeds the gate of 500000 B' \
   "oversized emulator image with a lowered bound (emu kind has its own gate, m6-tls-client D10)" NOVA_SIZE_GATE=500000 \
   ./build.sh emu esp32
 # The gate of each image when nothing overrides it (spec firmware-runtime), from the size gates of build.sh.
-for want in release-esp32=1572864 release-esp32s3=1769472 test-esp32=1769472 emu-esp32=1769472; do
+for want in release-esp32=1671168 release-esp32s3=1769472 test-esp32=1769472 emu-esp32=1769472; do
   got=$(unset NOVA_SIZE_GATE; image=${want%=*}; kind=${image%-*}; chip=${image#*-}; eval "$(sed -n '/^# Size gates/,/^esac$/p' build.sh)"; echo "${gate:-none}")
   if [ "$got" = "${want#*=}" ]; then
     echo "ok   default gate: $want B"

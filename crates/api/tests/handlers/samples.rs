@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::string::String;
+use std::sync::{Mutex, PoisonError};
 
 use api::error::ApiError;
 use api::guard::HostPolicy;
@@ -60,8 +61,11 @@ pub fn dir() -> PathBuf {
     target.join("api-samples")
 }
 
-/// Writes the body as `<schema>__<case>.json`.
+/// Writes the body as `<schema>__<case>.json`. One test at a time: two of them may write the same
+/// file, whose text would then mix both.
 pub fn write(schema: &str, case: &str, ex: &Exchange) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = dir();
     fs::create_dir_all(&dir).expect("create the samples directory");
     fs::write(dir.join(std::format!("{schema}__{case}.json")), &ex.body).expect("write a sample");

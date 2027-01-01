@@ -59,6 +59,8 @@ async function open(page: Page, state: typeof charging, hash = '') {
   const limits = { max_current_ma: state === setup ? null : 32000, phases: 1, phases_defaulted: false, saved: true, apply_pending: false };
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length);
+    // The preview server has the pack of French.
+    if (path === 'languages/fr') return route.continue();
     const json = { ...answers, state, 'installer/limits': limits }[path];
     return json ? route.fulfill({ json }) : route.abort();
   });

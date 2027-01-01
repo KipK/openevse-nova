@@ -434,7 +434,7 @@ body! {
         pub manual_start: bool,
     }
 
-    /// `PUT installer/display-text`: `controller`, `en` or `fr`, else 422.
+    /// `PUT installer/display-text`: a name of `DisplayText`, else 422.
     pub struct InstallerDisplayTextUpdate {
         pub display_text: Text<16>,
         pub off_at_rest: bool,

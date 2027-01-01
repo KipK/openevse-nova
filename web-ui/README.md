@@ -37,10 +37,8 @@ Every byte of the UI ships in the firmware image, and the size gate is hard. For
   `formatTime` of `lib/i18n.svelte.ts`. Create an `Intl` formatter only for another precision or style.
 - **Styles**: what two components share goes to `tokens.css` or `InstallerForm`, once. Write plain `<style>` blocks:
   the build packs, minifies and scopes them. Never go back to `css: 'injected'` or `?inline`.
-- **Texts**: short lines, both languages. Explanations go behind "?" (`docs/help/`), which costs the image nothing.
+- **Texts**: short lines, English and French. Explanations go behind "?" (`docs/help/`), which costs the image nothing.
   Reuse an existing key when the words are the same.
-- **Message keys** are shortened by the build (`scripts/message-keys.mjs`). A key built from parts keeps its name: build one
-  with `+` or a template, never with `join` or `concat`. Never use a key as an `id` that something else looks for.
 - **No new runtime dependency, font or picture.**
 - **Measure**: run `tools/ui-size.sh origin/main` after the build and give the signed difference in the task or commit.
   A difference larger than planned is looked into before the review. Raising the limit is the owner's decision.
@@ -69,8 +67,18 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
   `scripts/scopes.mjs` numbers sorted component paths under `src/`. Vite minifies all styles together, then
   `packStyles` in `vite.config.ts` embeds the stylesheet once in `app.js` and removes the CSS link and file.
   Keep scratch components outside `src/` to reproduce the same scope numbers.
-- `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
-  The build ships the keys once: `packFrench` in `vite.config.ts` bundles the French texts in the order of the English keys.
+- `src/lib/i18n.svelte.ts`, `src/locales/<code>.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other` (and the other
+  forms of a language), fallback the language, English, the key. Only English is in the image. The page reads another one from
+  `GET /api/v1/languages/<code>` before its first text, 3 s at most; a text with other placeholders than the English one stays
+  English. Give `Intl` `getLocale()`, not `getLang()`. The keys keep their names in the build: a pack is read by them.
+  The preview server of the browser tests keeps French (`previewFrench` in `vite.config.ts`); unit tests have it from the
+  start (`test/french.ts`).
+- `src/lib/languages.svelte.ts`: a language is added or removed (`PUT`, `DELETE`), outside the request queue; added means that
+  its pack has been read. `src/LanguageOffer.svelte` is the bar above the page, and brings the language shown to the version
+  of Nova; Settings has the list.
+- `scripts/locales.mjs` (in `npm run check`): the other languages. A missing text is only counted (`--complete` refuses it). An English
+  text reworded under the same key since the last version fails: use a new key, or add it with its new text to
+  `scripts/reworded.json` if the old translations still fit.
 - `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help. A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists

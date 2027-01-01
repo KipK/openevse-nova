@@ -209,7 +209,7 @@ fn inputs() -> (Inputs, screen::Inputs) {
         recovery,
     };
     let screen = screen::Inputs {
-        text,
+        language: text.language(),
         off_at_rest,
         facts,
         state_age_ms,

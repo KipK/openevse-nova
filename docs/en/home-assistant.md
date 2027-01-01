@@ -118,6 +118,7 @@ When you run it, Home Assistant asks for the current and the duration.
 ## Good habits
 
 - **A command can be lost**, with no message, for example while the **MQTT** settings are being saved. Check **Status** after an important command. On a bad network, a command can also arrive up to 45 seconds late.
+- **[Adding a language](user-guide.md#choose-your-language) stops MQTT** for 30 seconds at most. The charger shows as unavailable, and a command sent then is lost.
 - **Do not send the same session limit again and again.** Each time, the count starts from zero, so the limit may never be reached.
 - **Do not change the mode or the current limit all the time** (every few seconds or minutes, all day). Each change may be written to the memory of the charger, which wears out.
 - **If a stop is refused** (**Command refused** says `busy` or `outcome_unknown`), check **Status**. If the car still charges, send it again.

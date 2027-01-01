@@ -37,7 +37,9 @@
 //! 5. the firmware update in progress (change `m1-ota`, [`crate::ota`]): one flash call, then
 //!    back to step 1, so the latest snapshot is observed and every configuration `Op` due runs
 //!    before its next call (design D6), until it waits for the upload, the final vehicle check or
-//!    its restart deadline;
+//!    its restart deadline; before it, the one flash call of a language pack that a request waits for,
+//!    or one read of the packs once the control loop runs ([`crate::pack_path`]), then back to step 1
+//!    as after any other;
 //! 6. the image-validity sample, about once a second: after 30 s of healthy running the one
 //!    `otadata` mark ([`crate::validity`], design D9), made here because this task owns the flash.
 //!
@@ -57,6 +59,7 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use alloc::boxed::Box;
 use api::energy::EnergyResults;
 use api::error::ApiError;
 use api::input_token::stored_result;
@@ -72,6 +75,7 @@ use nvs_map::{CertificateArea, HistoryStore};
 use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
+use crate::pack_path::Keeper;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, CORE1_WAKE, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, WAKE_OPTIONS,
@@ -128,12 +132,13 @@ pub static SOLAR_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
 
 /// A configuration `Op` (a whole map store or erase, garbage collection included), a step of the
-/// session history or one of the broker certificate is in flight: the restart wait does not cut it (design D5).
+/// session history, one of the broker certificate or a change of a language pack is in flight: the
+/// restart wait does not cut it (design D5). Between two calls of a language: `Slots::language_runs`.
 pub static OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Configuration `Op`s, history and certificate steps run since boot (wraps): the final check of a foreign
+/// Configuration `Op`s, history, certificate and language steps run since boot (wraps): the final check of a foreign
 /// switch starts again when one ran after its request (`m1-ota`, safety re-pass of 2.8).
-static OPS_RUN: AtomicU32 = AtomicU32::new(0);
+pub static OPS_RUN: AtomicU32 = AtomicU32::new(0);
 
 pub fn ops_run() -> u32 {
     OPS_RUN.load(Ordering::Acquire)
@@ -458,6 +463,7 @@ pub async fn config_task(
     mut history: Option<HistoryStore>,
     certificate: Option<CertificateArea>,
     mailbox: &'static Mailbox,
+    mut packs: Box<Keeper>,
 ) -> ! {
     info!(
         "config: task running, storage {}",
@@ -499,6 +505,11 @@ pub async fn config_task(
             restart_requested = true;
             info!("config: factory reset complete, restart requested");
             crate::restart::request();
+        }
+        // The one flash call of a language pack, before the update's (`m6-language-packs` D7).
+        if packs.turn(map.as_mut()).await {
+            fresh = false;
+            continue;
         }
         if let Some(request) = request.take() {
             updater.take(request, &mut map).await;

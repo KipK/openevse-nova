@@ -91,7 +91,9 @@ export class FakeFetch {
     this.requests.push(request);
     const label = `${request.method} ${request.path}`;
 
-    if (nova && this.inFlight !== null) {
+    // A download is beside the other requests, as the page sends it (m6-language-packs D6).
+    const slot = nova && !(request.method === 'PUT' && request.path.startsWith('/api/v1/languages/'));
+    if (slot && this.inFlight !== null) {
       this.violations.push(`two requests in flight (I13): ${this.inFlight} and ${label}`);
       return Promise.reject(new TypeError('fake API: overlapping requests'));
     }
@@ -103,14 +105,14 @@ export class FakeFetch {
     }
     const reply = rule.replies.length > 1 ? (rule.replies.shift() as Reply) : rule.replies[0]!;
 
-    if (nova) this.inFlight = label;
+    if (slot) this.inFlight = label;
     return new Promise<Response>((resolve, reject) => {
       const signal = init.signal ?? null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const end = (settle: () => void): void => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
-        if (nova) this.inFlight = null;
+        if (slot) this.inFlight = null;
         settle();
       };
       const onAbort = (): void => end(() => {

@@ -64,7 +64,7 @@ const socketSource = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } },
 ).outputText.replace(/^export /gm, '');
 
-async function fakeCharger(page: Page, initial = 'charging', allWarnings = false) {
+async function fakeCharger(page: Page, initial = 'charging', allWarnings = false, about = info) {
   let seq = 0;
   let latest = snapshot(initial, allWarnings);
 
@@ -87,7 +87,7 @@ async function fakeCharger(page: Page, initial = 'charging', allWarnings = false
       window.chargeTestSocket.last.accept();
       window.chargeTestSocket.last.sendState(state);
       window.chargeTestSocket.last.sendInfo(info);
-    }, [latest, info]);
+    }, [latest, about]);
   }
   await connect();
 
@@ -216,6 +216,26 @@ for (const [width, height] of screens) for (const locale of languages) for (cons
         if (!allWarnings) await charger.reconnect();
       }
     });
+  });
+}
+
+// The words differ in length from one language to the other: every situation, with every warning, in each.
+for (const code of ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko']) {
+  test(`Longest texts: Charge fits 360×640 with every warning, ${code}`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.addInitScript(lang => localStorage.setItem('nova.lang', lang), code);
+    if (code !== 'en') {
+      const pack = readFileSync(new URL(`../src/locales/${code}.json`, import.meta.url), 'utf8');
+      await page.route(`/api/v1/languages/${code}`, route => route.fulfill({ body: pack, contentType: 'application/json' }));
+    }
+    // Kept by the charger, so no offer of it is above the page.
+    const charger = await fakeCharger(page, 'charging', true, { ...info, languages: [{ code, version: info.build }] });
+    await expect(page.locator('html')).toHaveAttribute('lang', code === 'pt' ? 'pt-PT' : code);
+    for (const situation of situations) {
+      await charger.send(situation, true);
+      await expectViewportFit(page, `${code}, ${situation}`);
+    }
   });
 }
 
@@ -723,7 +743,8 @@ test('keyboard navigation preserves one stream and opens the live status without
   await links.first().click();
   await expect(page.locator('.live-charge')).toBeVisible();
   expect(await page.evaluate(() => window.chargeTestSocket.sockets.length)).toBe(1);
-  expect(requests.sort()).toEqual(['/', '/api/v1/state', '/app.js']);
+  // French, that this charger does not say it keeps: asked for, then read.
+  expect(requests.sort()).toEqual(['/', '/api/v1/languages/fr', '/api/v1/languages/fr', '/api/v1/state', '/app.js']);
 });
 
 test('navigation changes sides at 900 px and Status remains accessible with warnings', async ({ page }) => {

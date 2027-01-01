@@ -10,6 +10,7 @@
   import Firmware from './Firmware.svelte';
   import Gate from './Gate.svelte';
   import History from './History.svelte';
+  import LanguageOffer from './LanguageOffer.svelte';
   import Light from './Light.svelte';
   import InstallerEnergy from './InstallerEnergy.svelte';
   import Network from './Network.svelte';
@@ -155,6 +156,7 @@
     {/if}
     <span class="connection" class:online={health.layer !== 'browser'}>{t(health.layer === 'browser' ? 'charge.local' : 'charge.online')}</span>
   </header>
+  <LanguageOffer {connection} />
   <!-- The Firmware page closes the stream for its own update: no alarm about old figures there. -->
   {#if health.layer === 'browser' && (health.banner || health.greyedAsOfMs !== null && !(page === 'firmware' && connection.firmware.active))}
     <div class="browser-strip" aria-live="polite">
@@ -275,7 +277,7 @@
   .title { gap: 8px; margin-block: 6px; min-height: var(--target); }
   h1 { margin: 0; font-size: clamp(1.7rem, 3.1vw, 2.7rem); line-height: 1; letter-spacing: -.06em; outline: none; }
   .title a { border-radius: var(--radius); width: var(--target); height: var(--target); background: var(--paper); border: 1px solid var(--line); color: var(--ink); box-sizing: border-box; }
-  .panel-trigger { margin-left: auto; min-height: var(--target); font: inherit; background: transparent; border: 0; padding: 0 4px; color: var(--muted); font-weight: 750; text-transform: uppercase; letter-spacing: .06em; font-size: .75rem; cursor: pointer; }
+  .panel-trigger { margin-left: auto; min-height: var(--target); min-width: var(--target); font: inherit; background: transparent; border: 0; padding: 0 4px; color: var(--muted); font-weight: 750; text-transform: uppercase; letter-spacing: .06em; font-size: .75rem; cursor: pointer; }
   .panel-trigger:hover { text-decoration: underline; }
   @media (max-width: 699px) and (max-height: 829px) {
     main { padding-block: 6px calc(66px + env(safe-area-inset-bottom)); }

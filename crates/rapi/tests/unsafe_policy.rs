@@ -548,6 +548,9 @@ fn scenario_grant_created_elsewhere() {
     for dir in members(&root) {
         copy_crate(&dir, &copy.join(rel(&root, &dir)));
     }
+    // Read by the build script of `evse-core`.
+    let locales = "web-ui/src/locales";
+    copy_crate(&root.join(locales), &copy.join(locales));
 
     let probe = "fn probe() -> rapi::InstallerGrant { unsafe { rapi::InstallerGrant::new(0) } }\n";
     let rapi = copy.join("crates/rapi");

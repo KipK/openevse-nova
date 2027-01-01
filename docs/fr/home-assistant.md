@@ -118,6 +118,7 @@ Au lancement, Home Assistant demande le courant et la durée.
 ## Les bons réflexes
 
 - **Une commande peut se perdre**, sans message, par exemple pendant l’enregistrement des réglages **MQTT**. Vérifiez **Status** après une commande importante. Sur un mauvais réseau, elle peut aussi arriver avec jusqu’à 45 secondes de retard.
+- **[Ajouter une langue](user-guide.md#choisir-sa-langue) interrompt MQTT** 30 secondes au plus. La borne s’affiche comme indisponible, et une commande envoyée à ce moment est perdue.
 - **Ne renvoyez pas sans cesse la même limite de session.** Le compte repart de zéro à chaque fois : la limite peut ne jamais être atteinte.
 - **Ne changez pas le mode ou la limite de courant en permanence** (toutes les quelques secondes ou minutes, toute la journée). Chaque changement peut être écrit dans la mémoire de la borne, qui s’use.
 - **Si un arrêt est refusé** (**Command refused** indique `busy` ou `outcome_unknown`), vérifiez **Status**. Si la voiture charge toujours, renvoyez-le.

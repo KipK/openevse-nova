@@ -2,10 +2,10 @@
 //! connection tasks on the station stack and 2 on the access point's, one TCP socket each, all
 //! served by one router, which is `api`'s pipeline and nothing else.
 //!
-//! The steps of a request, numbered in `call_path_router_service`:
+//! The steps of a request, numbered in `call_path_router_service`, then `serve_here`:
 //! 1. **Firmware update**: `/api/v1/installer/firmware` and `/api/v1/installer/firmware/download`,
 //!    whatever the method, leave here for `upload.rs` and `download.rs`, before any buffer is taken
-//!    (below).
+//!    (below). So do the routes under `/api/v1/languages/`, for `languages.rs`.
 //! 2. **Captive answer**: on the access point, a foreign Host outside the API gets a redirect.
 //! 3. **Reply buffer**, from the heap (below); an upgrade of the event stream takes none.
 //! 4. **Framing and body**: a body whose length cannot be trusted is 400, one over `MAX_BODY` is left
@@ -68,6 +68,8 @@
 //! and the configuration are read in short critical sections (design D3).
 
 use core::net::Ipv4Addr;
+use core::pin::Pin;
+use core::task::{Context, Poll};
 
 use alloc::alloc::{Layout, alloc};
 use alloc::boxed::Box;
@@ -76,21 +78,23 @@ use api::captive::{self, CaptiveAnswer};
 use api::command::render_outcome;
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, MAX_CERTIFICATE_BODY, check_host_origin};
+use api::languages::is_language;
 use api::mqtt::dispatch::Revisions;
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, body_limit, dispatch};
 use api::state::{
-    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, RfidView, SettingsView,
-    StateContext, StationLink, info_doc, state_doc,
+    AccessPointLink, ControllerVersion, EnergyView, InfoDoc, LanguageDoc, NetworkView, RfidView,
+    SettingsView, StateContext, StationLink, info_doc, state_doc,
 };
 use api::ws::{self, Hub, Interface};
 use config::clock::ClockStatus;
 use config::{HISTORY_ROWS, Pages};
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{self, select};
 use embassy_net::{Stack, tcp::TcpSocket};
 use embassy_time::{Duration, Instant};
 use heapless::{String, Vec};
 use log::warn;
+use picoserve::futures::Either;
 use picoserve::io::Read;
 use picoserve::request::{Path, ReadAllBodyError, Request, RequestBodyConnection, RequestParts};
 use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
@@ -107,11 +111,13 @@ use crate::net::{AP_HTTP_TASKS, STA_HTTP_TASKS, station_address};
 use crate::reset_path::{self, Held};
 use crate::shared::{APPLIER, MQTT_READINGS, Published, UNKNOWN_BADGE_AT, published_state};
 use crate::{assets, auth, command_path, console_path, events, installer_path, join, revision};
-use crate::{ota, report_path, schedule_path, sntp, storage, token_path, wifi};
+use crate::{ota, pack_path, report_path, schedule_path, sntp, storage, token_path, wifi};
 use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
+use evse_core::language::PACKS_KEPT;
 
 mod download;
+mod languages;
 pub(crate) mod upload;
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -177,11 +183,13 @@ static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX 
     StaticCell::new();
 
 /// What an `info` document borrows from: the controller's strings (copied out of the critical section
-/// that core 1 publishes them under) and the stored station SSID, one per document being built.
+/// that core 1 publishes them under), the stored station SSID and the languages kept, one per document
+/// being built.
 #[derive(Default)]
 pub struct InfoScratch {
     controller: Option<(ControllerStrings, ControllerHealth)>,
     station_ssid: String<32>,
+    languages: Option<Vec<LanguageDoc, PACKS_KEPT>>,
 }
 
 /// The stored network's name (empty when none or when the configuration is not readable).
@@ -201,6 +209,8 @@ pub struct Shared {
     hub: &'static Hub,
     /// The firmware update's mailbox to the `config` task (`ota.rs`), core 0 only as the hub.
     ota: &'static ota::Mailbox,
+    /// The language packs, core 0 only too.
+    packs: &'static pack_path::Place,
 }
 
 impl Shared {
@@ -214,16 +224,21 @@ impl Shared {
     }
 
     /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `scratch` is the
-    /// caller's scratch for the strings the document borrows (the controller's version strings and the
-    /// stored station SSID); the document borrows from it.
+    /// caller's scratch for what the document borrows (the controller's version strings, the stored
+    /// station SSID and the languages); the document borrows from it.
     pub fn info<'i>(&'static self, scratch: &'i mut InfoScratch) -> InfoDoc<'i> {
         let (version, build) = split_version(crate::NOVA_VERSION);
         let InfoScratch {
             controller,
             station_ssid,
+            languages,
         } = scratch;
         *controller = controller_info::read();
         *station_ssid = stored_station_ssid();
+        *languages = self.packs.kept(|_, pack| LanguageDoc {
+            code: pack.code.code(),
+            version: String::try_from(pack.version()).unwrap_or_default(),
+        });
         // Each under its own lock, one after the other, never nested (design D3). The open pages
         // are those in force, empty while that state is not there, never the stored record. A
         // change of them or of the phases reaches every stream client with its next `info`
@@ -246,6 +261,7 @@ impl Shared {
             }),
             self.network(station_ssid.as_str()),
         )
+        .with_languages(languages.as_deref())
     }
 
     /// What the `wifi` task publishes: the station while it is up, has an address and a signal
@@ -308,7 +324,11 @@ pub type App = Router<ServicePathRouter<Api>>;
 /// Build the shared state once, before the tasks start. Call after the configuration is installed.
 /// Never inlined: the hub is built on the stack, see `config_task::load`.
 #[inline(never)]
-pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared {
+pub fn init(
+    sta: Stack<'static>,
+    ota: &'static ota::Mailbox,
+    packs: &'static pack_path::Place,
+) -> &'static Shared {
     // The revision observers of the installer resources, boxed on the heap (design D17, D19).
     revision::init();
     let names: &'static HostNames = NAMES.init(HostNames::load());
@@ -324,6 +344,7 @@ pub fn init(sta: Stack<'static>, ota: &'static ota::Mailbox) -> &'static Shared 
         sta,
         hub: events::init(),
         ota,
+        packs,
     })
 }
 
@@ -337,6 +358,10 @@ pub(crate) const HEAP_FLOOR_BYTES: usize = 32 * 1024;
 /// the other core-0 tasks cannot slip in; allocations of the radio or of core 1 can, so the floor is
 /// approximate by their size.
 pub(crate) fn try_buffer(n: usize) -> Option<HeapVec<u8>> {
+    #[cfg(feature = "test-hooks")]
+    if crate::hooks::refuses(n) {
+        return None;
+    }
     if crate::heap::free().saturating_sub(n) < HEAP_FLOOR_BYTES {
         return None;
     }
@@ -354,6 +379,10 @@ pub(crate) fn try_box_with<T, F>(args: T, make: impl FnOnce(T) -> F) -> Result<B
     let layout = Layout::new::<F>();
     if layout.size() == 0 {
         return Ok(Box::new(make(args)));
+    }
+    #[cfg(feature = "test-hooks")]
+    if crate::hooks::refuses(layout.size()) {
+        return Err(args);
     }
     if crate::heap::free().saturating_sub(layout.size()) < HEAP_FLOOR_BYTES {
         return Err(args);
@@ -400,12 +429,12 @@ async fn serve(slot: usize, stack: Stack<'static>, shared: &'static Shared, acce
         };
         // The accept first: a client that is there is served, whatever the radio did since.
         match select(socket.accept(PORT), stopped).await {
-            Either::First(Ok(())) => {}
-            Either::First(Err(e)) => {
+            select::Either::First(Ok(())) => {}
+            select::Either::First(Err(e)) => {
                 warn!("http {}: accept failed: {:?}", slot, e);
                 continue;
             }
-            Either::Second(()) => return,
+            select::Either::Second(()) => return,
         }
         conn.reopen();
         // The same socket limits as `listen_and_serve`.
@@ -559,49 +588,92 @@ async fn read_certificate<'b, R: Read>(
 // What is left of the reply buffer holds the answer of the route, or any error.
 const _: () = assert!(STATE_BUF - MAX_CERTIFICATE_BODY >= ERROR_BUF);
 
+/// A request with its connection: the head, the body not read yet, the writer.
+type Args<'f, R, W> = (Api, RequestParts<'f>, RequestBodyConnection<'f, R>, W);
+
 impl PathRouterService for Api {
-    async fn call_path_router_service<R: Read, W: ResponseWriter<Error = R::Error>>(
+    // Not an `async fn`, which would keep the arguments once more in each connection task.
+    fn call_path_router_service<R: Read, W: ResponseWriter<Error = R::Error>>(
         &self,
         _state: &(),
         _path_parameters: (),
         _path: Path<'_>,
         request: Request<'_, R>,
         response_writer: W,
-    ) -> Result<ResponseSent, W::Error> {
+    ) -> impl Future<Output = Result<ResponseSent, W::Error>> {
         let Request {
             parts,
             body_connection,
         } = request;
+        // 1. Firmware update and languages (module doc), before any buffer of `serve_here` is taken.
+        match apart((*self, parts, body_connection, response_writer)) {
+            Ok(route) => Either::First(route),
+            Err((api, parts, body, writer)) => {
+                Either::Second(OwnFrame(api.serve_here(parts, body, writer)))
+            }
+        }
+    }
+}
+
+/// The routes with a future of their own.
+fn is_apart(path: &[u8]) -> bool {
+    path == api::firmware_update::PATH
+        || path == api::firmware_update::DOWNLOAD_PATH
+        || is_language(path)
+}
+
+/// The heap future of such a route, or the request back: another path, or no memory.
+fn apart<'f, R: Read, W: ResponseWriter<Error = R::Error>>(
+    args: Args<'f, R, W>,
+) -> Result<impl Future<Output = Result<ResponseSent, W::Error>>, Args<'f, R, W>> {
+    let path = args.1.path().encoded().as_bytes();
+    if !is_apart(path) {
+        Err(args)
+    } else if path == api::firmware_update::PATH {
+        Ok(Either::First(boxed(args, upload::serve)?))
+    } else if path == api::firmware_update::DOWNLOAD_PATH {
+        Ok(Either::Second(Either::First(boxed(args, download::serve)?)))
+    } else {
+        Ok(Either::Second(Either::Second(boxed(
+            args,
+            languages::serve,
+        )?)))
+    }
+}
+
+/// Never inlined: what it builds on the stack is gone before the future is polled.
+#[inline(never)]
+fn boxed<T, F: Future>(args: T, make: impl FnOnce(T) -> F) -> Result<OwnFrame<Pin<Box<F>>>, T> {
+    Ok(OwnFrame(Box::into_pin(try_box_with(args, make)?)))
+}
+
+/// `F`, polled in a stack frame of its own. The routes of [`apart`] are then beside
+/// [`Api::serve_here`] and not under it: the handshake of a download needs the 5 KB of that frame.
+struct OwnFrame<F>(F);
+
+impl<F: Future> Future for OwnFrame<F> {
+    type Output = F::Output;
+
+    #[inline(never)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: the field is pinned with its owner: it is never moved out, and there is no `Drop`.
+        unsafe { self.map_unchecked_mut(|own| &mut own.0) }.poll(cx)
+    }
+}
+
+impl Api {
+    /// Every route that [`apart`] gives back: 503 `busy` for its own ones, after the guard.
+    async fn serve_here<R: Read, W: ResponseWriter<Error = R::Error>>(
+        self,
+        parts: RequestParts<'_>,
+        mut body_connection: RequestBodyConnection<'_, R>,
+        mut response_writer: W,
+    ) -> Result<ResponseSent, W::Error> {
         // The arrival of the request, before its body is read, on the clock of core 1: an installer
         // command has its time to leave from here (`controller_path`).
         let arrived_ms = Instant::now().as_millis();
         // Before the body too: a report is refused if settings that it depends on are stored meanwhile.
         let admitted = MQTT_READINGS.revisions();
-        // 1. Firmware update (module doc), before any buffer of this handler is taken. Each future is
-        // awaited here and not through one `dyn`: its frame is then part of this one, and a download's
-        // handshake needs the 2,900 B of stack that this saves.
-        let path = parts.path().encoded().as_bytes();
-        let upload = path == api::firmware_update::PATH;
-        let update = upload || path == api::firmware_update::DOWNLOAD_PATH;
-        let (mut body_connection, mut response_writer) = if upload {
-            let args = (*self, parts, body_connection, response_writer);
-            match try_box_with(args, |(api, parts, body, writer)| {
-                upload::serve(api, parts, body, writer)
-            }) {
-                Ok(serve) => return Box::into_pin(serve).await,
-                Err((_, _, body, writer)) => (body, writer),
-            }
-        } else if update {
-            let args = (*self, parts, body_connection, response_writer);
-            match try_box_with(args, |(api, parts, body, writer)| {
-                download::serve(api, parts, body, writer)
-            }) {
-                Ok(serve) => return Box::into_pin(serve).await,
-                Err((_, _, body, writer)) => (body, writer),
-            }
-        } else {
-            (body_connection, response_writer)
-        };
         // 2. Captive answer of the access point (task 3.2, design D3): a foreign Host on a GET or HEAD
         // outside `/api/` and `/debug/` gets a body-free 302 instead of the guard's 403. Asked before
         // any buffer is taken (the answer is static bytes) and before the guard; the station's tasks
@@ -654,7 +726,7 @@ impl PathRouterService for Api {
         } else {
             (&mut [][..], buf)
         };
-        let body = if update || (long && room.is_empty()) {
+        let body = if is_apart(path) || (long && room.is_empty()) {
             Err(ApiError::Busy)
         } else if wanted.framing_is_bad() {
             Err(ApiError::InvalidBody)
@@ -689,8 +761,8 @@ impl PathRouterService for Api {
                 )
                 .map_err(|e| error_reply(e, buf))
             }
-            // Test images: the one hook route that waits, in a box of its own like the upload, so
-            // that the stack it takes is the one an update would take (`m6-tls-client` D11). Apart
+            // Test images: the one hook route that waits, in a box of its own like the upload
+            // (`m6-tls-client` D11), but under this frame: more stack than an update takes. Apart
             // from the other routes: nothing built for them is then held across its wait, which
             // would grow every connection task.
             #[cfg(feature = "test-hooks")]
@@ -835,9 +907,7 @@ impl PathRouterService for Api {
         drop(held);
         sent
     }
-}
 
-impl Api {
     /// The network this connection task serves: the access point's tasks follow the station's in
     /// `CONNS`.
     fn interface(&self) -> Interface {
@@ -916,7 +986,7 @@ impl Api {
             Call::FactoryReset(gated) => {
                 return reset_path::factory_reset(gated, authorization, buf).await;
             }
-            // Unreachable: `call_path_router_service` takes `Ok(Call::Events)` before it calls `answer`.
+            // Unreachable: `serve_here` takes `Ok(Call::Events)` before it calls `answer`.
             Call::Events => Err(ApiError::NotFound),
         };
         reply.map(|reply| (reply, Held::none()))

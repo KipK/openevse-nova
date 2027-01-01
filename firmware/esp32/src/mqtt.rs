@@ -290,12 +290,13 @@ pub fn restart_requested() {
     TASK_WAKE.signal(());
 }
 
-/// The upload's resume token: the yield lasts while it lives (D5 step 3).
+/// The resume token of an upload or a language: the yield lasts while it lives (D5 step 3).
 pub type ResumeToken = Resume<'static>;
 
-/// The upload asks for the session's memory (D5 step 3); only the update latch holder calls it,
-/// after its proof (PIN or open page) and the hold's proof wait (change `m2-ota-not-while-charging`
-/// D9). `None` when a token already lives (not reachable under the latch). The task drops its
+/// Asks for the session's memory (D5 step 3). Called by the holder of the update latch only, after
+/// its proof (PIN or open page) and the hold's proof wait (change `m2-ota-not-while-charging` D9),
+/// and by an admitted language, in `LanguageJob::start` (change `m6-language-packs` D4). `None` when
+/// a token already lives (not reachable: an update and a language refuse each other). The task drops its
 /// session at its next `.await`; the caller then waits for [`held_bytes`] to be 0. No wake on the
 /// token's drop: a yielded task looks every [`YIELD_TICK`].
 pub fn request_yield() -> Option<ResumeToken> {

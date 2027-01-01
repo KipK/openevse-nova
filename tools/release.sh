@@ -6,7 +6,8 @@
 #   release.sh built <version> <build.log>       the build printed `help: <version>`
 #   release.sh development <image>               the image built from HEAD is the development image of HEAD
 #   release.sh publish <version> <commit> <dir>  the release page, and with it the tag
-#   release.sh site <out>                        the whole Pages site, from the releases and the test runs
+#   release.sh site <out>                        the whole Pages site, from the releases, the test runs and,
+#                                                for the languages, the version tags and the commit checked out
 # `check`, `publish` and `site` ask GitHub through `gh` (GH_TOKEN, GITHUB_REPOSITORY).
 set -euo pipefail
 export LC_ALL=C
@@ -144,7 +145,7 @@ place() { # <name> <image> <site>
 }
 
 site() {
-  local out=$1 releases v runs by_hand run sha found dev='' kept=0 json
+  local out=$1 releases tags v runs by_hand run sha found dev='' kept=0 json
   [ ! -e "$out" ] || fail "$out exists already"
   work=$(mktemp -d) # global: the trap runs after this function
   trap 'rm -rf "$work"' EXIT
@@ -171,6 +172,12 @@ site() {
     dev=${dev:-${sha:0:7}}
     kept=$((kept + 1))
   done 3<<<"$runs"
+
+  # The packs of the languages (change m6-language-packs, design D9): those of every version tag, a withdrawn
+  # version included, and those of main. A file that cannot be read stops here: the site is left as it is.
+  tags=$(git tag --list 'v*' | versions)
+  # shellcheck disable=SC2086 # one argument a tag, and a version name holds no space
+  node "$(dirname "$0")/../web-ui/scripts/locales.mjs" --pack "$work/site/lang" main $tags
 
   # A channel with nothing is left out. Beta is the highest of all versions, stable ones included.
   json=$(jq -cn --arg s "$(grep -E "$stable" <<<"$releases" | sed -n 1p)" --arg b "$(sed -n 1p <<<"$releases")" --arg d "$dev" \

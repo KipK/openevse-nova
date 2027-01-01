@@ -41,6 +41,7 @@ HOOK_ROUTES = [
     ("POST", "/debug/flash-churn", b'{"period_ms":0}'),
     ("POST", "/debug/config-delay", b'{"ms":0}'),
     ("POST", "/debug/history-hold", b'{"ms":0}'),
+    ("POST", "/debug/heap-refuse", b'{"nth":0}'),
     ("POST", "/debug/tls", TLS_BODY),
     ("POST", "/debug/update-site", b'{"address":"10.0.2.1","port":1,"authority":1}'),
     ("POST", "/debug/button", b'{"hold_ms":0}'),

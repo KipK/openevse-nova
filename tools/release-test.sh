@@ -271,7 +271,7 @@ tested_runs() { # <id:commit[:gone|none]>...: successful runs, the newest first,
   done | runs
 }
 site() { rm -rf "$tmp/site"; "$release" site "$tmp/site"; }
-tree() { (cd "$tmp/site" && find . -name '*.bin' | sed 's|^\./firmware/||; s|/nova-esp32.bin$||' | LC_ALL=C sort | paste -sd' '); }
+tree() { (cd "$tmp/site/firmware" && find . -name '*.bin' | sed 's|^\./||; s|/nova-esp32.bin$||' | LC_ALL=C sort | paste -sd' '); }
 latest() { cat "$tmp/site/latest.json"; }
 a=aaaaaaa000000000000000000000000000000000 b=bbbbbbb000000000000000000000000000000000
 c=ccccccc000000000000000000000000000000000
@@ -347,6 +347,70 @@ site_releases v1.2.0
 rm "$FAKE/assets/nova-esp32-v1.2.0.bin"
 tested_runs
 refused "release without its file" 'nova-esp32-v1.2.0.bin' site
+
+# ---- the languages of the site ----------------------------------------------------------------
+git init -q -b main "$tmp/langs"
+cd "$tmp/langs" || exit 1
+texts() { # <code> <content>
+  mkdir -p web-ui/src/locales
+  printf '%s\n' "$2" >"web-ui/src/locales/$1.json"
+}
+saved() { git add -A; git commit -qm "$1"; [ -z "${2:-}" ] || git tag "$2"; }
+packs() { (cd "$tmp/site/lang" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | paste -sd' '); }
+pack() { gzip -dc "$tmp/site/lang/$1.json.gz"; }
+
+echo x >file
+saved 'before the languages' v0.9.0
+texts en '{"a": "Title"}'
+texts fr '{"a": "Titre",  "lcd.full": "Charge finie"}'
+texts pt '{"a": "Título"}'
+saved first v1.0.0
+texts fr '{"a": "Intitulé"}'
+saved second v1.1.0-beta.1
+git tag v9.0.0-rc1 # no charger asks for it
+texts fr '{"a": "Nom"}'
+saved main
+
+site_releases v1.0.0 v1.1.0-beta.1
+tested_runs
+accepted "site with languages" site
+# v0.9.0 has no file, English has no pack, v9.0.0-rc1 is no version.
+expect "packs" "main/fr.json.gz main/pt.json.gz v1.0.0/fr.json.gz v1.0.0/pt.json.gz v1.1.0-beta.1/fr.json.gz v1.1.0-beta.1/pt.json.gz" \
+  "$(packs)"
+expect "first tag, compact, without the screen words" '{"a":"Titre"}' "$(pack v1.0.0/fr)"
+expect "second tag, its own text" '{"a":"Intitulé"}' "$(pack v1.1.0-beta.1/fr)"
+expect "main, its own text" '{"a":"Nom"}' "$(pack main/fr)"
+expect "no time in the gzip header" "00000000" "$(od -An -tx1 -j4 -N4 "$tmp/site/lang/main/fr.json.gz" | tr -d ' ')"
+expect "latest.json, byte for byte" "$(printf '{"stable":"v1.0.0","beta":"v1.1.0-beta.1"}\n' | od -An -c)" \
+  "$(od -An -c "$tmp/site/latest.json")"
+cp -r "$tmp/site/lang" "$tmp/lang-before"
+sleep 1
+accepted "site made again" site
+accepted "the same bytes again" diff -r "$tmp/lang-before" "$tmp/site/lang"
+
+site_releases v1.0.0
+accepted "beta withdrawn, tag kept" site
+expect "a withdrawn version is no longer named" '{"stable":"v1.0.0","beta":"v1.0.0"}' "$(latest)"
+accepted "its packs stay" diff -r "$tmp/lang-before" "$tmp/site/lang"
+
+git clone -q --depth 1 "file://$tmp/langs" "$tmp/shallow"
+cd "$tmp/shallow" || exit 1
+refused "shallow checkout" 'shallow checkout' site
+cd "$tmp/langs" || exit 1
+
+for broken in '{"a": ' '["Titre"]' 'null'; do
+  texts fr "$broken"
+  saved broken
+  refused "broken file $broken" 'main: web-ui/src/locales/fr.json' site
+  expect "broken file $broken: nothing to deploy" no "$([ -e "$tmp/site" ] && echo yes || echo no)"
+done
+texts fr '{"a": "Nom"}'
+saved mended
+texts fr '{'
+saved 'broken tag' v1.2.0
+texts fr '{"a": "Nom"}'
+saved 'mended again'
+refused "broken file at a tag" 'v1.2.0: web-ui/src/locales/fr.json' site
 
 [ "$status" = 0 ] && echo "release.sh: all tests pass"
 exit "$status"

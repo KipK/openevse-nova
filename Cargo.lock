@@ -817,6 +817,7 @@ dependencies = [
  "heapless 0.9.4",
  "proptest",
  "rapi",
+ "serde_json",
 ]
 
 [[package]]

@@ -16,7 +16,8 @@ if (location.protocol === 'https:') {
 
 listenForInstall();
 startTheme();
-startLang();
-mount(App, { target: document.getElementById('app')! });
-// The loading screen of index.html. After mount(): if the start fails, it stays.
-document.getElementById('boot')?.remove();
+// The loading screen of index.html stays while the language is read, and for good if the start fails.
+void startLang().then(() => {
+  mount(App, { target: document.getElementById('app')! });
+  document.getElementById('boot')?.remove();
+});

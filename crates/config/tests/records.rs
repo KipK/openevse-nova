@@ -477,7 +477,17 @@ fn a_led_setting_out_of_its_range_is_refused_by_name() {
 fn the_display_text_is_one_entry() {
     let s = decode_system(&earlier_system()).expect("readable");
     assert_eq!(s.display_text, DisplayText::Controller);
-    for (text, stored) in [(DisplayText::En, 1), (DisplayText::Fr, 2)] {
+    // 1 and 2 are those of earlier images, 3 to 8 are `m6-language-packs` D11.
+    for (text, stored) in [
+        (DisplayText::En, 1),
+        (DisplayText::Fr, 2),
+        (DisplayText::Es, 3),
+        (DisplayText::De, 4),
+        (DisplayText::Cs, 5),
+        (DisplayText::Nl, 6),
+        (DisplayText::It, 7),
+        (DisplayText::Pt, 8),
+    ] {
         let s = SystemConfig {
             display_text: text,
             ..s.clone()
@@ -543,11 +553,11 @@ fn the_two_wake_options_are_one_entry() {
     }
 }
 
-/// Spec `config` "Language of a newer image".
+/// Spec `config` "Language of a newer image". An earlier image does the same with 3 to 8.
 #[test]
 fn scenario_language_of_a_newer_image() {
     let earlier = decode_system(&earlier_system()).expect("readable");
-    for value in [0, 3, 255] {
+    for value in [0, 9, 255] {
         let bytes = with_entries(&earlier_system(), &entry(6, &[value]));
         assert_eq!(decode_system(&bytes).as_ref(), Ok(&earlier), "{value}");
     }

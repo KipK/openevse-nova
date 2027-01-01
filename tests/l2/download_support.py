@@ -20,6 +20,7 @@ import socket
 import ssl
 import threading
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -39,8 +40,8 @@ HOST = "kipk.github.io"
 ROUTE = "/api/v1/installer/firmware/download"
 JSON = {"Content-Type": "application/json"}
 VERSION_AT, VERSION_LEN = 48, 32  # the `version` field of `esp_app_desc_t`, in the file
-REQUEST = re.compile(rb"GET /openevse-nova/firmware/(v[\d.]+)/nova-(esp32|esp32s3)\.bin HTTP/1\.1\r\nHost: ([^\r]+)\r\n"
-                     rb"Range: bytes=(\d+)-(\d+)\r\n\r\n")
+RANGE = rb" HTTP/1\.1\r\nHost: (?P<host>[^\r]+)\r\nRange: bytes=(?P<first>\d+)-(?P<last>\d+)\r\n\r\n"
+REQUEST = re.compile(rb"GET /openevse-nova/firmware/(v[\d.]+)/nova-(esp32|esp32s3)\.bin" + RANGE)
 SNTP_PORT = int(os.environ.get("NOVA_L2_SNTP_PORT", "12123"))
 HEAP_NOISE = 512  # of `test_tls_client.py`; the smallest block of a download is over three times this
 OFF_STORED_S = 5  # `firmware-update`, "Off during a held update with a starved cache"
@@ -87,17 +88,23 @@ def after_mqtt(text: str, what: str) -> int:
     return times(text, what)[0] - times(text, "mqtt: yielded$")[0]
 
 
-def headers(first: int, data: bytes, total: int) -> bytes:
+def headers(first: int, data: bytes, total: int, etag: str = "") -> bytes:
     """Of the answer of Pages to a range. They are longer than what matters in them."""
+    tag = f'ETag: "{etag}"\r\n' if etag else ""
     return (f"HTTP/1.1 206 Partial Content\r\nServer: GitHub.com\r\nContent-Length: {len(data)}\r\n"
-            f"content-range: bytes {first}-{first + len(data) - 1}/{total}\r\n"
+            f"content-range: bytes {first}-{first + len(data) - 1}/{total}\r\n{tag}"
             f"X-Padding: {'p' * 600}\r\n\r\n").encode()
+
+
+def etag_of(file: bytes) -> str:
+    """One for one content, as Pages gives it."""
+    return f"{zlib.crc32(file):08x}"
 
 
 def pages(tls, first: int, last: int, image: bytes) -> None:
     """The answer of Pages: the headers in a record of their own."""
     data = image[first:last + 1]
-    tls.sendall(headers(first, data, len(image)))
+    tls.sendall(headers(first, data, len(image), etag_of(image)))
     tls.sendall(data)
 
 
@@ -110,7 +117,11 @@ class UpdateSite(Server):
     `hello_s`: how long each range, each handshake takes. `false`: the certificate is for another name. `mute`: the next
     connections get no answer at all. `hellos`: how many ClientHello came.
 
+    `request`: what the charger may ask for, the key of `images` in its first group.
+
     `authority`: under that of P-384 the unit has the most to compute, three signatures and a proof."""
+
+    request = REQUEST
 
     def __init__(self, images: dict[str, bytes], directory: Path, authority: int = RSA_ROOT):
         issuer, self.authority = Issuer(directory), authority
@@ -150,12 +161,12 @@ class UpdateSite(Server):
                 if not chunk:
                     return
                 pending += chunk
-            request = REQUEST.fullmatch(pending)
-            if not request or request[3].decode() != HOST:
+            request = self.request.fullmatch(pending)
+            if not request or request['host'].decode() != HOST:
                 self.wrong.append(pending)
                 return
             pending = b""
-            version, first, last = request[1], int(request[4]), int(request[5])
+            version, first, last = request[1], int(request['first']), int(request['last'])
             self.ranges.append((first, connection))
             time.sleep(self.range_s)
             image = self.images.get(version.decode())
@@ -167,7 +178,7 @@ class UpdateSite(Server):
             elif cut := next((at for at in self.cuts if first <= at <= last), None):
                 self.cuts.remove(cut)
                 data = image[first:last + 1]
-                tls.sendall(headers(first, data, len(image)) + data[:len(data) // 2])
+                tls.sendall(headers(first, data, len(image), etag_of(image)) + data[:len(data) // 2])
                 os.close(tls.detach())  # without a word of TLS
                 return
             elif self.answer(tls, first, last, image) is False:

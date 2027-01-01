@@ -12,8 +12,11 @@ const joinedInfo = { ...apInfo, network: { ...apInfo.network, station, join: { j
 const token = '0123456789abcdef0123456789abcdef';
 const password = 'nova-setup42';
 
+/** `keeps`: the languages in `info`, when the test is about the offer. `atHome`: on the home network, setup network off. */
+type Options = { path?: string; keeps?: string[]; atHome?: boolean };
+
 async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_uncommissioned' | 'claimed_uncommissioned_link_down',
-  refused = false, joined = false) {
+  refused = false, joined = false, options: Options = {}) {
   const requests: string[] = [];
   page.on('request', request => requests.push(request.url()));
   const writes: string[] = [];
@@ -21,7 +24,9 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
   let publish = () => {};
   let publishInfo = () => {};
   let netInfo = joined ? joinedInfo : apInfo;
-  let ssid = joined ? 'Maison' : '';
+  if (options.atHome) netInfo = { ...joinedInfo, network: { ...joinedInfo.network, access_point: null, join: null } };
+  const told = () => options.keeps ? { ...netInfo, languages: options.keeps.map(code => ({ code, version: info.build })) } : netInfo;
+  let ssid = joined || options.atHome ? 'Maison' : '';
   const follow: string[] = [];
   const answer = { home: false };
   const unexpected: string[] = [];
@@ -33,7 +38,7 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
       return;
     }
     publish = () => ws.send(JSON.stringify({ type: 'state', state: snapshot }));
-    publishInfo = () => ws.send(JSON.stringify({ type: 'info', info: netInfo }));
+    publishInfo = () => ws.send(JSON.stringify({ type: 'info', info: told() }));
     publish();
     publishInfo();
   });
@@ -63,8 +68,11 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
         return route.fulfill({ path: new URL('app.js', assets).pathname, contentType: 'text/javascript' });
       case 'GET /api/v1/state':
         return route.fulfill({ json: snapshot });
+      case 'GET /api/v1/languages/fr':
+        if (options.keeps && !options.keeps.includes('fr')) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } });
+        return route.fulfill({ path: new URL('../src/locales/fr.json', import.meta.url).pathname, contentType: 'application/json' });
       case 'GET /api/v1/info':
-        return route.fulfill({ json: netInfo });
+        return route.fulfill({ json: told() });
       case 'POST /api/v1/auth/pin':
         expect(request.postDataJSON()).toEqual({ new_pin: password });
         writes.push(action);
@@ -116,7 +124,7 @@ async function prepare(page: Page, initial: 'unclaimed' | 'charging' | 'claimed_
         await route.abort();
     }
   });
-  await page.goto(origin);
+  await page.goto(origin + (options.path ?? '/'));
   return { requests, writes, unexpected, follow, answer };
 }
 
@@ -226,6 +234,64 @@ for (const [width, height] of [[390, 844], [1280, 720]] as const) {
     });
   }
 }
+
+test.describe('a browser in French, on a charger without any language', () => {
+  test.use({ locale: 'fr-FR' });
+  const offer = (page: Page) => page.getByRole('button', { name: 'Français', exact: true });
+
+  test('has the first setup in English, captive window included, then the offer at the home address', async ({ page, context }) => {
+    await page.clock.install();
+    const { writes, unexpected } = await prepare(page, 'unclaimed', false, false, { path: '/?portal', keeps: [] });
+    const next = async (name: string | RegExp) => {
+      const button = page.getByRole('button', { name, exact: typeof name === 'string' });
+      await expect(button).toBeVisible();
+      await expect(offer(page)).toHaveCount(0);
+      await button.click();
+    };
+    await next('Continue here');
+    await next('Start setup');
+    await page.getByLabel('New password', { exact: true }).fill(password);
+    await page.getByLabel('Confirm new password', { exact: true }).fill(password);
+    await next('Create installer password');
+    await next('Skip this step');
+    await page.getByRole('slider', { name: 'Maximum current of the circuit' }).fill('10');
+    await page.getByRole('checkbox').check();
+    await next('Save');
+    await next('Scan');
+    await next(/Maison/);
+    await page.getByLabel('Wi-Fi password', { exact: true }).fill('network-password');
+    await next('Connect');
+    await next('Finish: switch off the setup network and open Nova on my network');
+    // The phone does not come back to the home network.
+    await expect(page.getByText('Restarting…')).toBeVisible();
+    await page.clock.runFor(61_000);
+    await expect(page.locator('[data-warning]')).toContainText(`${home}/`);
+    await expect(page.locator('[data-warning]')).toContainText(`${info.hostname}.local`);
+    await expect(offer(page)).toHaveCount(0);
+    expect(writes.at(-1)).toBe('POST /api/v1/installer/restart');
+    expect(unexpected).toEqual([]);
+
+    const later = await context.newPage();
+    await prepare(later, 'charging', false, false, { atHome: true, keeps: [] });
+    await expect(offer(later)).toBeVisible();
+    await expect(later.getByRole('button', { name: 'English', exact: true })).toBeVisible();
+    const title = later.getByRole('heading', { level: 1 });
+    expect((await offer(later).boundingBox())!.y).toBeLessThan((await title.boundingBox())!.y);
+  });
+
+  test('has the offer above a step continued on the home network, which can be done as it is', async ({ page }) => {
+    const { writes } = await prepare(page, 'claimed_uncommissioned', false, false, { atHome: true, keeps: [] });
+    await page.getByLabel('Installer password', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    const current = page.getByRole('slider', { name: 'Maximum current of the circuit' });
+    await expect(offer(page)).toBeVisible();
+    expect((await offer(page).boundingBox())!.y).toBeLessThan((await current.boundingBox())!.y);
+    await current.fill('10');
+    await page.getByRole('checkbox').check();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => writes).toContain('PUT /api/v1/installer/limits');
+  });
+});
 
 test('the end page follows Nova only once its new address answers (I12)', async ({ page }) => {
   const { writes, unexpected, follow, answer } = await prepare(page, 'charging', false, true);

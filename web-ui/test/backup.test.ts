@@ -328,7 +328,7 @@ describe('on Firmware', () => {
     for (const lang of ['en', 'fr'] as const) {
       setLang(lang);
       await choose(fileOf(file => { file.circuit.max_current_ma = 16000; }));
-      expect(text()).toContain(locales[lang]['backup.circuit']);
+      expect(text()).toContain(locales[lang]!['backup.circuit']);
     }
     expect(writes()).toEqual([]);
   });

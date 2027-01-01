@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
 import { extractFixtures } from '../scripts/fixtures-lib.mjs';
 
@@ -123,6 +126,58 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.locator(boot)).toHaveCount(0);
   });
 }
+
+test('a browser in French sees no text before French is there', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, locale: 'fr-FR' });
+  try {
+    await fakeApi(page);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('/api/v1/languages/fr', async route => {
+      await held;
+      await route.continue();
+    });
+    const asked = page.waitForRequest('**/api/v1/languages/fr');
+    await page.goto('/');
+    await asked;
+    await expect(page.locator(boot)).toBeVisible();
+    await expect(page.locator('#app')).toBeEmpty();
+    release();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
+    await expect(page.getByRole('link', { name: 'Réglages' })).toBeVisible();
+    await expect(page.locator(boot)).toHaveCount(0);
+  } finally {
+    await page.close();
+  }
+});
+
+// A real server: the browser itself must fail to decompress what it receives.
+test('a cut pack leaves the page in English', async ({ page, baseURL }) => {
+  const pack = gzipSync(readFileSync(new URL('../src/locales/fr.json', import.meta.url)));
+  let sent = 0;
+  const unit = createServer(async (request, response) => {
+    if (request.url === '/api/v1/languages/fr') {
+      sent++;
+      response.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+      return response.end(pack.subarray(0, pack.length / 2));
+    }
+    const asset = await fetch(baseURL + request.url!);
+    response.writeHead(asset.status, { 'content-type': asset.headers.get('content-type') ?? '' });
+    response.end(Buffer.from(await asset.arrayBuffer()));
+  });
+  await new Promise<void>(resolve => unit.listen(0, '127.0.0.1', resolve));
+  try {
+    await page.addInitScript(() => localStorage.setItem('nova.lang', 'fr'));
+    await page.routeWebSocket(/.*/, ws => ws.close());
+    await page.goto(`http://127.0.0.1:${(unit.address() as AddressInfo).port}/`);
+    await expect(page.getByText('Waiting for charger data')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    expect(sent).toBe(1);
+  } finally {
+    unit.closeAllConnections();
+    unit.close();
+  }
+});
 
 test('an unreachable charger shows the application, not the loading screen (INV1)', async ({ page }) => {
   await page.route('/api/v1/**', route => route.abort());

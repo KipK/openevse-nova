@@ -5,7 +5,7 @@
   import PageLink from './PageLink.svelte';
   import SheddingStatus from './SheddingStatus.svelte';
   import type { Topic } from './lib/help';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { getLocale, t } from './lib/i18n.svelte';
   import { hasSource, mqttMissing } from './lib/mqtt';
   import { createOptionForm } from './lib/option-form.svelte';
   import { neededInputs, toForm, type SheddingForm } from './lib/shedding';
@@ -47,7 +47,7 @@
     if (field === 'enabled') return t(value ? 'shedding.on' : 'shedding.off');
     if (field === 'fallback') return t('shedding.fallback_' + value);
     // A stored value is given whole, not to a tenth.
-    return value.toLocaleString(getLang());
+    return value.toLocaleString(getLocale());
   }
 </script>
 

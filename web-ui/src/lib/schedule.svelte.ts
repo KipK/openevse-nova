@@ -1,7 +1,7 @@
 /** Mode Scheduled of the Nova v1 API: the schedule resource, the `schedule` object of the state and what to say of it. */
 import { ApiError } from './api';
 import type { createConnection, State } from './connection.svelte';
-import { getLang, t } from './i18n.svelte';
+import { getLocale, t } from './i18n.svelte';
 import { sunDecides } from './solar';
 import type { Zone } from './zone';
 
@@ -35,7 +35,7 @@ export function clockText(minute: number): string {
 
 /** The name of a day, 1 being Monday. */
 export function dayName(day: number, weekday: 'long' | 'short' = 'long'): string {
-  return new Intl.DateTimeFormat(getLang(), { weekday, timeZone: 'UTC' }).format(Date.UTC(2024, 0, day));
+  return new Intl.DateTimeFormat(getLocale(), { weekday, timeZone: 'UTC' }).format(Date.UTC(2024, 0, day));
 }
 
 /** The day of a minute counted from a Monday. */

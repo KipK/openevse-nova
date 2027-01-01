@@ -10,7 +10,8 @@
 
 use core::ops::Range;
 
-use crate::{CertificateArea, CERTIFICATE_SECTOR, FLASH_SECTOR};
+use crate::packs::PACKS_FIRST_SECTOR;
+use crate::{CertificateArea, PackArea, CERTIFICATE_SECTOR, FLASH_SECTOR};
 
 /// Flash offset of the partition table.
 pub const PARTITION_TABLE_OFFSET: u32 = 0x8000;
@@ -258,6 +259,17 @@ pub fn find_certificate_sector(table: &[u8], flash_size: u32) -> Option<Certific
         at..at + FLASH_SECTOR as u32
     })
     .map(CertificateArea)
+}
+
+/// The sectors of the language packs: 2 to 29 of the `spiffs` partition, between the history and
+/// the certificate. The partition has one sector after the certificate's at least, or the last
+/// place would hold the flash-churn hook's. Checks: `find_in_spiffs`.
+pub fn find_pack_area(table: &[u8], flash_size: u32) -> Option<PackArea> {
+    find_in_spiffs(table, flash_size, CERTIFICATE_SECTOR + 1, |start, _| {
+        let sector = FLASH_SECTOR as u32;
+        start + PACKS_FIRST_SECTOR * sector..start + CERTIFICATE_SECTOR * sector
+    })
+    .map(PackArea)
 }
 
 /// Test images only (flash-churn hook, change `m1-firmware-integration` task 5.2): the flash offset

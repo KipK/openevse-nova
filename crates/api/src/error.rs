@@ -170,6 +170,8 @@ pub enum ApiError {
     /// 409: settings that an input report depends on were stored since the request began
     /// (`m3-http-inputs`).
     InputsChanged,
+    /// 409: three languages are kept and another one is asked for (`m6-language-packs`).
+    LanguagesFull,
 }
 
 impl ApiError {
@@ -218,7 +220,8 @@ impl ApiError {
             | Self::ListFull
             | Self::ScanRunning
             | Self::SettingsUnreadable
-            | Self::InputsChanged => 409,
+            | Self::InputsChanged
+            | Self::LanguagesFull => 409,
             Self::CommandRefused(r) => r.status(),
             Self::TextsTooLong { .. }
             | Self::LimitOutOfRange { .. }
@@ -314,6 +317,7 @@ impl ApiError {
             ScanRunning => "scan_running",
             SettingsUnreadable => "settings_unreadable",
             InputsChanged => "inputs_changed",
+            LanguagesFull => "languages_full",
         })
     }
 

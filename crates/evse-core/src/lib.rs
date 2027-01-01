@@ -17,6 +17,8 @@
 //! [`grid`] picks the effective grid voltage: the last usable live reading, else the nominal one
 //! (change `m2-grid-voltage`, design D1).
 //!
+//! [`language`] is the codes of the page's language packs (change `m6-language-packs`).
+//!
 //! [`shedding`] holds the load shedding settings (change `m2-load-shedding`).
 //!
 //! [`solar`] sizes the charge on spare solar power (change `m2-solar-divert`).
@@ -38,6 +40,7 @@ pub mod charger;
 pub mod constraints;
 pub mod energy;
 pub mod grid;
+pub mod language;
 pub mod measurement;
 pub mod schedule;
 pub mod screen;

@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { formatNumber, formatTime, getLang, locales, setLang, startLang, t, translate } from '../src/lib/i18n.svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatNumber, formatTime, getLang, getLocale, locales, setLang, startLang, t, translate } from '../src/lib/i18n.svelte';
 import en from '../src/locales/en.json';
 import fr from '../src/locales/fr.json';
+import { installFakeApi, json, networkError, silence, text, type Reply } from './fake';
 
 const LANGS = ['en', 'fr'] as const;
 const PLURAL = /\.(one|other)$/;
@@ -75,9 +76,9 @@ describe('t', () => {
   describe.each(bases)('plural key %s', (base) => {
     it.each(LANGS)('renders at 0, 1 and 2 in %s', (lang) => {
       const [zero, one, two] = [0, 1, 2].map((count) => translate(lang, base, { count }));
-      expect(zero).toBe(lang === 'fr' ? locales.fr[`${base}.one`]!.replace('{count}', '0') : locales.en[`${base}.other`]!.replace('{count}', '0'));
-      expect(one).toBe(locales[lang][`${base}.one`]!.replace('{count}', '1'));
-      expect(two).toBe(locales[lang][`${base}.other`]!.replace('{count}', '2'));
+      expect(zero).toBe(lang === 'fr' ? locales.fr![`${base}.one`]!.replace('{count}', '0') : locales.en[`${base}.other`]!.replace('{count}', '0'));
+      expect(one).toBe(locales[lang]![`${base}.one`]!.replace('{count}', '1'));
+      expect(two).toBe(locales[lang]![`${base}.other`]!.replace('{count}', '2'));
       for (const text of [zero, one, two]) expect(text).not.toMatch(/[{}]|\.one|\.other/);
     });
   });
@@ -100,7 +101,7 @@ describe('language choice', () => {
     setNavigatorLanguage('fr-CA');
     startLang();
     expect(getLang()).toBe('fr');
-    setNavigatorLanguage('de');
+    setNavigatorLanguage('sv-SE');
     startLang();
     expect(getLang()).toBe('en');
   });
@@ -121,6 +122,84 @@ describe('language choice', () => {
     expect(t('app.loading')).toBe('Chargement…');
     expect(localStorage.getItem('nova.lang')).toBe('fr');
     setLang('en');
+  });
+});
+
+describe('a language read from Nova', () => {
+  const path = (code: string) => `/api/v1/languages/${code}`;
+  async function start(code: 'nl' | 'cs' | 'pt', reply: Reply) {
+    const fake = installFakeApi();
+    fake.http.on('GET', path(code), reply);
+    localStorage.setItem('nova.lang', code);
+    await startLang();
+    expect(fake.http.sent('GET', path(code))).toHaveLength(1);
+    fake.uninstall();
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const code of ['nl', 'cs', 'pt'] as const) delete locales[code];
+  });
+
+  it('is shown once its texts are there, for a browser that never chose', async () => {
+    const fake = installFakeApi();
+    fake.http.on('GET', path('nl'), json(200, { 'app.loading': 'Laden…' }));
+    setNavigatorLanguage('nl-BE');
+    const started = startLang();
+    expect(getLang()).toBe('en');
+    await started;
+    expect([getLang(), document.documentElement.lang, t('app.loading')]).toEqual(['nl', 'nl', 'Laden…']);
+    expect(localStorage.getItem('nova.lang')).toBeNull();
+    fake.uninstall();
+  });
+
+  it.each<[string, Reply]>([
+    ['Nova does not keep it', json(404, { error: { code: 'not_found' } })],
+    ['the request fails', networkError()],
+    ['the answer is not JSON', text(200, '<!DOCTYPE html>')],
+    ['the answer is a list', json(200, ['Laden…'])],
+    ['the answer is a number', json(200, 7)],
+    ['the answer is null', json(200, null)],
+    ['no text of the answer is known', json(200, { 'no.such': 'x', 'app.loading': 3 })],
+  ])('leaves the page in English when %s, and the choice stored', async (_, reply) => {
+    await start('nl', reply);
+    expect([getLang(), document.documentElement.lang, t('app.loading')]).toEqual(['en', 'en', 'Loading…']);
+    expect(localStorage.getItem('nova.lang')).toBe('nl');
+  });
+
+  it('is given up after 3 s', async () => {
+    vi.useFakeTimers();
+    const fake = installFakeApi();
+    fake.http.on('GET', path('nl'), silence());
+    localStorage.setItem('nova.lang', 'nl');
+    let ended = false;
+    void startLang().then(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ended).toBe(true);
+    expect(getLang()).toBe('en');
+    fake.uninstall();
+  });
+
+  it('shows English where the placeholders differ, and markup as characters', async () => {
+    locales.en['test.max'] = 'Max {current} A';
+    await start('nl', json(200, { 'test.max': 'Max {amps} A', 'app.loading': '<b>Laden</b>' }));
+    expect(t('test.max', { current: 16 })).toBe('Max 16 A');
+    expect(t('app.loading')).toBe('<b>Laden</b>');
+    delete locales.en['test.max'];
+  });
+
+  it('keeps the plural forms that English lacks', async () => {
+    await start('cs', json(200, { 'scan.networks.one': '{count} síť', 'scan.networks.few': '{count} sítě', 'scan.networks.other': '{count} sítí' }));
+    expect([1, 2, 5].map(count => t('scan.networks', { count }))).toEqual(['1 síť', '2 sítě', '5 sítí']);
+  });
+
+  it('is the Portuguese of Portugal for Intl', async () => {
+    await start('pt', json(200, { 'scan.networks.one': '{count} rede', 'scan.networks.other': '{count} redes' }));
+    expect([getLang(), getLocale(), document.documentElement.lang]).toEqual(['pt', 'pt-PT', 'pt-PT']);
+    // 0 is singular in Brazil only.
+    expect(t('scan.networks', { count: 0 })).toBe('0 redes');
   });
 });
 

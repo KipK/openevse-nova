@@ -6,8 +6,10 @@
   import Icon from './Icon.svelte';
   import { groups, icons } from './lib/pages';
   import { installWay, promptInstall } from './lib/install.svelte';
-  import { t, getLang, setLang, formatNumber } from './lib/i18n.svelte';
-  import type { Lang, ThemeChoice } from './lib/prefs';
+  import { t, getChoice, getLang, languageName, setLang, formatNumber } from './lib/i18n.svelte';
+  import { chooseLanguage, downloading, languageRequest, removeLanguage } from './lib/languages.svelte';
+  import LanguageStatus from './LanguageStatus.svelte';
+  import { languages, type Lang, type ThemeChoice } from './lib/prefs';
   import { getTheme, setTheme } from './lib/theme';
 
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
@@ -39,7 +41,28 @@
   const partitions = ['nvs', 'otadata', 'app', 'other'] as const;
 
   const themes = ['auto', 'light', 'dark'] as const;
-  const languages = ['en', 'fr'] as const;
+  const kept = $derived(languages.filter(code => connection.info?.languages?.some(language => language.code === code)));
+  const running = $derived(downloading());
+  let languageSelect: HTMLSelectElement;
+  let removal = $state<string>();
+
+  function pick(select: HTMLSelectElement) {
+    // Not `disabled`, which would take the focus away: a choice made during a download is undone.
+    if (running) return void (select.value = languageRequest()!.code);
+    const code = select.value as Lang;
+    removal = undefined;
+    void chooseLanguage(code, kept.includes(code));
+  }
+
+  async function remove(code: Lang) {
+    removal = await removeLanguage(code);
+    if (removal) return;
+    // Chosen here and no longer kept: English, without an offer to add it again.
+    if (code === getLang() || code === getChoice()) setLang('en');
+    // Its button goes with Nova's next `info`, and would take the focus with it.
+    languageSelect.focus();
+  }
+
   let theme = $state(getTheme());
 </script>
 
@@ -51,12 +74,17 @@
     <h2>{t('nav.preferences')}</h2>
     <div>
       <label>{t('nav.language')}
-        <select value={getLang()} onchange={event => setLang(event.currentTarget.value as Lang)}>
+        <select bind:this={languageSelect} value={running ? languageRequest()!.code : getLang()} aria-disabled={running} onchange={event => pick(event.currentTarget)}>
           {#each languages as code (code)}
-            <option value={code} lang={code}>{t('nav.' + code)}</option>
+            <option value={code} lang={code}>{languageName(code)}</option>
           {/each}
         </select>
       </label>
+      <LanguageStatus />
+      {#if removal}<p role="alert">{t(removal)}</p>{/if}
+      {#each kept as code (code)}
+        <button type="button" disabled={running} onclick={() => remove(code)}>{t('lang.remove', { name: languageName(code) })}</button>
+      {/each}
       <label>{t('nav.theme')}
         <select bind:this={themeSelect} value={theme} onchange={event => { theme = event.currentTarget.value as ThemeChoice; setTheme(theme); }}>
           {#each themes as choice (choice)}
@@ -65,7 +93,7 @@
         </select>
       </label>
       {#if install}
-        <button class="install" type="button" aria-haspopup={install === 'apple' ? 'dialog' : undefined}
+        <button type="button" aria-haspopup={install === 'apple' ? 'dialog' : undefined}
           onclick={event => installPage(event.currentTarget)}>{t('install.button')}</button>
       {/if}
     </div>
@@ -120,7 +148,8 @@
 <style>
   button { font: inherit; font-weight: 650; color: var(--ink); background: var(--paper); border: 1px solid var(--linestrong); border-radius: var(--radius); min-height: var(--target); padding: 0 16px; cursor: pointer; }
   details button { margin: 16px; }
-  .install { margin: 8px 16px; }
+  section button { margin: 8px 16px; }
+  p { margin: 0; padding: 6px 16px; }
   dialog { box-sizing: border-box; width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: var(--bg); color: var(--ink); }
   dialog[open] { display: flex; flex-direction: column; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--paper); border-bottom: 1px solid var(--line); }
@@ -141,6 +170,7 @@
   [role='img'] + :global(svg:last-child) { margin-left: 0; }
   a + a, label + label { border-top: 1px solid var(--line); }
   a:hover { text-decoration: underline; text-underline-offset: .2em; }
+  select[aria-disabled='true'] { color: var(--muted); }
   select { font: inherit; color: var(--ink); background: var(--paper); text-align: right; min-height: var(--target); margin-left: auto; border: 0; font-weight: 500; }
   .status { background: var(--lime); color: var(--limeink); border-radius: var(--radius); min-height: 62px; font-weight: 800; font-size: 1.18rem; letter-spacing: -.025em; }
   .status :global(svg:first-child) { width: 30px; height: 30px; }

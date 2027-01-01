@@ -2,7 +2,7 @@
   import InstallerForm, { saveButton } from './InstallerForm.svelte';
   import Help from './Help.svelte';
   import { voltageSource } from './lib/health';
-  import { getLang, t } from './lib/i18n.svelte';
+  import { getLocale, t } from './lib/i18n.svelte';
   import { installerWriteError, type createSystem } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
@@ -13,7 +13,7 @@
   } = $props();
   const disabled = $derived(!connection.health.installerActions || system.saving || !system.stored);
   const measuredVolts = $derived(voltageSource(connection.latest?.measurements) === 'measured' && connection.latest?.measurements.voltage_mv
-    ? new Intl.NumberFormat(getLang(), { maximumFractionDigits: 0 }).format(connection.latest.measurements.voltage_mv.value / 1000) : null);
+    ? new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 0 }).format(connection.latest.measurements.voltage_mv.value / 1000) : null);
   const hostLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   const timeServerLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
   const reserved = ['localhost', 'localhost.localdomain', 'localhost4', 'localhost6', 'ip6-localhost', 'ip6-loopback', 'local'];

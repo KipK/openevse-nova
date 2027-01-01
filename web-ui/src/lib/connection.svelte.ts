@@ -83,6 +83,8 @@ export interface Info {
   hostname: string;
   firmware_version: string;
   device_id: string;
+  /** The languages kept, each with the build that stored it. Absent while Nova still reads them after a start. */
+  languages?: { code: string; version: string }[];
   /** The settings pages that need no session now. */
   open_pages: string[];
   /** Null until the installer chose it. */

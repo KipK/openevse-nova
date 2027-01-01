@@ -14,12 +14,15 @@
 //!
 //! Only whole ranges go to the image: a range that is cut leaves nothing to undo. A client that leaves
 //! changes nothing, the update goes on.
+//!
+//! A language is fetched from the same site (`languages.rs`), in one try and without what is an
+//! update's: [`find`], [`join`], [`secure`] and [`receive`] serve both, under the [`Watch`] of each.
 
 use embassy_futures::select::{Either, select};
 use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::{IpEndpoint, Stack};
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer};
 use log::info;
 use picoserve::ResponseSent;
 use picoserve::io::Read;
@@ -33,18 +36,20 @@ use api::firmware_update::{ACCEPTED_BUF, ContentLength, admit_download};
 use api::render::Reply;
 use tls_client::{LETS_ENCRYPT, TlsConnection, TlsError, Trust, TrustAnchor};
 
-use super::upload::{Image, Ready, Written, admission, answer, now_ms, ready, request_of, switch};
-use super::{Api, Wanted, read_body};
+use super::upload::{
+    Image, Ready, UPLOAD, Written, admission, answer, now_ms, ready, request_of, switch,
+};
+use super::{Api, Args, Wanted, read_body};
 use crate::reset_path::Held;
 use crate::shared::SLOTS;
-use crate::tls::{self, Memory, Paced, Records};
+use crate::tls::{self, Connection, Memory, Paced, Records};
 use crate::{net, restart, sntp};
 
 /// The longest waits for the name and for the connection. Those of TLS are in `tls.rs`.
 const NAME_MAX: Duration = Duration::from_secs(10);
 const CONNECT_MAX: Duration = Duration::from_secs(10);
-/// How often a wait of the network looks for a restart.
-const RESTART_POLL: Duration = Duration::from_millis(250);
+/// How often a wait looks for what ends the download.
+const WATCH_POLL: Duration = Duration::from_millis(250);
 
 #[cfg(feature = "esp32")]
 const CHIP: Chip = Chip::Esp32;
@@ -53,14 +58,11 @@ const CHIP: Chip = Chip::Esp32s3;
 
 /// The request, answered.
 pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
-    api: Api,
-    parts: RequestParts<'_>,
-    mut body: RequestBodyConnection<'_, R>,
-    response_writer: W,
+    (api, parts, mut body, response_writer): Args<'_, R, W>,
 ) -> Result<ResponseSent, W::Error> {
     let mut buf = [0u8; ACCEPTED_BUF];
     let result = download(api, &parts, &mut body, &mut buf).await;
-    answer(api, body, response_writer, result, &mut buf).await
+    answer(api, body, response_writer, UPLOAD, result, &mut buf).await
 }
 
 /// Admission, download and switch; the 202 rendered into `buf` with its restart token.
@@ -177,28 +179,32 @@ impl Site<'_> {
         ready: &Ready,
         image: &mut Image,
     ) -> Result<(), End> {
-        // Without an answer in time the name is not found either.
-        let (address, authorities) = self
-            .within(NAME_MAX, address(self.stack))
-            .await
-            .map_err(|_| DownloadFailure::Dns)??;
-        self.within(CONNECT_MAX, socket.connect(address))
-            .await?
-            .map_err(|_| DownloadFailure::Tcp)?;
+        let (address, authorities) = find(&|| self.watch(), self.stack).await?;
+        join(&|| self.watch(), address, socket).await?;
         let mut connection = tls::connection(socket, records);
-        let trust = Trust {
-            authorities,
-            certificate: None,
-        };
-        self.within(tls::HANDSHAKE_MAX, connection.handshake(HOST, trust))
-            .await?
-            .map_err(refusal)?;
+        secure(&|| self.watch(), &mut connection, authorities)
+            .await
+            .map_err(|error| match error {
+                // Another try may find it.
+                ApiError::DownloadFailed {
+                    reason: DownloadFailure::Memory,
+                } => ApiError::Busy,
+                other => other,
+            })?;
         while !image.complete() {
             // Always `Ask`, with a connection open.
             self.attempts.next(&now(self.stack)).map_err(End::Update)?;
             let range = image.next_range();
             let sector = image.sector().map_err(End::Update)?;
-            let answer = self.range(&mut connection.tls, range, sector).await?;
+            let request = range.request(self.version, CHIP);
+            let answer = receive(
+                &|| self.watch(),
+                &mut connection.tls,
+                &request,
+                sector,
+                &mut |sector, received| range.answer(sector, received),
+            )
+            .await?;
             self.attempts.received();
             self.keep(range, answer, ready, image)
                 .await
@@ -221,73 +227,141 @@ impl Site<'_> {
         image.got(answer.len, ready, Some(self.version)).await
     }
 
-    /// Asks for one range and receives the whole of it at the front of `sector`.
-    async fn range(
-        &self,
-        tls: &mut TlsConnection<'_, Paced<'_, '_>>,
-        range: Range,
-        sector: &mut [u8],
-    ) -> Result<Answer, ApiError> {
-        let request = range.request(self.version, CHIP);
-        let send = async {
-            let mut left = request.as_slice();
-            while !left.is_empty() {
-                let sent = tls.write(left).await?;
-                left = left.get(sent..).unwrap_or_default();
-            }
-            tls.flush().await
-        };
-        self.within(tls::WRITE_MAX, send).await?.map_err(lost)?;
-        let mut received = 0;
-        let answer = loop {
-            received += self.read(tls, sector.get_mut(received..)).await?;
-            if let Some(answer) = range.answer(sector, received)? {
-                break answer;
-            }
-        };
-        received = answer.received;
-        while received < answer.len {
-            received += self.read(tls, sector.get_mut(received..answer.len)).await?;
+    /// A restart or a factory reset ends the update too.
+    fn watch(&self) -> Result<u64, ApiError> {
+        if restarts() {
+            return Err(ApiError::Busy);
         }
-        Ok(answer)
-    }
-
-    /// At least one byte, at the front of `room`.
-    async fn read(
-        &self,
-        tls: &mut TlsConnection<'_, Paced<'_, '_>>,
-        room: Option<&mut [u8]>,
-    ) -> Result<usize, ApiError> {
-        let room = room.ok_or(DownloadFailure::Http)?;
-        self.within(tls::READ_MAX, tls.read(room))
-            .await?
-            .map_err(lost)
-    }
-
-    /// One wait of the network: `limit` at most, no longer than what is left of the download, and
-    /// ended by a restart or a factory reset. What is dropped here ends the connection: each error
-    /// leads out of [`Self::connection`].
-    async fn within<T>(
-        &self,
-        limit: Duration,
-        wait: impl Future<Output = T>,
-    ) -> Result<T, ApiError> {
-        let limit = Duration::from_millis(self.attempts.at_most(limit.as_millis(), now_ms()));
-        match select(with_timeout(limit, wait), restart_asked()).await {
-            Either::First(ended) => ended.map_err(|_| DownloadFailure::Timeout.into()),
-            Either::Second(()) => Err(ApiError::Busy),
-        }
+        Ok(self.attempts.at_most(u64::MAX, now_ms()))
     }
 }
 
-fn restarts() -> bool {
+/// The milliseconds left of a download, or what ends it now. Asked before each wait of the network,
+/// and every [`WATCH_POLL`] while it lasts.
+pub(super) type Watch<'a> = &'a dyn Fn() -> Result<u64, ApiError>;
+
+/// Where the site is, and the authorities that its certificate may come from.
+pub(super) type Address = (IpEndpoint, &'static [TrustAnchor<'static>]);
+
+/// The name of the site, looked up.
+pub(super) async fn find(watch: Watch<'_>, stack: Stack<'static>) -> Result<Address, ApiError> {
+    match within(watch, NAME_MAX, address(stack)).await {
+        Ok(found) => Ok(found?),
+        // Without an answer in time the name is not found either.
+        Err(ApiError::DownloadFailed { .. }) => Err(DownloadFailure::Dns.into()),
+        Err(ended) => Err(ended),
+    }
+}
+
+/// TCP to the site.
+pub(super) async fn join(
+    watch: Watch<'_>,
+    address: IpEndpoint,
+    socket: &mut TcpSocket<'_>,
+) -> Result<(), ApiError> {
+    within(watch, CONNECT_MAX, socket.connect(address))
+        .await?
+        .map_err(|_| DownloadFailure::Tcp.into())
+}
+
+/// TLS, the certificate of the site checked. The caller keeps the connection: given back by value, it
+/// would be on the stack under the handshake.
+pub(super) async fn secure(
+    watch: Watch<'_>,
+    connection: &mut Connection<'_, '_>,
+    authorities: &'static [TrustAnchor<'static>],
+) -> Result<(), ApiError> {
+    let trust = Trust {
+        authorities,
+        certificate: None,
+    };
+    within(watch, tls::HANDSHAKE_MAX, connection.handshake(HOST, trust))
+        .await?
+        .map_err(refusal)
+}
+
+/// Reads what came so far of an answer, as [`Range::answer`].
+pub(super) type Reader<'a> =
+    dyn FnMut(&mut [u8], usize) -> Result<Option<Answer>, DownloadFailure> + 'a;
+
+/// Sends the request of one range and receives the whole of it at the front of `sector`.
+pub(super) async fn receive(
+    watch: Watch<'_>,
+    tls: &mut TlsConnection<'_, Paced<'_, '_>>,
+    request: &[u8],
+    sector: &mut [u8],
+    answer: &mut Reader<'_>,
+) -> Result<Answer, ApiError> {
+    let send = async {
+        let mut left = request;
+        while !left.is_empty() {
+            let sent = tls.write(left).await?;
+            left = left.get(sent..).unwrap_or_default();
+        }
+        tls.flush().await
+    };
+    within(watch, tls::WRITE_MAX, send).await?.map_err(lost)?;
+    let mut received = 0;
+    let answer = loop {
+        received += read(watch, tls, sector.get_mut(received..)).await?;
+        if let Some(answer) = answer(sector, received)? {
+            break answer;
+        }
+    };
+    received = answer.received;
+    while received < answer.len {
+        received += read(watch, tls, sector.get_mut(received..answer.len)).await?;
+    }
+    Ok(answer)
+}
+
+/// At least one byte, at the front of `room`.
+async fn read(
+    watch: Watch<'_>,
+    tls: &mut TlsConnection<'_, Paced<'_, '_>>,
+    room: Option<&mut [u8]>,
+) -> Result<usize, ApiError> {
+    let room = room.ok_or(DownloadFailure::Http)?;
+    within(watch, tls::READ_MAX, tls.read(room))
+        .await?
+        .map_err(lost)
+}
+
+/// One wait: `limit` at most, no longer than what is left of the download, and ended by `watch`. What
+/// is dropped here ends the connection: each error leads out of the function that has it.
+pub(super) async fn within<T>(
+    watch: Watch<'_>,
+    limit: Duration,
+    wait: impl Future<Output = T>,
+) -> Result<T, ApiError> {
+    watch()?;
+    match select(wait, ends(watch, limit)).await {
+        Either::First(done) => Ok(done),
+        Either::Second(error) => Err(error),
+    }
+}
+
+/// Waits for the end of the time, or for `watch` to end the download.
+async fn ends(watch: Watch<'_>, limit: Duration) -> ApiError {
+    let by = Instant::now() + limit;
+    loop {
+        let left = match watch() {
+            Ok(left_ms) => by
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(left_ms),
+            Err(error) => return error,
+        };
+        if left == 0 {
+            return DownloadFailure::Timeout.into();
+        }
+        Timer::after(WATCH_POLL.min(Duration::from_millis(left))).await;
+    }
+}
+
+/// A restart or a factory reset was asked.
+pub(super) fn restarts() -> bool {
     restart::requested() || SLOTS.is_latched()
-}
-
-async fn restart_asked() {
-    while !restarts() {
-        Timer::after(RESTART_POLL).await;
-    }
 }
 
 fn now(stack: Stack<'static>) -> Now {
@@ -299,10 +373,7 @@ fn now(stack: Stack<'static>) -> Now {
     }
 }
 
-/// The address of the site, and the authorities that its certificate may come from.
-async fn address(
-    stack: Stack<'static>,
-) -> Result<(IpEndpoint, &'static [TrustAnchor<'static>]), DownloadFailure> {
+async fn address(stack: Stack<'static>) -> Result<Address, DownloadFailure> {
     #[cfg(feature = "test-hooks")]
     if let Some(site) = crate::hooks::update_site() {
         return Ok(site);
@@ -317,7 +388,8 @@ async fn address(
 
 fn refusal(error: tls::Error) -> ApiError {
     match error {
-        tls::Error::Busy | tls::Error::NoMemory => ApiError::Busy,
+        tls::Error::Busy => ApiError::Busy,
+        tls::Error::NoMemory => DownloadFailure::Memory.into(),
         tls::Error::ClockNotSet => ApiError::ClockNotSet,
         tls::Error::Timeout => DownloadFailure::Timeout.into(),
         tls::Error::Certificate(_) => DownloadFailure::TlsCertificate.into(),

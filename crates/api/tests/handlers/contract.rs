@@ -157,6 +157,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("controller_state_unknown", ApiError::ControllerStateUnknown),
         ("invalid_image", ApiError::InvalidImage { reason: "chip" }),
         ("download_failed", DownloadFailure::NotPublished.into()),
+        ("download_failed", DownloadFailure::Memory.into()),
         ("console_disabled", ApiError::ConsoleDisabled),
         // One code under two statuses: 409 on the console route, 503 on an energy import.
         ("link_not_ready", ApiError::LinkNotReady),
@@ -184,6 +185,7 @@ fn every_error() -> Vec<(&'static str, ApiError)> {
         ("badge_required", ApiError::BadgeRequired),
         ("name_taken", ApiError::NameTaken),
         ("list_full", ApiError::ListFull),
+        ("languages_full", ApiError::LanguagesFull),
         ("scan_running", ApiError::ScanRunning),
         ("settings_unreadable", ApiError::SettingsUnreadable),
         // One code under two statuses: 409 for a foreign image, 422 for a setting.
@@ -432,6 +434,40 @@ fn scenario_response_matches_the_contract_for_every_route() {
         )
     });
     done("GET", "/api/v1/info", "Info", "route_info", &ex);
+    // With three languages of the longest version, as the page reads them.
+    let build = "v99999.99999.99999-beta.99-99999-g1a2b3c4-dirty";
+    let languages = ["fr", "de", "ja"].map(|code| api::state::LanguageDoc {
+        code,
+        version: heapless::String::try_from(build).unwrap(),
+    });
+    let ex = exchange(|b| {
+        let doc = info_doc(
+            "0.1.0",
+            build,
+            [0; 6],
+            settings("nova-a1b2c3"),
+            FlashErases::default(),
+            None,
+            NetworkView::default(),
+        );
+        render::json(200, &doc.with_languages(Some(&languages)), b)
+    });
+    assert!(ex.body.contains(r#""languages":[{"code":"fr","version":""#));
+    write("Info", "route_info_languages", &ex);
+    let pack = Exchange {
+        status: 200,
+        retry_after_s: None,
+        body: r#"{"nav.charge":"Charge"}"#.into(),
+    };
+    let language = "/api/v1/languages/{code}";
+    done("GET", language, "LanguagePack", "route_get_language", &pack);
+    done(
+        "PUT",
+        language,
+        "Empty",
+        "route_put_language",
+        &exchange(|b| render::json(200, &EmptyDoc {}, b)),
+    );
     let ex = exchange(|b| api::history::render(&[], b));
     done(
         "GET",
@@ -979,6 +1015,11 @@ fn scenario_response_matches_the_contract_for_every_route() {
     let events: Op = ("GET".into(), "/api/v1/events".into());
     assert!(contract.ops[&events].contains_key(&101));
     covered.insert(events);
+
+    // A removal answers 204, without a body.
+    let removal: Op = ("DELETE".into(), "/api/v1/languages/{code}".into());
+    assert!(contract.ops[&removal].contains_key(&204));
+    covered.insert(removal);
 
     let in_contract: BTreeSet<Op> = contract.ops.keys().cloned().collect();
     assert_eq!(

@@ -21,6 +21,7 @@ use rapi::InstallerCommand;
 
 use super::{Latch, Slots, Table};
 use crate::auth::GrantedCommand;
+use crate::error::ApiError;
 
 /// A setting is answered within this time of its request.
 const ANSWER_MS: u64 = 12_000;
@@ -224,24 +225,26 @@ impl Slots {
 
     /// [`Slots::nova_restarts`] for a client: 503 `busy` while the controller restarts, or while a
     /// factory reset pauses the charger.
-    pub(crate) fn accept_restart(&self) -> Result<(), crate::error::ApiError> {
+    pub(crate) fn accept_restart(&self) -> Result<(), ApiError> {
         self.with_table(|t| {
             if t.latch == Latch::Pausing || t.controller_restarting() {
-                return Err(crate::error::ApiError::Busy);
+                return Err(ApiError::Busy);
             }
             t.nova_restarts = true;
             Ok(())
         })
     }
 
-    /// A factory reset is under way, or an installer command that can still be answered: no upload
-    /// starts. A foreign image is written without an update hold, so the link could not stop a
+    /// A factory reset is under way, a language is downloaded or removed, or an installer command
+    /// can still be answered: no upload starts. A foreign image is written without an update hold, so the link could not stop a
     /// command that waits. After the time of its answer a command has left or never will, and the
     /// link may keep it for long: a controller that starts again and again must not stop updates.
     pub(crate) fn refuses_upload(&self, now_ms: u64) -> bool {
         self.with_table(|t| {
             let running = t.installer_running();
-            t.latch != Latch::Open || running.is_some_and(|r| now_ms < r.answer_by_ms())
+            t.latch != Latch::Open
+                || t.language
+                || running.is_some_and(|r| now_ms < r.answer_by_ms())
         })
     }
 
@@ -249,6 +252,52 @@ impl Slots {
     pub(crate) fn begin_upload(&self) -> Uploading<'_> {
         self.with_table(|t| t.uploading = true);
         Uploading(self)
+    }
+}
+
+/// A language that is downloaded or removed. Dropping it says that it is over.
+#[derive(Debug)]
+#[must_use = "dropping it says that the language is done"]
+pub struct LanguageJob<'a>(&'a Slots);
+
+impl<'a> LanguageJob<'a> {
+    pub(crate) fn slots(&self) -> &'a Slots {
+        self.0
+    }
+}
+
+impl Drop for LanguageJob<'_> {
+    fn drop(&mut self) {
+        self.0.with_table(|t| t.language = false);
+    }
+}
+
+impl Slots {
+    /// One language at a time, never beside an update, a factory reset or a pending restart: 409
+    /// `update_in_progress`, 503 `busy`. Checked and taken in one step.
+    pub(crate) fn begin_language(&self) -> Result<LanguageJob<'_>, ApiError> {
+        self.with_table(|t| {
+            if t.uploading || t.switched {
+                return Err(ApiError::UpdateInProgress);
+            }
+            if t.latch != Latch::Open || t.nova_restarts || t.language {
+                return Err(ApiError::Busy);
+            }
+            t.language = true;
+            Ok(())
+        })?;
+        Ok(LanguageJob(self))
+    }
+
+    /// Whether one runs: a restart waits for it as for a store, within its own bound, so that it does
+    /// not fall between two of its last flash calls.
+    pub fn language_runs(&self) -> bool {
+        self.with_table(|t| t.language)
+    }
+
+    /// A factory reset or a restart was asked: a download ends, so that they follow their rules.
+    pub(crate) fn language_must_end(&self) -> bool {
+        self.with_table(|t| t.latch != Latch::Open || t.nova_restarts)
     }
 }
 
