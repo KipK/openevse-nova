@@ -43,7 +43,7 @@ It protects the settings. Type it and press **Unlock**. Reloading the page keeps
 
 At first every settings page asks for the password, except **Schedule**. To change this, open **Settings** > **Access**, untick the page under **Protected pages**, type the installer password and press **Save**. **Access**, **Electrical installation** and **Safety** always ask.
 
-For example, leave **Solar** open so that everyone at home can turn solar charging on or off.
+For example, leave **Solar** open so that everyone at home can turn the solar feature on and change its settings without the password. Choosing the **Solar** mode on the **Charging** screen never needs it.
 
 **Anyone can use an open page**: every device on your home Wi-Fi or on the charger's own Wi-Fi, and anyone on the Internet if you made Nova reachable from there. Before you open a page:
 

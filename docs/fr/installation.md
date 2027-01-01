@@ -43,7 +43,7 @@ Il protège les réglages. Saisissez-le et appuyez sur **Déverrouiller**. Recha
 
 Au départ, toutes les pages de réglages demandent le mot de passe, sauf **Programmation**. Pour le changer, ouvrez **Réglages** > **Accès**, décochez la page sous **Pages protégées**, saisissez le mot de passe installateur et appuyez sur **Enregistrer**. **Accès**, **Installation électrique** et **Sécurité** le demandent toujours.
 
-Par exemple, laissez **Solaire** ouverte pour que toute la famille puisse activer ou arrêter la charge solaire.
+Par exemple, laissez **Solaire** ouverte pour que toute la famille puisse activer la fonction solaire et changer ses réglages sans le mot de passe. Choisir le mode **Solaire** sur l’écran **Charge** ne le demande jamais.
 
 **Une page ouverte est utilisable par tout le monde** : tous les appareils de votre Wi-Fi ou du Wi-Fi de la borne, et n’importe qui sur Internet si vous avez rendu Nova accessible de là. Avant d’ouvrir une page :
 
