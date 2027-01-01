@@ -28,10 +28,10 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 
 ## 3. Firmware
 
-- [ ] 3.1 Split `upload.rs` as in D3, without a change of behaviour. Check: the L2 update tests pass unchanged; size of the image, of the request's future (2,384 B before) and stack recorded
-- [ ] 3.2 The release image with TLS (D8): `tls.rs` out of `test-hooks`, `build.sh`, `check-guard.sh`, `firmware.yml`, `nightly.yml`, `heap.rs`. Check: size against 1,572,864 B, main stack over its floor, `check-guard.sh` refuses an oversized image
-- [ ] 3.3 The download on `tls.rs`, and the test site of D9. Check: both images link; a refusal at each allocation gives everything back; socket, then `Memory`, before the switch and MQTT's token. **Stop**: the stack added up again is at most 24,576 B (D5b), or group 4 does not start
-- [ ] 3.4 Code review and safety review of the group. Check: no open finding
+- [x] 3.1 Split `upload.rs` as in D3, without a change of behaviour. Check: the L2 update tests pass unchanged; size of the image, of the request's future (2,384 B before) and stack recorded. Done 2026-12-31: image +416 B, request's future 2,160 B
+- [x] 3.2 The release image with TLS (D8): `tls.rs` out of `test-hooks`, `build.sh`, `check-guard.sh`, `firmware.yml`, `nightly.yml`, `heap.rs`. Check: size against 1,572,864 B, main stack over its floor, `check-guard.sh` refuses an oversized image. Done 2026-12-31: `release esp32` 1,547,360 B with the download, 25,504 B left; the two workflows hold no limit
+- [x] 3.3 The download on `tls.rs`, and the test site of D9. Check: both images link; a refusal at each allocation gives everything back; socket, then `Memory`, before the switch and MQTT's token. **Stop**: the stack added up again is at most 24,576 B (D5b), or group 4 does not start. Done 2026-12-31 on esp32s3: `test_download.py`; stack 23,408 B (release) and 23,536 B (test) added up, 22,608 B read. The drop order is held by the compiler (`fetch` owns the memory and the socket, and borrows `Ready`)
+- [x] 3.4 Code review and safety review of the group. Check: no open finding. Done 2027-01-01: no high finding, corrections in the same commits
 
 ## 4. Emulator
 
