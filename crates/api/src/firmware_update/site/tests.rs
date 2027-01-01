@@ -16,9 +16,21 @@ fn version(text: &str) -> Version {
 
 // ---- version and address --------------------------------------------------------------------
 
+/// The same names as in `tools/release-test.sh`.
 #[test]
-fn a_version_is_three_plain_numbers() {
-    for text in ["v1.2.0", "v0.0.0", "v10.20.30", "v99999.99999.99999"] {
+fn a_version_has_one_of_three_forms() {
+    for text in [
+        "v1.2.0",
+        "v0.0.0",
+        "v10.20.30",
+        "v99999.99999.99999",
+        "v1.3.0-beta.1",
+        "v1.3.0-beta.10",
+        "v99999.99999.99999-beta.99",
+        "1a2b3c4",
+        "0000000",
+        "abcdef0",
+    ] {
         assert!(Version::parse(text.as_bytes()).is_some(), "{text}");
     }
     for text in [
@@ -32,6 +44,7 @@ fn a_version_is_three_plain_numbers() {
         "v1.2.0.",
         "v1.2.0.4",
         "v01.2.0",
+        "v1.02.0",
         "v1.2.00",
         "v+1.2.0",
         "v1.-2.0",
@@ -40,9 +53,24 @@ fn a_version_is_three_plain_numbers() {
         "v1.2.0-rc1",
         "v1.2.100000",
         "v1.2.0\r\n",
+        "v1.2.0\n",
         "v1.2.٣",
         "../v1.2.0",
         "https://example.org/a.bin",
+        "v1.2.0-beta",
+        "v1.2.0-beta.",
+        "v1.2.0-beta.0",
+        "v1.2.0-beta.01",
+        "v1.2.0-beta.100",
+        "v1.2.0-beta1",
+        "v1.2.0-Beta.1",
+        "v1.2.0-beta.1 ",
+        "v1.2-beta.1",
+        "1a2b3c",
+        "1a2b3c4d",
+        "1A2B3C4",
+        "1a2b3cg",
+        "1a2b3c4/x",
     ] {
         assert!(Version::parse(text.as_bytes()).is_none(), "{text}");
     }
@@ -67,18 +95,27 @@ fn the_request_names_the_host_the_file_and_the_range() {
 
 #[test]
 fn the_longest_request_is_whole() {
-    let longest =
-        Range::after(u32::MAX - 1, u32::MAX).request(&version("v99999.99999.99999"), Chip::Esp32s3);
+    let longest = Range::after(u32::MAX - 1, u32::MAX)
+        .request(&version("v99999.99999.99999-beta.99"), Chip::Esp32s3);
     assert!(longest.ends_with(b"\r\nRange: bytes=4294967294-4294967294\r\n\r\n"));
     assert_eq!(longest.len(), REQUEST_MAX);
 }
 
-/// The three numbers, written again, give the same text: no sign, zero or other character got in.
+/// The numbers, written again, give the same text: no sign, zero or other character got in.
 fn is_a_version(text: &str) -> bool {
-    let numbers: Option<Vec<u32>> = text
-        .strip_prefix('v')
-        .and_then(|numbers| numbers.split('.').map(|n| n.parse().ok()).collect());
-    matches!(numbers.as_deref(), Some([x, y, z]) if format!("v{x}.{y}.{z}") == text)
+    let Some(numbered) = text.strip_prefix('v') else {
+        return text.len() == 7 && text.chars().all(|c| "0123456789abcdef".contains(c));
+    };
+    let (release, beta) = match numbered.split_once("-beta.") {
+        Some((release, n)) => (release, Some(n)),
+        None => (numbered, None),
+    };
+    let beta_ok = beta
+        .is_none_or(|text| matches!(text.parse::<u32>(), Ok(n @ 1..=99) if n.to_string() == text));
+    let numbers: Option<Vec<u32>> = release.split('.').map(|n| n.parse().ok()).collect();
+    beta_ok
+        && matches!(numbers.as_deref(), Some([x, y, z])
+            if [x, y, z].iter().all(|&&n| n <= 99_999) && format!("{x}.{y}.{z}") == release)
 }
 
 proptest! {
@@ -87,11 +124,14 @@ proptest! {
         text in prop_oneof![
             any::<String>(),
             "v?[0-9]{1,6}(\\.[0-9]{1,6}){1,3}",
+            "v[0-9]{1,6}(\\.[0-9]{1,6}){2}-beta\\.?[0-9]{0,3}",
+            "[0-9a-fA-F/.]{6,8}",
             "[v0-9./%\\r\\n +-]{0,20}",
         ],
     ) {
-        if let Some(version) = Version::parse(text.as_bytes()) {
-            prop_assert!(is_a_version(&text));
+        let parsed = Version::parse(text.as_bytes());
+        prop_assert_eq!(parsed.is_some(), is_a_version(&text), "{:?}", text);
+        if let Some(version) = parsed {
             let request = Range::FIRST.request(&version, Chip::Esp32);
             prop_assert_eq!(
                 core::str::from_utf8(&request).unwrap(),
@@ -111,6 +151,26 @@ const OTHER_IMAGE: Result<(), ApiError> = Err(ApiError::InvalidImage { reason: "
 #[test]
 fn scenario_version_asked_for() {
     assert_eq!(version("v1.2.0").check_image(true, b"0.0.0+v1.2.0"), Ok(()));
+}
+
+#[test]
+fn scenario_beta_or_development_version_asked_for() {
+    for asked in ["v1.3.0-beta.2", "1a2b3c4", "v99999.99999.99999-beta.99"] {
+        let image = format!("0.0.0+{asked}");
+        assert_eq!(
+            version(asked).check_image(true, image.as_bytes()),
+            Ok(()),
+            "{asked}"
+        );
+    }
+    // The longest one fills the 32 bytes of the descriptor.
+    assert_eq!("0.0.0+v99999.99999.99999-beta.99".len(), 32);
+}
+
+#[test]
+fn scenario_stable_version_in_the_place_of_its_beta() {
+    let checked = version("v1.3.0-beta.2").check_image(true, b"0.0.0+v1.3.0");
+    assert_eq!(checked, OTHER_IMAGE);
 }
 
 #[test]

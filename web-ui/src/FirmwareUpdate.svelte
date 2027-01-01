@@ -1,9 +1,8 @@
 <script lang="ts">
-  import InstallerForm from './InstallerForm.svelte';
-  import Help from './Help.svelte';
+  import InstallerForm, { selectField } from './InstallerForm.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
   import { readDescriptor, type UpdateImage } from './lib/firmware.svelte';
-  import { isNewer, notesUrl, readLatest } from './lib/releases';
+  import { channelOf, channels, mayBeOlder, notesUrl, readLatest, type Channel, type Latest } from './lib/releases';
   import { pinFormat } from './lib/installer.svelte';
   import { sendCredential } from './lib/api';
   import type { createConnection } from './lib/connection.svelte';
@@ -19,10 +18,14 @@
   let invalidPin = $state(false);
   let selection = 0;
   let sent: typeof chosen;
-  // The latest version once the site named it, `busy` while it is asked, `failed` when it gave none.
-  let found = $state<string>();
+  // The site's file once read, `busy` while it is asked, `failed` when it gave none.
+  let found = $state.raw<Latest | 'busy' | 'failed'>();
   const build = $derived(connection.info?.build);
-  const newer = $derived(found && build !== undefined && isNewer(found, build) ? found : undefined);
+  // That of the running version until the user chooses one. Not stored.
+  let picked = $state<Channel>();
+  const channel = $derived(picked ?? channelOf(build ?? ''));
+  // What the channel holds, when it is not what runs.
+  const offered = $derived(typeof found === 'object' && build !== undefined && found[channel] !== build ? found[channel] : undefined);
   /** What the dialog asks to confirm. */
   let asked = $state.raw<UpdateImage>();
   let pin = $state<HTMLInputElement>();
@@ -102,15 +105,16 @@
     event.preventDefault();
     prepare(chosen && { file: chosen.file, foreign: chosen.descriptor.foreign });
   }}>
-    <div class="with-help">
-      <button type="button" disabled={build === undefined || found === 'busy'} onclick={check}>{t(found === 'busy' ? 'auth.busy' : 'update.check')}</button>
-      <Help topic="update" label={t('update.check')} />
-    </div>
-    {#if newer}
-      <p role="status">{t('update.available', { version: newer })} <a href={notesUrl(newer)} target="_blank" rel="noopener noreferrer">{t('update.notes')}</a></p>
+    {@render selectField('update-channel', 'update', t('update.channel'), undefined, channel,
+      channels.map(name => [name, t('update.' + name)]), build === undefined, false, name => { picked = name as Channel; })}
+    <button type="button" disabled={build === undefined || found === 'busy'} onclick={check}>{t(found === 'busy' ? 'auth.busy' : 'update.check')}</button>
+    {#if offered}
+      <p role="status">{t('update.available', { version: offered })} <a href={notesUrl(offered)} target="_blank" rel="noopener noreferrer">{t('update.notes')}</a></p>
+      {#if channelOf(offered) !== 'stable'}<p data-notice role="status">{t('update.test_version')}</p>{/if}
+      {#if mayBeOlder(offered, build!)}<p data-notice role="status">{t('update.may_be_older')}</p>{/if}
     {:else if found === 'failed'}
       <p data-notice role="status">{t('update.check_failed')}</p>
-    {:else if found && found !== 'busy'}
+    {:else if typeof found === 'object'}
       <p role="status">{t('update.up_to_date')}</p>
     {/if}
     {#if !open}
@@ -120,8 +124,8 @@
         autocapitalize="none" spellcheck="false" oninput={() => { invalidPin = false; }} />
       {#if invalidPin}<p id="update-pin-error" role="status">{t('auth.format')}</p>{/if}
     {/if}
-    {#if newer}
-      <button class="primary" type="button" disabled={!enabled} onclick={() => prepare(newer)}>{t('update.install_version', { version: newer })}</button>
+    {#if offered}
+      <button class="primary" type="button" disabled={!enabled} onclick={() => prepare(offered)}>{t('update.install_version', { version: offered })}</button>
     {/if}
     <label for="update-file">{t('update.file')}</label>
     <input id="update-file" type="file" accept=".bin,application/octet-stream" disabled={!enabled} onchange={select} />

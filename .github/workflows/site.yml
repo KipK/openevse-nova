@@ -1,13 +1,13 @@
 # The site that the chargers download from (change m6-github-update, design D1, D1b, D1d): the update files of the
 # two highest stable versions and of the two highest betas, taken from the release pages, the development images
-# of the last two successful runs of nightly.yml, and latest.json, which names the version of each channel.
+# of the last two successful runs of nightly.yml or development.yml, and latest.json, which names the version of each channel.
 # It builds nothing and remembers nothing: the whole site is made again by tools/release.sh each time.
-# After a release or a run of all the tests, or by hand (to withdraw a version: delete its release first).
+# After a release, a run of all the tests or a development image asked for by hand, or by hand (to withdraw a version: delete its release first).
 # It runs on main whatever started it: only main may deploy to the `github-pages` environment.
 name: site
 on:
   workflow_run:
-    workflows: [release, nightly]
+    workflows: [release, nightly, development]
     types: [completed]
   workflow_dispatch:
 
@@ -26,7 +26,7 @@ permissions: {}
 
 jobs:
   build:
-    # `release` and `nightly` start by hand or by the clock only: a run of the same name started by a pull request
+    # `release`, `nightly` and `development` start by hand or by the clock only: a run of the same name started by a pull request
     # or a push is not one of them.
     if: >-
       github.event_name == 'workflow_dispatch' || (
@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # the runs of nightly.yml and their development images
+      actions: read # the runs of nightly.yml and development.yml, and their images
     steps:
       - uses: actions/checkout@v5
         with:

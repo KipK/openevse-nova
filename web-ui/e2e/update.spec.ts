@@ -96,7 +96,7 @@ test('a published version is read from the site under the page policy, then down
     ws.send(JSON.stringify({ type: 'info', info: published }));
   });
   await page.route('https://kipk.github.io/openevse-nova/latest.json', route => route.fulfill({
-    headers: { 'access-control-allow-origin': '*' }, json: { version: 'v1.2.0' },
+    headers: { 'access-control-allow-origin': '*' }, json: { stable: 'v1.2.0' },
   }));
   // A proxy that gives up.
   await page.route('**/api/v1/installer/firmware/download', route => {
@@ -129,7 +129,7 @@ test('a failed download keeps its reason while the gate is still closed', async 
     if (failed) setTimeout(() => { ws.send(JSON.stringify({ type: 'state', state: idle })); opened = true; }, 1000);
   });
   await page.route('https://kipk.github.io/openevse-nova/latest.json', route => route.fulfill({
-    headers: { 'access-control-allow-origin': '*' }, json: { version: 'v1.2.0' },
+    headers: { 'access-control-allow-origin': '*' }, json: { stable: 'v1.2.0' },
   }));
   await page.route('**/api/v1/installer/firmware/download', route => {
     failed = true;
@@ -146,4 +146,38 @@ test('a failed download keeps its reason while the gate is still closed', async 
   await expect.poll(() => opened).toBe(true);
   await expect(reason).toBeVisible();
   await expect(page.getByRole('button', { name: 'Install v1.2.0' })).toBeEnabled();
+});
+
+// The order of B34 is the browser's own `localeCompare`.
+test('each channel is offered with its warnings', async ({ page }) => {
+  const published = { ...info, build: 'v1.3.0-beta.10', open_pages: ['firmware'] };
+  await page.route('**/api/v1/state', route => route.fulfill({ json: states.charging }));
+  await page.routeWebSocket('**/api/v1/events', ws => {
+    ws.onClose(() => ws.close());
+    ws.send(JSON.stringify({ type: 'state', state: states.charging }));
+    ws.send(JSON.stringify({ type: 'info', info: published }));
+  });
+  let latest: Record<string, string> = { stable: 'v1.3.0', beta: 'v1.3.0-beta.9' };
+  await page.route('https://kipk.github.io/openevse-nova/latest.json', route => route.fulfill({
+    headers: { 'access-control-allow-origin': '*' }, json: latest,
+  }));
+
+  await page.goto('/#firmware');
+  const versions = page.getByLabel('Versions', { exact: true });
+  const check = page.getByRole('button', { name: 'Check for updates', exact: true });
+  const older = page.getByText('This version may be older.');
+  await expect(versions).toHaveValue('beta');
+  await check.click();
+  await expect(page.getByRole('button', { name: 'Install v1.3.0-beta.9' })).toBeVisible();
+  await expect(older).toBeVisible();
+  await versions.selectOption('stable');
+  await expect(page.getByRole('button', { name: 'Install v1.3.0' })).toBeVisible();
+  await expect(older).toHaveCount(0);
+  latest = { development: 'ccccccc' };
+  await check.click();
+  await expect(page.getByText('No other version in this channel.')).toBeVisible();
+  await versions.selectOption('development');
+  await expect(page.getByRole('button', { name: 'Install ccccccc' })).toBeVisible();
+  await expect(page.getByText('Test version,')).toBeVisible();
+  await expect(older).toBeVisible();
 });

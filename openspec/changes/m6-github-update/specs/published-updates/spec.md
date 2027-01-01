@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: There are three channels
-The project SHALL publish three channels. Stable SHALL be the highest version `vX.Y.Z`. Beta SHALL be the highest among the versions `vX.Y.Z` and `vX.Y.Z-beta.N`, where N goes from 1 to 99 and a beta is lower than the version it prepares. Development SHALL be the last tested commit of the main branch, named by the first 7 characters of its hash.
+The project SHALL publish three channels. Stable SHALL be the highest version `vX.Y.Z`. Beta SHALL be the highest among the versions `vX.Y.Z` and `vX.Y.Z-beta.N`, where N goes from 1 to 99 and a beta is lower than the version it prepares. Development SHALL be the last commit of the main branch that was tested or published by hand, named by the first 7 characters of its hash.
 
 #### Scenario: Beta ahead of stable
 - **WHEN** `v1.2.0`, `v1.3.0-beta.2` and `v1.3.0-beta.10` are published
@@ -18,7 +18,7 @@ The project SHALL publish three channels. Stable SHALL be the highest version `v
 - **THEN** beta is `v1.0.0-beta.1` and stable has nothing
 
 ### Requirement: Only a tested commit of the main branch is published
-In every channel, an image SHALL be published only if its commit is on the project's main branch and every automatic test passed for it in one run of the project, in at most two attempts: host, contract, page, build rules and whole emulated suite. A commit whose time is later than the publication SHALL be refused. A run started by a pull request, from a fork or on another branch SHALL never give an image nor allow a version.
+Except for a development image asked for by hand, an image SHALL be published only if its commit is on the project's main branch and every automatic test passed for it in one run of the project, in at most two attempts: host, contract, page, build rules and whole emulated suite. A commit whose time is later than the publication SHALL be refused. A run started by a pull request, from a fork or on another branch SHALL never give an image nor allow a version.
 
 #### Scenario: Failed test
 - **WHEN** one test of the night run fails
@@ -27,6 +27,10 @@ In every channel, an image SHALL be published only if its commit is on the proje
 #### Scenario: Third attempt
 - **WHEN** a run of the tests passes only at its third attempt
 - **THEN** it gives no development version and allows no version of its commit
+
+#### Scenario: Development image asked for by hand
+- **WHEN** the owner asks for the development image of the main branch, on a commit without a successful run of the tests
+- **THEN** development names that commit, and no beta nor stable version can be made from it
 
 #### Scenario: Pull request with the same names
 - **WHEN** a pull request of a fork runs a workflow with the name of the night run, which leaves an artifact with the name of the development image

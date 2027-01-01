@@ -4,9 +4,9 @@
 // options or what counts. It holds items only (no inner attributes, no `use`: every path is
 // spelled out). Needs `zopfli` (`gzip`, `std`) on both sides.
 
-/// All UI assets together, gzipped, at most this many bytes (131 KiB, owner, 2026-12-31, for the
+/// All UI assets together, gzipped, at most this many bytes (131.5 KiB, owner, 2027-01-01, for the
 /// published updates and MQTT over TLS: changes `m6-github-update`, `m6-mqtt-tls`): a limit, not a target.
-pub const UI_BUDGET_BYTES: usize = 134_144;
+pub const UI_BUDGET_BYTES: usize = 134_656;
 
 /// Standard gzip, zopfli, default options: deterministic (the header carries no mtime and no file
 /// name), readable by every browser.

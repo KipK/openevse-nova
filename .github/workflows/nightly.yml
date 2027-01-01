@@ -276,34 +276,7 @@ jobs:
           retention-days: 14
 
   # The image that is tried on a charger and becomes a version: built last, once every other job has passed, from
-  # the run's own commit and without a cache. The shallow checkout has no tag, so the image is named after the
-  # commit. tools/release.sh refuses another name, and a commit time later than now.
+  # the run's own commit.
   development:
-    name: development image
     needs: [checks, guard, suite]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Install pinned Xtensa toolchain, espflash, ldproxy
-        env:
-          GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
-        working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
-        run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
-
-      - name: Build the development image (release esp32)
-        run: |
-          set -euo pipefail
-          . ~/export-esp.sh
-          firmware/esp32/build.sh release esp32 -- --locked
-          tools/release.sh development firmware/esp32/dist/nova-release-esp32.bin
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: nova-development-esp32 # tools/release.sh looks for this name
-          path: firmware/esp32/dist/nova-release-esp32.bin
-          if-no-files-found: error
-          retention-days: 90
+    uses: ./.github/workflows/development.yml

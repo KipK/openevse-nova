@@ -168,15 +168,36 @@ On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2
 
 ## Update Nova
 
-Your charger can fetch the latest published version of Nova by itself. The charger and your phone or computer both need Internet.
+Your charger can fetch a published version of Nova by itself. The charger and your phone or computer both need Internet.
 
 1. Open **Settings** > **Firmware** and unlock the page if asked.
-2. Tap **Check for updates**. The page says **Nova is up to date.**, or shows **New version** with a **What’s new** link.
-3. Tap **Install** (the button shows the version), enter the installer password again if asked, and confirm.
+2. Under **Versions**, keep the channel shown, or [choose another](#which-channel).
+3. Tap **Check for updates**. The page shows **Version** with a **What’s new** link, or says **No other version in this channel.**
+4. Tap **Install** (the button shows the version), enter the installer password again if asked, and confirm.
 
 The download takes a few minutes. **Charging waits during the update**, so plan it when the car can wait. If the car is charging, **Pause** first.
 
 You can close the page: the charger goes on by itself. Open it again to see the progress. At the end the charger restarts and shows the new version under **Running version**. Your settings are kept, and if the new version does not start properly, the previous one comes back.
+
+### Which channel?
+
+| Channel | What you get | For whom |
+|---|---|---|
+| **Stable** | The finished versions, for example `v1.2.0` | Everyone. **If in doubt, choose this one** |
+| **Beta** | The next version before it is finished, for example `v1.3.0-beta.2` | You want to try it early and report problems |
+| **Development** | The latest changes, named by 7 characters, for example `1a2b3c4`. It can change every day | You help to test a fix, for example |
+
+Beta and Development are **test versions**, tried little or never on a real charger: the page says so. A channel may have nothing yet: the page then says **No other version in this channel.**
+
+The page does not remember your choice: it starts on the channel of the version that runs. After you install a stable version, it is on **Stable** again, so choose **Beta** again for the next beta.
+
+### Before you install an older version
+
+The page says **This version may be older** when it cannot tell that the version is newer. This is always the case with a development version.
+
+1. **First download the settings**: **Settings** > **Firmware**, **Settings file**, [Download the settings](installation.md#save-and-restore-the-settings). An older version may refuse this file: you are sure to be able to use it only once you are back on the newer version.
+2. After the installation, **check your limits and protections**. An older version ignores, without saying so, the settings that it does not know.
+3. **If Nova stays on Off or refuses your password**, switch the charger off and on again at its breaker: the newer version comes back. Never use the [reset button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board) for that: it erases your settings.
 
 **No Internet, or a slow connection?** You can still [send the update file](installation.md#update-the-firmware) from your phone or computer. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project. For example, download the file at home, then send it on the charger’s own Wi-Fi.
 

@@ -41,8 +41,8 @@ export function parseHelp(source: string): HelpText | null {
   };
 }
 
-/** A published version: the tag of its release, with three numbers as Nova accepts them. */
-export const published = /^v(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
+/** A published version: the tag of its release, with three numbers and a beta number as Nova accepts them. */
+export const published = /^v(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})(-beta\.[1-9]\d?)?$/;
 
 /** The tag of a published version, or `main` for any other build. */
 export const helpRef = (build?: string) => build && published.test(build) ? build : 'main';

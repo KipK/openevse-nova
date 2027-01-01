@@ -168,15 +168,36 @@ Le 4 mai 2027 à 1 h 30 du matin, vous avez branché ; la voiture a pris 12,4 kW
 
 ## Mettre Nova à jour
 
-Votre borne peut aller chercher elle-même la dernière version publiée de Nova. La borne et votre téléphone ou ordinateur doivent tous deux avoir Internet.
+Votre borne peut aller chercher elle-même une version publiée de Nova. La borne et votre téléphone ou ordinateur doivent tous deux avoir Internet.
 
 1. Ouvrez **Réglages** > **Firmware** et déverrouillez la page si elle le demande.
-2. Appuyez sur **Chercher une mise à jour**. La page répond **Nova est à jour.**, ou affiche **Nouvelle version** avec un lien **Nouveautés**.
-3. Appuyez sur **Installer** (le bouton indique la version), saisissez à nouveau le mot de passe installateur s’il est demandé, et confirmez.
+2. Sous **Versions**, gardez le canal affiché, ou [choisissez-en un autre](#quel-canal-).
+3. Appuyez sur **Chercher une mise à jour**. La page affiche **Version** avec un lien **Nouveautés**, ou répond **Pas d’autre version dans ce canal.**
+4. Appuyez sur **Installer** (le bouton indique la version), saisissez à nouveau le mot de passe installateur s’il est demandé, et confirmez.
 
 Le téléchargement prend quelques minutes. **La charge attend pendant la mise à jour** : faites-la quand la voiture peut patienter. Si la voiture charge, appuyez d’abord sur **Pause**.
 
 Vous pouvez fermer la page : la borne continue toute seule. Rouvrez-la pour voir l’avancement. À la fin, la borne redémarre et indique la nouvelle version sous **Version en cours**. Vos réglages sont conservés, et si la nouvelle version ne démarre pas correctement, la précédente revient.
+
+### Quel canal ?
+
+| Canal | Ce que vous obtenez | Pour qui |
+|---|---|---|
+| **Stable** | Les versions finies, par exemple `v1.2.0` | Tout le monde. **Dans le doute, choisissez celui-ci** |
+| **Bêta** | La prochaine version avant qu’elle soit finie, par exemple `v1.3.0-beta.2` | Vous voulez l’essayer en avance et signaler les problèmes |
+| **Développement** | Les derniers changements, désignés par 7 caractères, par exemple `1a2b3c4`. Il peut changer chaque jour | Vous aidez à essayer une correction, par exemple |
+
+Bêta et Développement sont des **versions d’essai**, peu ou jamais essayées sur une vraie borne : la page le dit. Un canal peut ne rien contenir encore : la page répond alors **Pas d’autre version dans ce canal.**
+
+La page ne retient pas votre choix : elle s’ouvre sur le canal de la version en cours. Après l’installation d’une version stable, elle est de nouveau sur **Stable** : choisissez à nouveau **Bêta** pour la bêta suivante.
+
+### Avant d’installer une version plus ancienne
+
+La page dit **Cette version peut être plus ancienne** quand elle ne peut pas savoir que la version est plus récente. C’est toujours le cas avec une version de développement.
+
+1. **Téléchargez d’abord les réglages** : **Réglages** > **Firmware**, **Fichier des réglages**, [Télécharger les réglages](installation.md#enregistrer-et-restaurer-les-réglages). Une version plus ancienne peut refuser ce fichier : il ne resservira à coup sûr qu’une fois revenu sur la version plus récente.
+2. Après l’installation, **vérifiez vos limites et vos protections**. Une version plus ancienne ignore, sans le dire, les réglages qu’elle ne connaît pas.
+3. **Si Nova reste sur Arrêt ou refuse votre mot de passe**, coupez puis remettez le courant de la borne à son disjoncteur : la version plus récente revient. N’utilisez jamais pour cela le [bouton de réinitialisation de la carte Wi-Fi](installation.md#le-bouton-de-la-carte-wi-fi) : il efface vos réglages.
 
 **Pas d’Internet, ou une connexion lente ?** Vous pouvez toujours [envoyer le fichier de mise à jour](installation.md#mettre-à-jour-le-firmware) depuis votre téléphone ou votre ordinateur. Les versions publiées sont sur la [page Releases](https://github.com/KipK/openevse-nova/releases) du projet. Par exemple, téléchargez le fichier chez vous, puis envoyez-le par le Wi-Fi propre à la borne.
 

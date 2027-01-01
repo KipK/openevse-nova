@@ -16,7 +16,7 @@ number='(0|[1-9][0-9]{0,4})'
 stable="^v$number\.$number\.$number$"
 beta="^v$number\.$number\.$number-beta\.([1-9][0-9]?)$"
 development='^[0-9a-f]{7}$'
-# The artifact of nightly.yml that holds the development image.
+# The artifact of development.yml, called by nightly.yml or started by hand, that holds the development image.
 artifact=nova-development-esp32
 
 fail() { echo "::error::$*" >&2; exit 1; }
@@ -74,11 +74,12 @@ not_future() {
   [ "$(git log -1 --format=%ct "$1")" -le "$(date +%s)" ] || fail "the time of commit $1 is later than now"
 }
 
-# stdin: the answer of .../actions/workflows/nightly.yml/runs. Prints "<run> <commit>" for the runs that count
-# (design D1d), in the order of the answer: the newest first.
-tested() {
-  jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] | select(
-    .path == ".github/workflows/nightly.yml" and .head_repository.full_name == $repo and .head_branch == "main"
+# Prints "<run> <commit>" for the runs of a workflow that count (design D1d). Those of `nightly` passed every test,
+# those of `development` only built the image.
+good_runs() { # <workflow> <query>
+  api "actions/workflows/$1.yml/runs?$2&per_page=100" \
+    | jq -r --arg repo "$GITHUB_REPOSITORY" --arg path ".github/workflows/$1.yml" '.workflow_runs[] | select(
+    .path == $path and .head_repository.full_name == $repo and .head_branch == "main"
     and (.event == "schedule" or .event == "workflow_dispatch") and .conclusion == "success" and .run_attempt <= 2
   ) | "\(.id) \(.head_sha)"'
 }
@@ -100,7 +101,7 @@ check() {
   [ -z "$highest" ] || git merge-base --is-ancestor "refs/tags/$highest^{commit}" "$sha" \
     || fail "$commit does not hold $highest: every version comes from main"
   if [[ $version =~ $stable ]]; then tried "$version" "$sha"; fi
-  runs=$(api "actions/workflows/nightly.yml/runs?head_sha=$sha&per_page=100" | tested)
+  runs=$(good_runs nightly "head_sha=$sha")
   grep -q " $sha$" <<<"$runs" || fail "no successful run of all the tests on $commit (nightly, two attempts at most)"
   echo "$sha"
 }
@@ -143,7 +144,7 @@ place() { # <name> <image> <site>
 }
 
 site() {
-  local out=$1 releases v runs run sha found dev='' kept=0 json
+  local out=$1 releases v runs by_hand run sha found dev='' kept=0 json
   [ ! -e "$out" ] || fail "$out exists already"
   work=$(mktemp -d) # global: the trap runs after this function
   trap 'rm -rf "$work"' EXIT
@@ -156,8 +157,11 @@ site() {
     place "$v" "$work/$v/nova-esp32-$v.bin" "$work/site"
   done
 
-  # The images of the last two test runs that still have one: found through their run, never by their name alone.
-  runs=$(api "actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=100" | tested)
+  # The last two images, after the tests or by hand: found through their run, never by their name alone. The
+  # highest run number is the newest.
+  runs=$(good_runs nightly "branch=main&status=success")
+  by_hand=$(good_runs development "branch=main&status=success")
+  runs=$(sort -rn <<<"$runs"$'\n'"$by_hand")
   while [ "$kept" -lt 2 ] && read -r run sha <&3 && [ -n "$run" ]; do
     found=$(api "actions/runs/$run/artifacts" --jq ".artifacts[] | select(.name == \"$artifact\" and (.expired | not)) | .id")
     [ -n "$found" ] || continue

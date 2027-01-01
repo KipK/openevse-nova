@@ -1,0 +1,51 @@
+# The development image (change m6-github-update, design D1d): the last job of nightly.yml, once every test has
+# passed. By hand on main, it publishes the image WITHOUT the tests, to try something on a board at once. Such a
+# commit never becomes a version: tools/release.sh asks for a successful run of nightly.yml.
+# Built without a cache. The shallow checkout has no tag, so the image is named after the commit: tools/release.sh
+# refuses another name, and a commit time later than now.
+# The pins mirror nightly.yml, firmware.yml and spikes/TOOLCHAIN.md: change them together.
+name: development # site.yml and tools/release.sh know it by this name and by its file
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ESPUP_VERSION: "0.19.0"
+  XTENSA_RUST_VERSION: "1.100.0.0"
+  XTENSA_GCC_VERSION: "16.1.0_20260609"
+  ESPFLASH_VERSION: "4.7.0"
+  LDPROXY_VERSION: "0.3.5"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  image:
+    name: development image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Xtensa toolchain, espflash, ldproxy
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
+        working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
+        run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
+
+      - name: Build the development image (release esp32)
+        run: |
+          set -euo pipefail
+          . ~/export-esp.sh
+          firmware/esp32/build.sh release esp32 -- --locked
+          tools/release.sh development firmware/esp32/dist/nova-release-esp32.bin
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: nova-development-esp32 # tools/release.sh looks for this name
+          path: firmware/esp32/dist/nova-release-esp32.bin
+          if-no-files-found: error
+          retention-days: 90
