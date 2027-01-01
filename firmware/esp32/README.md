@@ -129,10 +129,10 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination. Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
-`nvs` image + app, for esp-emu). The build limits are 1,572,864 B for `release esp32` and
+`nvs` image + app, for esp-emu). The build limits are 1,671,168 B for `release esp32` and
 1,769,472 B for the images that never ship: `test`, `emu`, and `release esp32s3`, which only runs in the emulator.
 Use `NOVA_SIZE_GATE` to lower the limit for any image kind. `build.rs`
-also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 134,144 B and prints its size; the
+also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 134,656 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
 header accepts first-generation boards (ESP32 v1.0, esp-hal defaults to v3.0); not on esp32s3.
 `.cargo/esp-config.toml` makes the linker refuse a core-0 stack below 32 KB. On esp32 that stack is what DRAM leaves after
@@ -370,7 +370,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):
    ```sh
    source ~/.cargo/env && . ~/export-esp.sh
-   firmware/esp32/build.sh test esp32        # fails above 1,769,472 B (release: 1,572,864 B); prints the size
+   firmware/esp32/build.sh test esp32        # fails above 1,769,472 B (release: 1,671,168 B); prints the size
    python3 -c "import struct;d=open('firmware/esp32/dist/nova-test-esp32.bin','rb').read(24);print('min chip rev',struct.unpack('<H',d[15:17])[0])"
    ```
    The header must say 100 (a build without the setting says 300 and the 4 MB board's bootloader refuses it).

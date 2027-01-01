@@ -791,6 +791,34 @@ fn a_place_whose_first_erase_fails_is_not_taken_again_at_once() {
     assert_eq!(used, [0, 1]);
 }
 
+/// A removal asked for in a loop on a sector that cannot be erased: two erases, then none until the
+/// next start, and an addition goes elsewhere.
+#[test]
+fn a_place_whose_drop_failed_twice_is_not_erased_again() {
+    let (mut flash, _, _, new) = before_a_replacement();
+    let mut packs = scan(&mut flash, V1);
+    let erases = flash.stats().erases;
+    let place = removal(&packs, PackCode::Fr)[0];
+    flash.fail_writes = true;
+    for asked in 1..=20 {
+        assert!(!remove(&mut packs, &mut flash, PackCode::Fr));
+        let tried = flash.stats().erases - erases;
+        assert_eq!(tried, asked.min(2));
+    }
+    flash.fail_writes = false;
+    assert!(!remove(&mut packs, &mut flash, PackCode::Fr), "given up");
+    for code in [PackCode::Fr, PackCode::De, PackCode::Fr] {
+        add(&mut packs, &mut flash, code, V1, &new).unwrap();
+        let (at, _) = packs.find(code).unwrap();
+        assert_ne!(at.place, place);
+    }
+    // The next start tries again.
+    let mut again = scan(&mut flash, V1);
+    for code in codes(&again) {
+        assert!(remove(&mut again, &mut flash, code));
+    }
+}
+
 /// A stale duplicate is on the flash already: a power cut in a removal brings no older pack back,
 /// and one in an addition leaves a whole pack, never the oldest.
 #[test]

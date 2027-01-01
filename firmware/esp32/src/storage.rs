@@ -28,8 +28,8 @@ use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
 use nvs_map::{
     BootContent, BootScan, CertificateArea, FlashRegions, HistoryScan, HistoryStore, MapError,
-    NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, RecordMap, find_certificate_sector,
-    find_history_sectors, find_nvs,
+    NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, PackArea, RecordMap,
+    find_certificate_sector, find_history_sectors, find_nvs, find_pack_area,
 };
 
 use crate::config_task;
@@ -59,6 +59,8 @@ pub struct Storage {
     /// The sector of the broker certificate; `None` without a map or a place for it, and then a
     /// certificate is refused.
     pub certificate: Option<CertificateArea>,
+    /// The sectors of the language packs; `None` without a map or a place for them.
+    pub packs: Option<PackArea>,
     /// Built in its static (`config_task::load`), not yet in its slot (`config_task::install`).
     pub config: &'static mut ConfigManager,
     /// The sequence of the `otadata` entry this image booted from (`None`: none selects it), for
@@ -93,9 +95,13 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     let own_seq =
         crate::validity::self_mark_at_boot(&mut flash, &scratch.sector()[..PARTITION_TABLE_LEN]);
     // Before `read_history` and `open`, which reuse the buffer that holds the partition table.
-    let certificate = u32::try_from(flash.capacity())
-        .ok()
-        .and_then(|size| find_certificate_sector(&scratch.sector()[..PARTITION_TABLE_LEN], size));
+    let (certificate, packs) = u32::try_from(flash.capacity()).map_or((None, None), |size| {
+        let table = &scratch.sector()[..PARTITION_TABLE_LEN];
+        (
+            find_certificate_sector(table, size),
+            find_pack_area(table, size),
+        )
+    });
     let scan = read_history(&mut flash, scratch.sector());
     let mut map = match located {
         Some(part) => open(flash, part, scratch.sector(), &mut records).await,
@@ -151,6 +157,7 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
         Ordering::Relaxed,
     );
     Storage {
+        packs: packs.filter(|_| map.is_some()),
         map,
         history,
         certificate,

@@ -256,6 +256,35 @@ fn what_ends_a_download() {
     drop(reset);
 }
 
+/// "the few calls left are made first": a restart waits for a language as long as it runs, and a
+/// language that never ends holds it no longer than any store.
+#[test]
+fn a_restart_waits_for_a_language_within_its_bound() {
+    use crate::reset::{after_log_flush, AfterFlush, RestartKind, SettleCheck, SettleWait};
+    for (kind, bound_ms) in [
+        (RestartKind::Requested, 10_000),
+        (RestartKind::Unattended, 60_000),
+    ] {
+        let slots = Slots::new();
+        let job = slots.begin_language().unwrap();
+        slots.nova_restarts();
+        let mut wait = SettleWait::new(kind, 1000);
+        let mut check = |now| wait.check(now, false, || !slots.language_runs());
+        assert!(matches!(check(1000), SettleCheck::CheckAgainIn(_)));
+        assert!(matches!(
+            check(999 + bound_ms),
+            SettleCheck::CheckAgainIn(_)
+        ));
+        assert_eq!(check(1000 + bound_ms), SettleCheck::GaveUp);
+        let settled = || !slots.language_runs();
+        assert_eq!(after_log_flush(false, true, settled), AfterFlush::Reset);
+        drop(job);
+        assert_eq!(check(2000), SettleCheck::Settled);
+        // None starts after it.
+        assert!(slots.begin_language().is_err());
+    }
+}
+
 /// One step: restart and reset, then the charge, then the token. Nothing takes the token past a
 /// refusal.
 #[test]

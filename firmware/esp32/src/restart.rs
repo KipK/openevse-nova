@@ -7,7 +7,9 @@
 //! then waits, at most `api::reset::RESTART_WAIT_MS` (10 s; 60 s for an unattended restart,
 //! below) in total, until (1) the `config` task has taken a snapshot read at or after `t_req`
 //! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` and no step of the session history or
-//! of the broker certificate is in flight and (3) no user write is due
+//! of the broker certificate is in flight, and no language is being added or removed
+//! (`Slots::language_runs`: a download is given up within moments, the last calls of one being
+//! stored are made), and (3) no user write is due
 //! (`api::reset::restart_waits_for_user_write`, which first gives the manager the settings, the
 //! session limit and the start of the latest publish), then resets.
 //! Once (1) and (4) below are clear, with writable storage and while 5 s of the bound are left, every
@@ -264,7 +266,10 @@ impl Waited {
             CORE1_WAKE.signal(());
         }
         let observation = !observed_since(t_req_ms);
-        let store = OP_IN_FLIGHT.load(Ordering::Acquire);
+        let op = OP_IN_FLIGHT.load(Ordering::Acquire);
+        // The whole job of a language, not each of its flash calls: nothing is in flight between two.
+        // A download that may still be given up ends by itself.
+        let store = op || SLOTS.language_runs();
         // The snapshot is read under the manager's lock, so nothing observes between the read
         // and this observation (module doc).
         let inputs = FlushInputs {
@@ -272,7 +277,8 @@ impl Waited {
             read_only: crate::storage::read_only(),
             // Decided only once (4) and (2) are clear: an Off that only an unpublished snapshot
             // holds is observed, and goes first, before the meter store is made due.
-            others_clear: !publish && !store,
+            // Not the language: the meter store goes before its next call, and is not lost with it.
+            others_clear: !publish && !op,
         };
         let flush = &mut self.flush;
         let (user_write, energy, history, verifier) = with_config(|c| {

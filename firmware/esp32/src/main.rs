@@ -224,6 +224,7 @@ async fn main(spawner: Spawner) -> ! {
         map,
         history,
         certificate,
+        packs,
         config,
         own_seq,
     } = storage::boot(peripherals.FLASH, storage::device_id()).await;
@@ -295,8 +296,9 @@ async fn main(spawner: Spawner) -> ! {
     // The firmware update's mailbox (change `m1-ota`, task 3.2): the upload route and the
     // `config` task, both on core 0.
     let ota_mailbox = ota::init();
-    // The language packs' place for one flash call (change `m6-language-packs`), core 0 too.
-    let packs = pack_path::init();
+    // The language packs (change `m6-language-packs`): the requests and the `config` task, core 0 too.
+    let packs = pack_path::init(packs);
+    let languages = packs.place();
     spawner.spawn(
         config_task::config_task(map, history, certificate, ota_mailbox, packs)
             .expect("config task"),
@@ -406,7 +408,7 @@ async fn main(spawner: Spawner) -> ! {
                     spawner.spawn(sntp::sntp_task(sta_stack).expect("sntp task"));
                     spawner.spawn(mdns::mdns_task(sta_stack).expect("mdns task"));
                     spawner.spawn(ap_dhcp::ap_dhcp_task(ap_stack).expect("ap dhcp task"));
-                    let app = http::init(sta_stack, ota_mailbox);
+                    let app = http::init(sta_stack, ota_mailbox, languages);
                     // MQTT (`m2-mqtt-client`): idle, and holding no heap, until enabled and stored.
                     spawner.spawn(mqtt::mqtt_task(sta_stack, app.hostname()).expect("mqtt task"));
                     // The event stream's fan-out (task 5.8, design D6). Without a network nobody

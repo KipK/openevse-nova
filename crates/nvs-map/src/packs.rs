@@ -150,6 +150,10 @@ enum Place {
     Stale(PackCode),
 }
 
+/// A place whose drop failed this often since the start is not erased again before the next one: a
+/// removal may be asked for in a loop, and each erase stops the other core.
+const DROP_FAILURES: u8 = 2;
+
 /// Places of the area, at most all of them, in the order in which to [`PackOp::Drop`] them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Places {
@@ -229,6 +233,8 @@ pub enum PackOp {
 pub struct Packs {
     area: PackArea,
     places: [Place; PACK_PLACES as usize],
+    /// The drops that failed, per place.
+    failed: [u8; PACK_PLACES as usize],
     /// The last place written: the next one is taken after it, in turn.
     last: u8,
     serial: u32,
@@ -239,6 +245,7 @@ impl Packs {
         Packs {
             area,
             places: [Place::Free; PACK_PLACES as usize],
+            failed: [0; PACK_PLACES as usize],
             last: PACK_PLACES - 1,
             serial: 0,
         }
@@ -282,7 +289,9 @@ impl Packs {
         }
         let place = (1..=PACK_PLACES)
             .map(|i| (self.last + i) % PACK_PLACES)
-            .find(|&place| !matches!(self.places[usize::from(place)], Place::Kept { .. }))?;
+            .filter(|&place| !self.listed(place))
+            // The first of them, or else the first that is given up, which fails at its drop.
+            .min_by_key(|&place| self.given_up(place))?;
         // The place taken is erased first: it needs no second drop.
         let mut former = Places::default();
         for other in self.holding(code).filter(|&other| other != place) {
@@ -338,8 +347,16 @@ impl Packs {
         )
     }
 
+    /// Its drop failed [`DROP_FAILURES`] times.
+    fn given_up(&self, place: u8) -> bool {
+        self.failed
+            .get(usize::from(place))
+            .is_some_and(|&failed| failed >= DROP_FAILURES)
+    }
+
     /// One flash call at most, and whether it did what was asked. `false` without any call for a
-    /// request that leaves its place, changes a listed one, or reads a pack that is gone.
+    /// request that leaves its place, changes a listed one, reads a pack that is gone, or drops a place
+    /// that is given up.
     pub async fn perform<F: NorFlash>(&mut self, flash: &mut F, op: &mut PackOp) -> bool {
         match op {
             PackOp::Drop { place } => {
@@ -351,10 +368,14 @@ impl Packs {
                 if let Place::Kept { pack, .. } = held {
                     *held = Place::Stale(pack.code);
                 }
+                if self.given_up(place) {
+                    return false;
+                }
                 let erased = self.erase(flash, place, LAST_SECTOR).await;
                 if erased {
                     self.places[usize::from(place)] = Place::Free;
                 } else {
+                    self.failed[usize::from(place)] += 1;
                     // A worn sector does not take every later addition.
                     self.last = place;
                 }

@@ -160,7 +160,7 @@ impl Memory {
 pub struct Unit<'a, 'v> {
     /// The languages kept: `None` until the start has read them ([`packs_read`]). A unit without a
     /// pack area has read them: none.
-    pub kept: Option<&'a [PackCode]>,
+    pub kept: Option<&'v [PackCode]>,
     /// The data partition can hold packs.
     pub storage: bool,
     pub clock_set: bool,

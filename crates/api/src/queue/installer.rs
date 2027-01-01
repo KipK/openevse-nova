@@ -289,6 +289,12 @@ impl Slots {
         Ok(LanguageJob(self))
     }
 
+    /// Whether one runs: a restart waits for it as for a store, within its own bound, so that it does
+    /// not fall between two of its last flash calls.
+    pub fn language_runs(&self) -> bool {
+        self.with_table(|t| t.language)
+    }
+
     /// A factory reset or a restart was asked: a download ends, so that they follow their rules.
     pub(crate) fn language_must_end(&self) -> bool {
         self.with_table(|t| t.latch != Latch::Open || t.nova_restarts)

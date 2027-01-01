@@ -28,7 +28,7 @@ Crates touched: `api` (codes, routes, admission, address, tested on the host), `
 | L16 | `HEAP_RESERVE_BYTES`, 57,496 B, is what must stay free for an Off to be stored at its usual speed. The lower figure of a held update is only for a controller that sleeps | `firmware/esp32/src/ota.rs:102–112` |
 | L17 | While the access point runs, the emulated unit has 71,500 to 73,200 B free at rest, without a page open | `m6-ap-memory` tasks 2.2 |
 | L18 | The `config` task alone calls the flash, on core 0, one call per turn, after every setting that is due. Reads too: no HTTP answer reads the flash today | `firmware/esp32/src/flash.rs`, `config_task.rs` |
-| L19 | The router awaits the upload and the download in boxes, but their poll frames are in its own. The main stack of an update adds up to 23,408 B of 24,576 B in the release image | `firmware/esp32/src/http.rs`, step 1; `m6-github-update` D5b |
+| L19 | Before this change (D7 corrects it): the router awaits the upload and the download in boxes, but their poll frames are in its own. The main stack of an update adds up to 23,408 B of 24,576 B in the release image | `firmware/esp32/src/http.rs`, step 1; `m6-github-update` D5b |
 | L20 | The page reloads by itself when `info.build` changes. An image is confirmed about 30 s after its start, and the clock is unset for some seconds | `web-ui/src/lib/connection.svelte.ts`, `createBuildCheck`; `validity.rs`; `sntp.rs` |
 | L21 | `Intl.DisplayNames` gives each of the ten names in its own language | Node, 2027-01-01. Chromium, Firefox, WebKit: in 4.2 |
 | L22 | The overrun signal is on or off from the last live message. One sent while MQTT is away is lost, and the loss of the broker does not change it | `grid-measurement`, "The overrun signal is on only after a live message" |
@@ -158,6 +158,25 @@ The `config` task gets one more place where a single flash call may be waiting, 
 
 The probe takes 16 B of static RAM. `MAIN_BYTES` is unchanged: the screen words give back more. Stack of an update: the router's frame grows by 16 B in the release image and by none in the test one, so D5b gives 23,424 and 23,536 B, of 24,576. The poll of a route's future is inlined in that frame: what 3.3 adds there is added to an update too, and counted again.
 
+**Written, 2027-01-01** (tasks 3.2 to 3.4). First, the route of a language was polled in the frame of the router, as the update: 25,184 B for a language, over the limit, and 23,984 B for an update. That frame is 5,488 B, and neither needs it. So both now have their own poll function **beside** the router's and not under it: `apart` in `http.rs` makes the boxed future, `OwnFrame` keeps its poll out of the caller. Every other request stays as it was, about 220 B deeper.
+
+| Stack up to the signature check, `release esp32`, in bytes | Update before | Language before | **Update** | **Language** |
+|---|---:|---:|---:|---:|
+| Start of the chip, HTTP task | 208 | 208 | 208 | 208 |
+| HTTP connection, `picoserve` | 1,152 | 1,152 | 1,488 | 1,488 |
+| Router | 5,488 | 5,488 | 0 | 0 |
+| Route, polled | in the router | 1,200 | 2,640 | 1,040 |
+| `secure` and `Connection::handshake` | 368 | 368 | 320 | 320 |
+| Handshake, chain of three up to an RSA 4096 authority (`m6-tls-client` D5) | 16,768 | 16,768 | 16,768 | 16,768 |
+| **Total**, 24,576 at most | 23,984 | 25,184 | **21,424** | **19,824** |
+
+`download.rs` and `upload.rs` have the same gain. The deepest other request, MQTT's settings stored, adds up to 21,520 B (21,296 before). `/debug/tls` of the test images stays under the router: about 24,030 B, 270 more than before, so its reading on the board is no longer that of an update.
+
+| | `release esp32` | `test esp32` | `test esp32s3` |
+|---|---:|---:|---:|
+| Main stack, 32,768 B at least, `MAIN_BYTES` unchanged | 32,912 | 32,832 | 85,208 |
+| Read in the emulator, site under RSA (two signatures, not three) | | | language 18,960, 24,272 before; update 20,632, 23,056 before; 21,296 at most with event streams and an Off |
+
 ### D8. Translations
 
 The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns.
@@ -221,7 +240,9 @@ The choice stays apart from the page's: the screen is one for the house, the pag
 
 Measured on 2027-01-01: `main` 1,562,912 B; the branch with the page and the screen words 1,556,672 B, 1,555,184 B with one text per language (D11); with the probe of 3.1 (4,448 B: routes, refusals, one flash call) **1,559,632 B, 13,232 B left**.
 
-So the French texts pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
+**With 3.2 to 3.4, same day: 1,582,112 B, 9,248 B over the limit of that time** (1,581,584 B with the stack corrected, D7, and the remarks of the reviews). The firmware of the group takes 26,928 B with the probe, not 6,000 to 9,000. No part stands out: the route with its download 9,800 B, the connection shared with the update about what it was, the place and the read at the start 2,900 B, the admission and the checks 2,400 B, the rest in small pieces. **Owner, 2027-01-01: the limit goes up**, and the charger downloads the languages itself. It becomes 1,671,168 B, 85 % of the 1,966,080 B slot: 89,584 B left for `m6-mqtt-tls` and what follows. The limit is ours, the slot is the hard one. The browser as the way in stays for a charger without Internet, after the first beta (D10). The price is the time of an update, about 1 % longer.
+
+So the French texts were to pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
 ### D13. What the firmware owes (group 3)
 
@@ -237,7 +258,27 @@ The host crates decide; these are the glue's alone (safety review of group 2, 20
 | 6 | `GET` and `DELETE` asked in a loop, against the time an Off takes to be stored | 6.2 |
 | 7 | On the board: RAPI gap and Off during the erases, and real power cuts during an erase | 8.2, before the beta |
 
+How, in `http/languages.rs` and `pack_path.rs`: 1, the job is a value of the function that ends before the answer; 2, the token is the first value of `fetch`, so it drops last; 3, `open`; 4, `Texts`, the connection is reset; 5, `goes_on` ends the download with `busy`.
+
+Shown in the emulator (`test_languages.py`), besides 3 and 4:
+
+| # | Shown | By reading only |
+|---|---|---|
+| 1 | Any other change is `busy` until the pack is listed, and no sector is erased after that. A reader that stops in the middle holds nothing | Released before the answer is written: an answer fits the buffer of the connection, so a slow client cannot hold it up |
+| 2 | MQTT is back after each end: success, cut, each allocation refused, access point, charge. A restart and a reset end in a restart | |
+| 5 | The download ends with `busy` 464 ms after the access point, MQTT comes back beside it, and the heap once it closes | |
+| Order | No restart of the unit at any end: a 13th socket would be one | Socket, memory, then token: the order of the values in `fetch` |
+
 Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neither allocates nor grows one.
+
+**Self-check of the safety path**, 2027-01-01. No rule of RAPI, current, authorization or energy changes.
+
+1. *Check, then use.* Restart, reset, access point, charge and MQTT's token are one step (`start`), and the same things are looked at before each flash call (`goes_on`). The heap is read right before the allocations, without an `.await`; the box of the handshake comes after the connection, and may be refused.
+2. *Awaits.* The name, MQTT leaving, the network, each flash call. A charge, an Off, a restart or the access point may come there, and are seen within 250 ms or after the call or computation under way. Only the holder of the `LanguageJob` changes the packs.
+3. *Cancellation.* The client may leave: the request goes on. Everything held is given back by its drop. A dropped flash call is still made, and its answer reaches nobody.
+4. *Partial failure.* The description comes last: after a cut at any point, the former pack or the new one, or a free place. A restart waits for the job within its bound.
+5. *Time.* One monotonic clock in ms. 30 s from the token; a check at the very end counts as over.
+6. *Invariants.* Tested, in `nvs-map` and `api` on the host and in `test_languages.py`, but for what the table above shows by reading only.
 
 ## Failure modes
 
@@ -261,13 +302,14 @@ Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neit
 | | Larger than a place, not gzip | 502, reason `http`, nothing erased |
 | | Client gone | The download goes on |
 | | Update asked | Refused `busy` before its PIN, for about 42 s at most: name, token, last call |
-| | Restart or factory reset asked | The download ends with `busy`, the place stays free |
+| | Restart or factory reset asked | The download ends with `busy`, the place stays free, then the unit restarts. Once the description is being written, the calls left are made first. The restart waits for the whole job, as for a store: 10 s at most, 60 s when nobody asked for it, then it restarts anyway and the start settles what is left (D2) |
 | | Off, mode, setting, meter save | Stored before the next flash call of the pack; within 2000 ms, the bound of `tls-client`, to be made smaller by the measure of 6.2 |
 | | **Commands sent over MQTT during a cut without a charge**: Off, limit, mode | Lost, as when the broker restarts: Home Assistant shows the charger as unavailable meanwhile, and a later charge follows the former setting. Accepted: 30 s, on a press, or once after an update of Nova, which cuts MQTT itself |
 | | Overrun signal sent meanwhile | Lost (L22), without a charge to lower; it counts again at the next message |
 | | Meter values, 30 s at most | They age; the usual rule applies |
 | Flash | Power cut at any point | The old pack or the new one, never a half |
 | | Write, erase or read back failed | 503 `storage_error`, the place stays free; not tried again by itself |
+| | A place that cannot be erased | After two failures its description is not erased again before the next start: a removal asked for in a loop does not stop the other core each time. An addition takes another place |
 | | The former description cannot be erased | Two packs of one language: the rule of D2, at each start |
 | | Sector worn or changed later | The CRC at the start: not listed, and the page offers the language again |
 | Serve | Pack replaced or removed while a page reads it | Looked at before each piece: the connection is cut, the page starts in English, the next load has the new one |
