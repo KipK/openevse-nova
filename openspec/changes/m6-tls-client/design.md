@@ -49,13 +49,17 @@ Probe sources are kept in `.local/probes/m6-tls-2026-12-31/`. "Host" means a PC 
 
 ## Decisions
 
-### D1. Our verifier on `rustls-webpki`, on `embedded-tls` as published
+### D1. Our verifier on `rustls-webpki`, on `embedded-tls`
 
 The certificates are ours to check. `rustls-webpki` is the validator of rustls: paths, constraints, critical extensions, usage, names. It borrows the certificates where they were received, so the chain is never copied. Only the server's public key (at most 540 B) is kept until the signature of the handshake is checked.
 
-The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-31): its defects are corrected in the library itself, and Nova takes the next published version. Its state meanwhile:
+**Since 2027-01-01 (owner): the owner's fork**, pinned by its commit `4ba4355` of `KipK/embedded-tls`: the `main` of the library (`b976b3c`) and PR #245, nothing else. On a PC it corrects the two panics, the missing certificate and the dropped calls; the other lines below are to be tested again in 1.8. Nova goes back to crates.io with the first published version that holds all of it; until then the commit must stay reachable, so the branch `empty-record` is not deleted, nor moved without moving the pin. What the change costs is in A26 and `m6-mqtt-tls` D5: a stub in the place of the `rsa` crate, and our own drivers.
 
-| Defect of 0.19.0 | Until the next version |
+No correction is made in the fork alone: what Nova needs goes to the library through the owner.
+
+Before, the protocol was 0.19.0 from crates.io, unchanged:
+
+| Defect of 0.19.0 | What was accepted |
 |---|---|
 | A server without certificate is accepted (A20) | **Closed by Nova.** Our verifier notes that the server has proven its key, and nothing is sent before that note is read, whatever `open` answers |
 | Two panics can be reached from the network (A21) | Accepted for now: someone on the path can restart the Wi-Fi board. The controller goes on by itself |
@@ -63,7 +67,7 @@ The protocol is `embedded-tls` 0.19.0 from crates.io, unchanged (owner, 2026-12-
 | Messages out of order are not refused; a handshake record with nothing in it and a session ticket in clear are passed over (3.1); its offer names signatures Nova does not check | Accepted: the server still has to prove its key, and a signature Nova does not check is refused |
 | A dropped read loses bytes (A15), a dropped write or flush too | An update never drops one. `m6-mqtt-tls` needs the next version, or the fallback of its D5 |
 
-*Rejected*: `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password; depending on the development version of the library: not published, and larger (A26).
+*Rejected*: `mbedtls-rs`, 385,264 B measured in M0; checking no certificate at all because an image has its own checksum: it would not protect an MQTT password; a copy of the library corrected by us alone.
 
 ### D1b. Three signatures at most, and what an Off waits for
 
@@ -293,5 +297,5 @@ In this change TLS is in the test images only: nothing calls it in a release ima
 ## Risks
 
 - **Time on the processor.** Up to 1.1 s without the page, MQTT or a write of the settings, at each opening with P-384 (D1b). The emulator's speed on these computations is not known: only the board can tell.
-- **The next version of `embedded-tls`.** Its date is not known, its interface changes, and it is larger as it stands (A26). Nova is not published with TLS before the two panics are gone, unless the owner decides otherwise.
+- **The next published `embedded-tls`.** Its date is not known. Nova is published with the pinned fork if it comes later (owner, 2027-01-01); the return to crates.io is a change of two lines, if the interface is still the one of the pin.
 - **Two versions of SHA-256** in the image, as `embedded-tls` uses the older one. Accepted; included in A1.

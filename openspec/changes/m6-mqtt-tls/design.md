@@ -72,7 +72,7 @@ The entry needs its line among the exceptions of `schema.rs`: an older image ign
 
 One type of connection with two cases, clear and encrypted, so `minimq` is built once (C5). The session goes on owning its socket: `tls::Memory` replaces its two TCP buffers, and `tls::handshake` runs between the TCP connection and the CONNECT. `held_bytes()` reads 0 only once that memory is freed. The end keeps its order, `offline`, DISCONNECT, abort, without a TLS close.
 
-The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the next version of `embedded-tls` (C4, `m6-tls-client` 1.8), without which Nova is not published with TLS anyway. It must fit: `release esp32` at most **1,560,864 B** with it, which leaves the 12,000 B of this change (C10, C11).
+The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the `embedded-tls` of `m6-tls-client` 1.8 (C4), the owner's fork pinned until the next published version. It must fit: `release esp32` at most **1,560,864 B** with it, which leaves the 12,000 B of this change (C10, C11).
 
 **It fits, with a stub** (probe 0.3, 2027-01-01, `main` `b976b3c` with PR #245; the published version may differ):
 
@@ -142,7 +142,7 @@ Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in
 | | Certificate or settings changed meanwhile | Cut at once, new attempt with the new ones |
 | | Restart or update asked meanwhile | The computation under way ends, 1,200 ms at most, then all is freed |
 | | Off, overrun signal or badge meanwhile | As in `m6-tls-client` D1b and D7 |
-| | Record that makes `embedded-tls` 0.19.0 panic | Reset of the Wi-Fi board at each opening: not published before 1.8. The controller goes on, a new image on trial is kept (D6) |
+| | Record that makes `embedded-tls` 0.19.0 panic | Reset of the Wi-Fi board at each opening: gone with 1.8. The controller goes on, a new image on trial is kept (D6) |
 | Session | Record above 6,144 B | Session ended, counted as oversized, usual delay |
 | | Certificate replaced or removed | Session ended, readings cleared (D3) |
 | | Broker certificate renewed, exact match stored | `tls_certificate` until the new one is given. The guide advises to give the authority |

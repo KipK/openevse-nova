@@ -15,7 +15,7 @@ write code, specs and commits in English.
 - Sibling repos (workspace root) `../openevse_esp32_firmware`, `../open_evse`, `../OpenEVSE_Emulator`, `../esp-emulator` are **read-only references** (GPL: learn from them, don't copy code).
 
 ## Hard rules
-- No legacy OpenEVSE API compatibility, no manufacturer vehicle APIs. TLS (updates from GitHub, MQTT) ships **in v1**, language packs after it. OCPP 1.6J and TFT are **post-v1** (roadmap M6): don't implement them in v1 changes, but don't make choices that block them.
+- No legacy OpenEVSE API compatibility, no manufacturer vehicle APIs. TLS (updates from GitHub, MQTT), then language packs ship **in v1**. OCPP 1.6J and TFT are **post-v1** (roadmap M6): don't implement them in v1 changes, but don't make choices that block them.
 - One RAPI owner. Never send `$SC n M`, `$FF <safety> 0`, `$Z0`, `$FF E`, `$FC` outside explicit installer tools. No raw RAPI passthrough in production (the debug console sends only typed `ConsoleCommand`s: reads and bounded volatile sets, change `m1-debug-console` D1).
 - Current caps are min-combined; permission gates are AND-ed. External data expires per source.
 - Domain crates are `no_std` + `alloc` and must not depend on ESP-IDF.
