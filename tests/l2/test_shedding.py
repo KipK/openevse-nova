@@ -132,6 +132,11 @@ def _run_plant(unit, house_w: int, phases: int = 1) -> Plant:
 
 def _live(unit, house_w: int, phases: int = 1, **over) -> None:
     """Shedding active on the plant's readings, the vehicle charging steadily at what the house leaves."""
+    before = try_state(unit)
+    if before and before["status"].get("paused_by") == "user_pause":
+        # Nothing below ends it. Ended here for the tests that follow; this one fails and says where it comes from.
+        api(unit, "POST", "/api/v1/commands/resume", {})
+        pytest.fail(f"the test before left a user pause: {brief(before)}")
     _run_plant(unit, house_w, phases)
     put_shedding(unit, _shedding(**over))
     cap = _cap(house_w, phases)

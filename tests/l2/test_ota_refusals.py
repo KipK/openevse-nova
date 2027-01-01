@@ -82,6 +82,16 @@ def _plug(emu: ChainEmu, what: str) -> None:
     time.sleep(2)  # a poll or two more: the reading the checks use is the latest one
 
 
+def _unplug_and_save(emu: ChainEmu) -> None:
+    """Unplug the vehicle, then wait until the closed session is in flash. The save comes two readings after the
+    unplug, or 60 s after the save before it, and borrows about 20 KB of heap: the reserve of an upload without a hold
+    does not fit next to it, and the upload gets 503. Only for a session the flash does not hold yet: an unplug that
+    changes nothing in the record writes nothing."""
+    start = len(_log(emu))
+    _plug(emu, "disconnect")
+    wait_until(lambda: "config: store Energy ok=true" in _log(emu)[start:], timeout_s=90, what="the closed session saved")
+
+
 def _other(emu: ChainEmu, images: dict):
     return images["b"] if build_suffix(emu) == "a" else images["a"]
 
@@ -215,7 +225,7 @@ def test_scenario_vehicle_plugged_in_during_a_foreign_upload(unit, foreign):
     result["_thread"].join(timeout=300)
     _refused(unit, before, result, 409, "vehicle_connected", erased=True)
     print(f"3.4 vehicle plugged mid-upload: curl total {result['total_s']:.1f} s")
-    _plug(unit, "disconnect")
+    _unplug_and_save(unit)  # the next test uploads at once
 
 
 def test_scenario_link_down_during_a_foreign_upload(unit, foreign):

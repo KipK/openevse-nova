@@ -44,6 +44,7 @@ STATE_NEW, STATE_PENDING, STATE_VALID = 0, 1, 2
 MARKED = re.compile(r"^\s*(\d+) INFO\s+nova_esp32::validity: image: running slot marked valid after 30 s of "
                     r"healthy running \(otadata PendingVerify -> Valid, one sector erased\)$", re.M)
 MARKED_ANY = "image: running slot marked valid"
+MARKED_END = "(otadata PendingVerify -> Valid, one sector erased)"  # the end of the line: nothing left to cut
 
 
 def _missing(reason: str) -> None:
@@ -218,8 +219,8 @@ def test_scenario_torn_inactive_entry_is_ignored(image, chip, workdir):
     torn = bytearray(_entry(7, STATE_NEW))
     torn[28] ^= 0x01
     nv.place(flash, off + SECTOR, bytes(torn).ljust(SECTOR, b"\xFF"))
-    text, before = _run(chip, flash, workdir / "torn-inactive.log", "--exit-on", MARKED_ANY, "--timeout", "90s")
-    assert MARKED.search(text)
+    text, before = _run(chip, flash, workdir / "torn-inactive.log", "--exit-on", MARKED_END, "--timeout", "90s")
+    assert MARKED_ANY in text and MARKED_END in text
     after = flash.read_bytes()
     assert read_entries(after)[0][1] == STATE_VALID
     assert after[off + SECTOR:off + 2 * SECTOR] == before[off + SECTOR:off + 2 * SECTOR], "the torn entry was touched"

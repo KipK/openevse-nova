@@ -106,16 +106,17 @@ def _heap(port: int, host: str, clients: int, running: socket.socket | None = No
     (open streams and a running upload, D19), measured here, never assumed. The row is refused when the unit counts
     another number than `clients` (the figure would belong to another row), when `min_free` is under
     `MIN_FREE_FLOOR`, or, given the socket of a running upload, when the unit has answered it by the time the figures
-    were read (the upload ended: they would be the idle figures, not the upload's). The stats read is bounded by
+    were read (the upload was refused at its first sector, or it ended: they would be the idle figures, not the
+    upload's). That answer is looked at first, for it explains a wrong count. The stats read is bounded by
     `http_request_retry`."""
     time.sleep(SETTLE_S)
     doc = _stats(port, host)
     row = {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "long_lived": doc["ws"]["clients"]}
+    if running is not None:
+        early = _answer(running, 0.3)
+        assert early is None, f"the unit answered the upload before its figures were read: {early[:400]!r}; {row}"
     assert row["long_lived"] == clients, f"{clients} long-lived clients expected, the unit counts {row['long_lived']}: {row}"
     assert row["min_free"] >= MIN_FREE_FLOOR, f"min_free under {MIN_FREE_FLOOR} B: {row}"
-    if running is not None:
-        late = _answer(running, 0.3)
-        assert late is None, f"the upload ended before its figures were read: {late[:120]!r}"
     return row
 
 
@@ -381,7 +382,8 @@ def _mqtt_state(unit: dict) -> str:
 
 def _running_upload(port: int, host: str, token: str, own_image: bytes) -> socket.socket:
     """An upload admitted and fed its first 100,000 B: not answered before its body (an answer within 5 s is a
-    refusal, e.g. 503 `busy` from a yield that did not free the heap in time)."""
+    refusal, e.g. 503 `busy` from a yield that did not free the heap in time). A refusal at the first sector comes
+    after the body: `_heap` reports it."""
     sock = _upload(port, host, token, own_image)
     first = _answer(sock, 5)  # a refusal comes after the proof wait (3 s, no controller here) and the yield (0.5 s)
     assert first is None, f"the upload was answered before its body: {first[:200] if first else first!r}"
