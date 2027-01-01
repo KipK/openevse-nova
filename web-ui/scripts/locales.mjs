@@ -1,7 +1,10 @@
 // `lcd.*` are the words of the charger's two-line screen: plain letters, a few characters, and only for the languages it can show.
 // Checks the texts of the languages that are not in the image (src/locales/<code>.json): no unknown key, the placeholders of
 // the English text, every plural form, no HTML, a size that fits a place of the charger.
+// An old pack may serve a newer image: an English text that changed under the same key since the highest version tag
+// fails, unless `reworded.json` holds the key with the new text (the old translations still fit).
 // A missing text is only counted, unless `--complete` is given. Usage: node scripts/locales.mjs [--complete] [code…]
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
@@ -18,10 +21,22 @@ const read = code => JSON.parse(readFileSync(new URL(`../src/locales/${code}.jso
 const placeholders = text => [...new Set(text.match(/\{\w+\}/g))].sort().join(' ');
 const en = read('en');
 const plural = /\.(one|other)$/;
+const git = (...command) => execFileSync('git', command, { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+
+/** The highest version tag (the names of tools/release.sh: a beta is below its version), if there is one. */
+function lastVersion() {
+  if (git('rev-parse', '--is-shallow-repository').trim() !== 'false') {
+    console.error('locales: shallow checkout, the version tags cannot be read: fetch the whole history (`git fetch --unshallow --tags`)');
+    process.exit(1);
+  }
+  const version = /^v\d+\.\d+\.\d+(-beta\.\d+)?$/;
+  const tags = git('-c', 'versionsort.suffix=-beta', 'tag', '--list', '--sort=version:refname', 'v*');
+  return tags.split('\n').filter(tag => version.test(tag)).at(-1);
+}
 
 /** The keys that a language needs: the English ones, with the plural forms that it uses for whole numbers. */
 function keysOf(code) {
-  const rules = new Intl.PluralRules(code);
+  const rules = new Intl.PluralRules(code === 'pt' ? 'pt-PT' : code);
   const forms = new Set(Array.from({ length: 201 }, (_, count) => rules.select(count)));
   return new Set(Object.keys(en).flatMap(key => {
     if (key.startsWith('lcd.') && !screenLanguages.includes(code)) return [];
@@ -31,6 +46,16 @@ function keysOf(code) {
 }
 
 let failed = false;
+const version = lastVersion();
+if (version) {
+  const before = JSON.parse(git('show', `${version}:./src/locales/en.json`));
+  const reworded = JSON.parse(readFileSync(new URL('reworded.json', import.meta.url), 'utf8'));
+  for (const [key, text] of Object.entries(before)) {
+    if (!(key in en) || en[key] === text || reworded[key] === en[key]) continue;
+    console.error(`en: ${key}: changed since ${version}. Use a new key, or put the new text in scripts/reworded.json if the translations still fit`);
+    failed = true;
+  }
+}
 for (const code of asked.length ? asked : codes) {
   if (!codes.includes(code)) throw new Error(`unknown language ${code}`);
   if (!existsSync(new URL(`../src/locales/${code}.json`, import.meta.url))) {
@@ -53,7 +78,9 @@ for (const code of asked.length ? asked : codes) {
   }
   const missing = [...needed].filter(key => !(key in texts));
   if (complete) problems.push(...missing.map(key => `${key}: missing`));
-  const bytes = gzipSync(JSON.stringify(texts), { level: 9 }).length;
+  // The pack that a charger stores: without the words of its screen, which are in the image.
+  const pack = Object.fromEntries(Object.entries(texts).filter(([key]) => !key.startsWith('lcd.')));
+  const bytes = gzipSync(JSON.stringify(pack), { level: 9 }).length;
   if (bytes > maxBytes) problems.push(`${bytes} B compressed, ${maxBytes} at most`);
   for (const problem of problems) console.error(`${code}: ${problem}`);
   console.log(`${code}: ${Object.keys(texts).length} texts, ${missing.length} missing, ${bytes} B compressed`);

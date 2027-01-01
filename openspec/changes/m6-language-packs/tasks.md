@@ -25,7 +25,7 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 
 ## 1. Translations
 
-- [ ] 1.1 [L1] `web-ui/scripts/locales.mjs` (written on 2026-12-31) in `npm run check`, with `pt-PT` for Portuguese and the size measured without `lcd.*`. Check: one failing fixture per rule; a missing text only counted, refused with `--complete`. Comparison of `en.json` with the highest version tag and `reworded.json` (D8); `ci.yml`: the `ui` job with the whole history. Check: a text changed under the same key, listed, changed again; no version yet; a shallow checkout fails
+- [x] 1.1 [L1] `web-ui/scripts/locales.mjs` (written on 2026-12-31) in `npm run check`, with `pt-PT` for Portuguese and the size measured without `lcd.*`. Check: one failing fixture per rule; a missing text only counted, refused with `--complete`. Comparison of `en.json` with the highest version tag and `reworded.json` (D8); `ci.yml`: the `ui` job with the whole history. Check: a text changed under the same key, listed, changed again; no version yet; a shallow checkout fails. Done 2027-01-01: 15 tests; 25 texts missing in nine languages (1.7)
 - [x] 1.2 `es`, `it`, `pt`: translation and second reading. Check: 1.1 passes without a missing text Done 2026-12-31
 - [x] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech Done 2026-12-31
 - [x] 1.4 `zh`, `ja`, `ko`: same. Check: same Done 2026-12-31

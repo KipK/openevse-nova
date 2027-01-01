@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/size.mjs",
-    "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/lint.mjs && node scripts/contrast.mjs && node scripts/help.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/lint.mjs && node scripts/contrast.mjs && node scripts/help.mjs && node scripts/locales.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "fixtures:check": "node scripts/fixtures.mjs && ../api/check.sh .samples"

@@ -97,6 +97,9 @@ jobs:
         working-directory: web-ui
     steps:
       - uses: actions/checkout@v5
+        with:
+          # scripts/locales.mjs compares en.json with the highest version tag, and refuses a shallow checkout.
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: "22"

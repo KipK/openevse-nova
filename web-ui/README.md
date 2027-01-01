@@ -71,6 +71,9 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
   Keep scratch components outside `src/` to reproduce the same scope numbers.
 - `src/lib/i18n.svelte.ts`, `src/locales/{en,fr}.json`: `t(key, params)`, plurals as `<key>.one` / `<key>.other`, fallback fr, en, key.
   The build ships the keys once: `packFrench` in `vite.config.ts` bundles the French texts in the order of the English keys.
+- `scripts/locales.mjs` (in `npm run check`): the other languages. A missing text is only counted (`--complete` refuses it). An English
+  text reworded under the same key since the last version fails: use a new key, or add it with its new text to
+  `scripts/reworded.json` if the old translations still fit.
 - `src/lib/help.ts`, `src/Help.svelte`, `scripts/help.mjs`: the "?" help. A topic is a name in the list of `help.ts`, with `docs/help/en/<topic>.md` and `docs/help/fr/<topic>.md`; the window reads them from GitHub.
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists
