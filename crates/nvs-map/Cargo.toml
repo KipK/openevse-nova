@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 # `RecordKey` and `MAX_RECORD_LEN`: the map stores the record envelopes of m1-config D2.
 config = { path = "../config" }
-# `ClosedSession`, a row of the session history; already under `config`.
+# `ClosedSession`, a row of the session history, and the codes of the language packs; already under `config`.
 evse-core = { path = "../evse-core" }
 # The map itself (design D8). Pinned: the latch below depends on how this exact version reports
 # and auto-repairs corruption (`src/map.rs` doc). no_std, no alloc with default features off;

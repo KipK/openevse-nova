@@ -43,8 +43,8 @@ use crate::command::{is_stop, Outcome};
 use crate::error::ApiError;
 
 mod installer;
-pub use installer::InstallerWait;
 pub(crate) use installer::Uploading;
+pub use installer::{InstallerWait, LanguageJob};
 
 /// How long a handler waits for the charger's reply once its command is queued.
 pub const REPLY_TIMEOUT_MS: u64 = 1000;
@@ -151,6 +151,8 @@ struct Table {
     installer_id: u32,
     /// An upload was admitted and has not ended, with an update hold or not.
     uploading: bool,
+    /// A language is downloaded or removed (`m6-language-packs`).
+    language: bool,
     /// A restart of Nova was asked. Never cleared: it always comes.
     nova_restarts: bool,
 }
@@ -180,6 +182,7 @@ impl Slots {
                 installer: None,
                 installer_id: 0,
                 uploading: false,
+                language: false,
                 nova_restarts: false,
             })),
         }

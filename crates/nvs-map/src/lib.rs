@@ -8,6 +8,8 @@
 //! - [`find_history_sectors`], [`HistoryScan`], [`HistoryStore`]: the rows of the session history
 //!   in two sectors of the data partition.
 //! - [`find_certificate_sector`], [`CertificateArea`]: the broker certificate in one more sector.
+//! - [`find_pack_area`], [`PackScan`], [`Packs`], [`Addition`]: the language packs in sectors 2 to
+//!   29 of the data partition.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
 //! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
@@ -30,6 +32,7 @@ mod history;
 mod map;
 mod ota_plan;
 mod otadata;
+mod packs;
 mod partition;
 mod ram;
 
@@ -61,11 +64,16 @@ pub use otadata::{
     OtaEntry, OtaLayout, OtaLayoutError, OtaScan, OwnEntry, Standing, StateWrite, SwitchEntry,
     MAX_OTA_SLOTS, OTADATA_SIZE, OTA_ENTRY_LEN, STATE_OFFSET,
 };
+pub use packs::{
+    Addition, Pack, PackArea, PackFailed, PackNext, PackOp, PackRef, PackScan, PackSource, Packs,
+    Places as PackPlaces, PACK_PLACES, PACK_READ, PACK_WRITE,
+};
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;
 pub use partition::{
-    find_certificate_sector, find_history_sectors, find_nvs, FlashRegions, HistoryArea,
-    NvsLookupError, NvsPartition, PartitionKind, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
+    find_certificate_sector, find_history_sectors, find_nvs, find_pack_area, FlashRegions,
+    HistoryArea, NvsLookupError, NvsPartition, PartitionKind, PARTITION_TABLE_LEN,
+    PARTITION_TABLE_OFFSET,
 };
 pub use ram::{FlashStats, RamFlash, RamFlashError};
 pub use sequential_storage::map::MapConfigError;

@@ -48,8 +48,12 @@ On a request that names a code, Nova SHALL download the pack of that language fr
 - **WHEN** the browser is closed during the download
 - **THEN** the download completes and the pack is stored
 
+#### Scenario: Pack republished during a download
+- **WHEN** the site changes the file, keeping its size, between two ranges
+- **THEN** the response is 502 `download_failed` with the reason `http`, and the languages kept do not change
+
 ### Requirement: Three languages are kept
-Nova SHALL keep up to 3 packs of at most 28,608 B each, over restarts and updates. A further language SHALL be refused with 409 `languages_full` until one is removed. Replacing a language SHALL be possible with 3 kept.
+Nova SHALL keep up to 3 packs of at most 28,608 B each, over restarts and updates. A further language SHALL be refused with 409 `languages_full` until one is removed. Replacing a language SHALL be possible with 3 kept. Nova SHALL never list more than 3, whatever an interrupted addition left. While the start has not read the packs, a request on a language SHALL be answered 503 `busy`, and never as if none were kept.
 
 #### Scenario: Fourth language
 - **WHEN** `fr`, `de` and `it` are kept and a user asks for `es`
@@ -58,6 +62,14 @@ Nova SHALL keep up to 3 packs of at most 28,608 B each, over restarts and update
 #### Scenario: Language replaced with three kept
 - **WHEN** `fr`, `de` and `it` are kept and `de` is asked for again
 - **THEN** `de` is replaced and the three are listed
+
+#### Scenario: Asked just after a start
+- **WHEN** a kept language is asked for, added or removed before the packs are read
+- **THEN** each response is 503 `busy`
+
+#### Scenario: Fourth pack left on the flash
+- **WHEN** with `fr` and `de` kept, an addition of `es` is cut after its description is written, then `it` is added and Nova restarts
+- **THEN** `fr`, `de` and `it` are listed
 
 #### Scenario: Restart
 - **WHEN** Nova restarts with two languages kept
@@ -110,14 +122,14 @@ Adding, reading or removing a language SHALL NOT change a current, a pause, a mo
 
 #### Scenario: Restart asked during a download
 - **WHEN** a restart or a factory reset is asked for while a pack is downloaded
-- **THEN** the download ends, its place is left free, and the restart follows its usual rules
+- **THEN** the download ends, its place is left free, and the restart follows its usual rules; once the description of the new pack is being written, the few calls left are made first
 
 #### Scenario: Language asked during an update
 - **WHEN** a language is asked for while an update of Nova runs
 - **THEN** the response is 409 `update_in_progress` and the update goes on
 
 ### Requirement: No download with MQTT during a charge
-While MQTT is enabled and a charge runs, a request to add a language SHALL be refused with 409 `charge_in_progress`, before the name of the site is looked up and again before the MQTT session ends. A charge that starts during the download SHALL end it with the same answer. Without MQTT, Nova SHALL accept a language at any time of a charge.
+While MQTT is enabled and a charge runs, a request to add a language SHALL be refused with 409 `charge_in_progress`, before the name of the site is looked up and again before the MQTT session ends. A charge that starts during the download SHALL end it with the same answer, unless the new pack is already being described: it is then stored, and the answer is 200. Without MQTT, Nova SHALL accept a language at any time of a charge.
 
 #### Scenario: Charge running
 - **WHEN** MQTT is enabled, a car charges and `de` is asked for
@@ -152,7 +164,7 @@ The MQTT session, encrypted or not, SHALL end before the connection to the site 
 
 #### Scenario: Memory taken meanwhile
 - **WHEN** the memory was there at the admission and is missing once the MQTT session has ended
-- **THEN** the response is 503 `busy`, nothing is written, MQTT comes back, and the request counts among the 10 of the hour
+- **THEN** the response is 502 `download_failed` with the reason `memory`, nothing is written, MQTT comes back, the request counts among the 10 of the hour, and the page does not ask again by itself
 
 #### Scenario: Command sent during the cut
 - **WHEN** no charge runs, and the overrun signal and a mode Off are sent over MQTT during the download, then again once MQTT is back

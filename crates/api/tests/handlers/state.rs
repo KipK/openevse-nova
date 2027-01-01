@@ -2,8 +2,9 @@
 use api::render::{self, STATE_BUF};
 use api::route::Call;
 use api::state::{
-    info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, NetworkView,
-    ScheduleView, SheddingView, Snapshot, SolarView, StateContext, StationLink, VehicleView,
+    info_doc, state_doc, ControllerVersion, EnergyView, FlashErases, InfoDoc, LanguageDoc,
+    NetworkView, ScheduleView, SheddingView, Snapshot, SolarView, StateContext, StationLink,
+    VehicleView,
 };
 use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
@@ -28,6 +29,7 @@ use crate::charger_support::{config, normal, ChargerHarness, Grid};
 use crate::commands::post;
 use crate::link_support::{FakeController, Override};
 use crate::samples::{exchange, request, route, sample, settings, write, Exchange};
+use api::ws::FRAME_BUF;
 
 /// The information document of a unit with nothing known about its controller or network.
 pub fn info() -> InfoDoc<'static> {
@@ -1667,4 +1669,43 @@ fn the_rest_of_the_state_is_the_same_with_the_values_of_the_car() {
     let with = get_state_with_car(&h, &[SOC], "vehicle_known").body;
     let without = get_state_with_car(&h, &[], "vehicle_unknown").body;
     assert_eq!(with.replace(vehicle, r#""vehicle":null,"#), without);
+}
+
+/// `local-api` "Packs are served to the page": `languages` is absent while the packs are not read,
+/// empty when there is none, and a change sends a new `info` message.
+#[test]
+fn a_change_of_languages_sends_a_new_info_message() {
+    let cfg = config();
+    let charger = evse_core::charger::Charger::new(cfg, normal(16_000));
+    let snapshot = Snapshot::read(&charger, 0);
+    let ctx = context();
+    let one = [LanguageDoc {
+        code: "de",
+        version: "v1.2.0",
+    }];
+    let mut session = api::ws::Session::new();
+    let mut buf = [0; FRAME_BUF];
+    let mut infos = Vec::new();
+    let steps: [Option<&[LanguageDoc]>; 5] = [None, Some(&[]), Some(&one), Some(&one), Some(&[])];
+    for (i, languages) in (0..).zip(steps) {
+        for tick in 0..12 {
+            let now = i * 60_000 + tick * 500;
+            let doc = || info().with_languages(languages);
+            let sent = session.poll(now, &snapshot, &ctx, doc, &mut buf).unwrap();
+            let Some(len) = sent else { continue };
+            let text = core::str::from_utf8(&buf[..len]).unwrap();
+            if text.starts_with(r#"{"type":"info""#) {
+                infos.push(text.to_owned());
+            }
+        }
+    }
+    assert_eq!(infos.len(), 4, "one per change: {infos:?}");
+    assert!(!infos[0].contains("languages"));
+    assert!(infos[1].ends_with(r#""languages":[]}}"#), "{}", infos[1]);
+    assert!(
+        infos[2].contains(r#""languages":[{"code":"de","version":"v1.2.0"}]"#),
+        "{}",
+        infos[2]
+    );
+    assert!(infos[3].contains(r#""languages":[]"#));
 }

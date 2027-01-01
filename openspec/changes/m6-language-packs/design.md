@@ -45,6 +45,8 @@ Crates touched: `api` (codes, routes, admission, address, tested on the host), `
 
 `web-ui/src/locales/<code>.json` without the keys `lcd.*`, made compact, then gzip. Codes: `fr`, `es`, `de`, `cs`, `nl`, `it`, `pt`, `zh`, `ja`, `ko`. The charger stores it and serves it as it is, with `Content-Encoding: gzip`: it never unpacks it. The browser does, and takes only texts whose key exists in English.
 
+A plural form that English lacks (`.few` in Czech) is taken when English has `.other`, and a pack with no known text counts as failed.
+
 Portuguese is the one of Portugal and Chinese is simplified, until someone asks for another. The page gives `pt-PT` to `Intl` (L4).
 
 *Rejected*: the texts without their keys (5.8 KB less in French), which ties a pack to one exact build: an update without Internet would lose the language.
@@ -55,7 +57,9 @@ The four places follow the history: sectors 2 to 29, seven sectors each, 28,672 
 
 To add: once the first range is accepted and starts as gzip, erase the last sector of a free place, then erase and write each sector of the pack, read the whole back against its CRC, write the description, erase that of the former pack of the same language. A power cut at any point leaves the old one or the new one. The free place taken is the next one after the last one written since the start, in turn.
 
-The `config` task reads the descriptions and the CRCs (86 KB at most) **once the control loop runs**, one read per turn: the start of the charger does not wait for them. Until then a request waits, and `info` has no `languages`, so the page offers nothing. Nothing is erased. If two complete packs of one language are found, the one that has the version of the image wins, else the first; the other counts as a free place. So does a description whose source the image does not know.
+The `config` task reads the descriptions and the CRCs (86 KB at most) **once the control loop runs**, one read per turn: the start of the charger does not wait for them. Until then `GET`, `PUT` and `DELETE` answer 503 `busy`, without waiting, and `info` has no `languages`, so the page offers nothing: "not read" is never taken for "none kept". Nothing is erased. If two complete packs of one language are found, the one that has the version of the image wins, else the first; the other counts as a free place. So does a description whose source the image does not know, and so does an installer's until task 10.1 (D10).
+
+**At most three are listed.** A fourth place can hold a complete description: of an addition left after it was written, or of a pack whose description could not be read at a start before another addition. The start lists the first three languages in the order of the places, and the next addition erases the descriptions of the other languages that are not listed, before it writes its own. From the write of its description on, an addition is no longer given up for a time limit or a charge: its remaining calls are made, and the answer is 200 once the pack is listed. The former places of a language are erased the oldest first, and the erasing stops at the first failure, so an older pack never outlives a newer one.
 
 The CRC is against a bad flash, not against an attacker: TLS says where the pack comes from.
 
@@ -64,6 +68,10 @@ The CRC is against a bad flash, not against an attacker: TLS says where the pack
 `PUT /api/v1/languages/{code}` without a body. The address is `lang/<version>/<code>.json.gz` below the project's site, made of fixed text, the version of the image when it is `vX.Y.Z` or `vX.Y.Z-beta.N`, and a code of the list. Any other build, development ones included, uses `main` in the place of the version, as the help does: a development version leaves the site after two nights (L13), its users must still be able to add a language.
 
 The content is always the project's own, which is why no password is asked: a guest can add a language, not write a text. `DELETE` on the same address removes one.
+
+**What the page is answered.** `PUT` and `DELETE` are sent without a body or `Content-Type`; `PUT` answers 200 once the pack can be read (the page reads no body) and `DELETE` 204, both within 60 s, after which the page gives up. In `info.languages`, `version` is the `info.build` of the image that stored the pack, also for a build whose address says `main`. A refusal is the usual error body, with `reason` on 502 `download_failed`. A change of `languages` sends a new `info` message, as the other members of the document do.
+
+**One version of the file.** The site can be published again between two ranges, with the same size. The first answer's `ETag` is kept, as its CRC-32, and a range with another one, none or two ends the download with 502 `download_failed`, `http`. The local site of the emulator tests must send on every 206 an `ETag` that stays for one content and changes with it.
 
 **No try again in the firmware.** A pack is 5 ranges. The first failure ends the request with its reason. `Range`, `Site::range`, `read` and `within` of the update serve both; `Attempts`, the hold, the PIN and the slot stay with the update.
 
@@ -83,9 +91,9 @@ There is no socket for both (L9), and an encrypted session has the only TLS memo
 
 Without MQTT nothing can be lost: a language can be added at any time. A removal and a reading never touch MQTT.
 
-**Order.** Refusals of the admission, memory included; counted; name of the site; charge; MQTT's token; memory; connection. On any end: socket, memory, then the token. A house without Internet never loses its session for a language. The token is taken without MQTT too: MQTT could be enabled meanwhile.
+**Order.** Refusals of the admission, memory included; counted; name of the site; restart, charge and MQTT's token in one synchronous step (`LanguageJob::start`, where the 30 s start); memory; connection. On any end: socket, memory, then the token. A house without Internet never loses its session for a language. The token is taken without MQTT too: MQTT could be enabled meanwhile.
 
-**Memory.** At the admission, the free heap and what MQTT holds must cover the whole need, as `heap_now` does for an update: a request that cannot succeed does not cut the session. The memory is taken once MQTT has given its own back. If something else took it in between, the answer is 503 `busy` and MQTT comes back: the one refusal that costs a cut, and it was counted.
+**Memory.** At the admission, the free heap and what MQTT holds must cover the whole need, as `heap_now` does for an update: a request that cannot succeed does not cut the session. The memory is taken once MQTT has given its own back. If something else took it in between, or an allocation of the connection fails, the answer is 502 `download_failed` with the reason `memory`, and MQTT comes back: the one refusal that costs a cut, and it was counted. Not `busy`, which the page asks again: one press could cut MQTT 7 times and use 7 of the 10 admissions.
 
 | | Bytes |
 |---|---:|
@@ -95,7 +103,7 @@ Without MQTT nothing can be lost: a language can be added at any time. A removal
 
 With the access point up it does not fit (L17): 503 `busy`. That is why nothing is offered until the restart that ends the setup (D6).
 
-**Time.** 30 s from the token, looked at before each range and before each flash call: a flash call under way ends. So MQTT is away 30 s at most plus its reconnection, which starts within 2000 ms. An update is refused for 10 s more at worst, the time of the name.
+**Time.** 30 s from the token, looked at before each range and before each flash call, until the description of the new pack is written (the few calls left then go to their end, D2): a flash call under way ends. So MQTT is away 30 s at most plus its reconnection, which starts within 2000 ms. An update is refused for 10 s more at worst, the time of the name.
 
 *Rejected*: a 13th slot, so that a clear session stays: 352 B of static RAM that the unit no longer has (L14), and nothing gained with an encrypted session.
 
@@ -176,7 +184,7 @@ Its text is the installer's, not the project's. The description says so from the
 
 The translations are written (L27), so the screen gets its eight languages at once (owner, 2027-01-01): English, French, Spanish, German, Czech, Dutch, Italian, Portuguese. Chinese, Japanese and Korean homes read it in English: the part cannot show their characters (L23).
 
-- **One file per language**: the words are the keys `lcd.*` of the page's files. `evse-core` gets a small `build.rs`, which reads the eight files and writes the tables; `serde_json` runs on the build machine only; the lock file of the firmware, which is its own, gains it. The words leave `screen.rs`, where they are a second copy today. A word missing on `main` is the English one; a version is refused without it (D8).
+- **One file per language**: the words are the keys `lcd.*` of the page's files. `evse-core` gets a small `build.rs`, which reads the eight files and writes the tables; `serde_json` runs on the build machine only; the lock file of the firmware, which is its own, gains it. The words leave `screen.rs`, where they are a second copy today. A word that is missing, not plain ASCII or too wide stops the build, on `main` too: a new word of the screen comes with its eight translations.
 - **In the image, not in the packs**: the screen keeps its language without Internet, after an update, and with any three packs.
 - Plain ASCII: accents dropped, `ae`, `oe`, `ue` in German. Every language but English writes a decimal comma.
 - **The tables stay in flash**: one `static` indexed by word and language, never a `match` on the language, which would be put in RAM (L11). 1,440 B of pointers and lengths more, for a main stack that is at its floor.
@@ -202,6 +210,22 @@ The choice stays apart from the page's: the screen is one for the house, the pag
 
 So the French texts pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
+### D13. What the firmware owes (group 3)
+
+The host crates decide; these are the glue's alone (safety review of group 2, 2027-01-01):
+
+| # | Obligation | Checked in |
+|---|---|---|
+| 1 | The `LanguageJob` is kept until the last flash call has ended, and released before the answer is written: a client that reads slowly holds nothing | 3.3, 3.5 |
+| 2 | MQTT's token is released on every end of a download, each failure included | 3.3, 6.1 |
+| 3 | Length, `ETag` and `PackRef` of a `GET` come from one `find` | 3.4 |
+| 4 | A read that is refused cuts the connection, never ends the body short | 3.4 |
+| 5 | The access point opened by the button during a download: the download and the setup network both keep their memory, or the download ends | 3.3, 6.1 |
+| 6 | `GET` and `DELETE` asked in a loop, against the time an Off takes to be stored | 6.2 |
+| 7 | On the board: RAPI gap and Off during the erases, and real power cuts during an erase | 8.2, before the beta |
+
+Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neither allocates nor grows one.
+
 ## Failure modes
 
 | Step | Event | Result |
@@ -218,7 +242,8 @@ So the French texts pay for the whole change, and no more: the room stays what i
 | Download | Name not found | 502 `download_failed`, `dns`, after 10 s at most. MQTT never left |
 | | Charge that started while the name was looked up, MQTT enabled | 409 `charge_in_progress`, MQTT never left |
 | | **Charge that starts during the cut**, MQTT enabled | The download ends with 409 `charge_in_progress` within 250 ms, or after the computation or the flash call under way; MQTT starts to connect within 2000 ms. Until it is back: the caps in force, and the usual fallback for old values |
-| | Memory gone once MQTT has left | 503 `busy`, MQTT comes back; counted |
+| | Memory gone once MQTT has left | 502 `download_failed`, `memory`, MQTT comes back; counted; the page does not ask again by itself |
+| | The site publishes the file again during the download | 502, reason `http`: the ranges are of one `ETag` |
 | | Certificate, cut, 404, silence, 30 s passed | 502 with the reason; the free place stays free, what was kept stays |
 | | Larger than a place, not gzip | 502, reason `http`, nothing erased |
 | | Client gone | The download goes on |

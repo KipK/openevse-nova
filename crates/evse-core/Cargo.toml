@@ -14,5 +14,11 @@ rapi = { path = "../rapi" }
 # Bounded event queue of the charger (design D10); no_std, already used by `rapi`.
 heapless = "0.9.4"
 
+[build-dependencies]
+# Reads the translation files for the words of the two-line screen; runs on the build machine only.
+serde_json = "1"
+
 [dev-dependencies]
 proptest = "1"
+# The screen's tests compare what is shown with the translation files.
+serde_json = "1"

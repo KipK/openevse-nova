@@ -1219,6 +1219,25 @@ pub struct InfoDoc<'a> {
     #[serde(serialize_with = "page_names")]
     open_pages: Pages,
     phases: Option<u8>,
+    /// Absent until the packs of the flash were read (`m6-language-packs` D2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    languages: Option<&'a [LanguageDoc<'a>]>,
+}
+
+/// One language that Nova keeps.
+#[derive(Serialize)]
+pub struct LanguageDoc<'a> {
+    pub code: &'static str,
+    /// `info.build` of the image that stored it.
+    pub version: &'a str,
+}
+
+impl<'a> InfoDoc<'a> {
+    /// With the languages kept; `None` while they are not read.
+    pub fn with_languages(mut self, languages: Option<&'a [LanguageDoc<'a>]>) -> Self {
+        self.languages = languages;
+        self
+    }
 }
 
 fn ipv4_text(octets: [u8; 4]) -> String<15> {
@@ -1273,5 +1292,6 @@ pub fn info_doc<'a>(
         },
         open_pages: settings.open_pages,
         phases: settings.phases,
+        languages: None,
     }
 }

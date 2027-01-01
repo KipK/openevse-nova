@@ -4,6 +4,8 @@
 //! The address is made of fixed text, a [`Version`] and the [`Chip`]. Nothing else of a request gets
 //! into it, so no request leads to another host or another file.
 
+use config::crc32;
+use evse_core::language::PackCode;
 use heapless::Vec;
 
 use crate::error::ApiError;
@@ -33,6 +35,8 @@ pub enum DownloadFailure {
     NotPublished,
     /// Any other answer than the range asked for.
     Http,
+    /// A language only: the memory of the connection was gone once MQTT had left.
+    Memory,
 }
 
 impl DownloadFailure {
@@ -45,6 +49,7 @@ impl DownloadFailure {
             TlsHandshake => "tls_handshake",
             NotPublished => "not_published",
             Http => "http",
+            Memory => "memory",
         })
     }
 }
@@ -166,15 +171,29 @@ impl Range {
     /// that waits.
     #[inline(never)]
     pub fn request(self, version: &Version, chip: Chip) -> Vec<u8, REQUEST_MAX> {
-        let len = self.total.map_or(SECTOR, |total| self.len_in(total));
-        let last = self.start.saturating_add(len.saturating_sub(1));
-        let mut out = Vec::new();
-        let parts: [&[u8]; 11] = [
-            b"GET /openevse-nova/firmware/",
+        self.get([
+            b"firmware/",
             version.0.as_slice(),
             b"/nova-",
             chip.name().as_bytes(),
-            b".bin HTTP/1.1\r\nHost: ",
+            b".bin",
+        ])
+    }
+
+    /// The request for this range of the file at `path` below the project's site.
+    fn get(self, path: [&[u8]; 5]) -> Vec<u8, REQUEST_MAX> {
+        let len = self.total.map_or(SECTOR, |total| self.len_in(total));
+        let last = self.start.saturating_add(len.saturating_sub(1));
+        let mut out = Vec::new();
+        let [a, b, c, d, e] = path;
+        let parts: [&[u8]; 13] = [
+            b"GET /openevse-nova/",
+            a,
+            b,
+            c,
+            d,
+            e,
+            b" HTTP/1.1\r\nHost: ",
             HOST.as_bytes(),
             b"\r\nRange: bytes=",
             &decimal(self.start),
@@ -201,6 +220,16 @@ impl Range {
         block: &mut [u8],
         received: usize,
     ) -> Result<Option<Answer>, DownloadFailure> {
+        let tagged = self.tagged_answer(block, received)?;
+        Ok(tagged.map(|(answer, _)| answer))
+    }
+
+    /// [`Self::answer`], with the CRC-32 of the `ETag`: none when it is missing or given twice.
+    fn tagged_answer(
+        self,
+        block: &mut [u8],
+        received: usize,
+    ) -> Result<Option<(Answer, Option<u32>)>, DownloadFailure> {
         const REFUSED: DownloadFailure = DownloadFailure::Http;
         let bytes = block.get(..received).ok_or(REFUSED)?;
         let unfinished = if received < block.len() {
@@ -218,7 +247,7 @@ impl Range {
             }
             _ => return Err(REFUSED),
         }
-        let (mut length, mut range) = (None, None);
+        let (mut length, mut range, mut etag, mut etags) = (None, None, None, 0u32);
         loop {
             let Some((header, after)) = line(rest) else {
                 return unfinished;
@@ -243,6 +272,10 @@ impl Range {
                 range
                     .replace(content_range(value.trim_ascii()).ok_or(REFUSED)?)
                     .is_some()
+            } else if is(b"etag") {
+                etags = etags.saturating_add(1);
+                etag = (etags == 1).then(|| crc32(value.trim_ascii()));
+                false
             } else {
                 is(b"transfer-encoding") || is(b"content-encoding")
             };
@@ -264,11 +297,62 @@ impl Range {
             return Err(REFUSED);
         }
         block.copy_within(received - body..received, 0);
-        Ok(Some(Answer {
+        let answer = Answer {
             total,
             len,
             received: body,
-        }))
+        };
+        Ok(Some((answer, etag)))
+    }
+}
+
+/// A range of a language pack (change `m6-language-packs`, design D3): all of one pack come from
+/// one version of the file, told by the `ETag` of the site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackRange {
+    range: Range,
+    /// The CRC-32 of the `ETag` of the first answer.
+    etag: Option<u32>,
+}
+
+impl PackRange {
+    pub const FIRST: Self = Self {
+        range: Range::FIRST,
+        etag: None,
+    };
+
+    /// As [`Range::after`], with what [`Self::answer`] gave for the first range.
+    pub fn after(received: u32, total: u32, etag: u32) -> Self {
+        Self {
+            range: Range::after(received, total),
+            etag: Some(etag),
+        }
+    }
+
+    /// The request: the packs of the version of the image whose `info.build` is `build` when that
+    /// is a release or a beta, else those of `main`. Nothing else of `build` gets into the address.
+    #[inline(never)]
+    pub fn request(self, build: &str, code: PackCode) -> Vec<u8, REQUEST_MAX> {
+        let version = Version::parse(build.as_bytes()).filter(|_| build.starts_with('v'));
+        let dir = version.as_ref().map_or(&b"main"[..], |v| v.0.as_slice());
+        self.range
+            .get([b"lang/", dir, b"/", code.code().as_bytes(), b".json.gz"])
+    }
+
+    /// As [`Range::answer`], and the CRC-32 of the `ETag`, which must be there, once, and that of
+    /// the first range: else two versions of a file of one size would make one pack.
+    pub fn answer(
+        self,
+        block: &mut [u8],
+        received: usize,
+    ) -> Result<Option<(Answer, u32)>, DownloadFailure> {
+        let Some((answer, etag)) = self.range.tagged_answer(block, received)? else {
+            return Ok(None);
+        };
+        match etag {
+            Some(etag) if self.etag.is_none_or(|first| first == etag) => Ok(Some((answer, etag))),
+            _ => Err(DownloadFailure::Http),
+        }
     }
 }
 

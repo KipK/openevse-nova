@@ -10,7 +10,7 @@ use evse_core::charger::{
 };
 use evse_core::constraints::{CapSource, Gate, Gates};
 use evse_core::screen::{
-    in_force, BadgeAddition, DisplayText, Facts, Inputs, ScreenMaker, ROTATION_MS,
+    in_force, BadgeAddition, DisplayText, Facts, Inputs, Language, ScreenMaker, ROTATION_MS,
     SCREEN_MAX_AGE_MS, UNKNOWN_BADGE_MS,
 };
 use evse_core::status_led::{self, Network, Settings, StatusLed};
@@ -46,7 +46,7 @@ fn facts(status: ChargeStatus) -> Facts {
 
 fn inputs(status: ChargeStatus) -> Inputs {
     Inputs {
-        text: DisplayText::En,
+        language: Some(Language::En),
         off_at_rest: true,
         facts: facts(status),
         state_age_ms: 0,
@@ -107,7 +107,7 @@ fn second(inputs: &Inputs) -> String {
 }
 
 fn in_french(mut inputs: Inputs) -> Inputs {
-    inputs.text = DisplayText::Fr;
+    inputs.language = Some(Language::Fr);
     inputs
 }
 
@@ -538,9 +538,11 @@ fn scenario_missing_ground() {
 #[test]
 fn scenario_turned_off() {
     let mut i = charging(Some(16_000));
-    i.text = DisplayText::Controller;
+    i.language = DisplayText::default().language();
     assert_eq!(Rig::default().turn(0, &i).0, Screen::Controller);
     assert_eq!(DisplayText::default(), DisplayText::Controller);
+    assert_eq!(DisplayText::En.language(), Some(Language::En));
+    assert_eq!(DisplayText::Fr.language(), Some(Language::Fr));
 }
 
 #[test]
@@ -621,13 +623,11 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
             now_minute: s.1,
             next_minute: s.2,
         });
-    let text = prop::sample::select(vec![
-        DisplayText::Controller,
-        DisplayText::En,
-        DisplayText::Fr,
-    ]);
+    let language = prop::option::of(prop::sample::select(
+        LANGUAGES.map(|(language, _)| language).to_vec(),
+    ));
     (
-        text,
+        language,
         facts,
         prop_oneof![0..=1_000u64, any::<u64>()],
         any::<bool>(),
@@ -655,7 +655,7 @@ fn any_inputs() -> impl Strategy<Value = Inputs> {
         ),
     )
         .prop_map(|i| Inputs {
-            text: i.0,
+            language: i.0,
             facts: i.1,
             state_age_ms: i.2,
             boost: i.3,
@@ -689,14 +689,14 @@ proptest! {
                 || matches!(i.facts.status, ChargeStatus::Fault { .. });
             let red = status_led::colour(i.facts.status, i.facts.controller_fault())
                 == status_led::Colour::Red;
-            if red || i.text == DisplayText::Controller {
+            if red || i.language.is_none() {
                 prop_assert_eq!(screen, Screen::Controller);
             } else {
                 prop_assert!(!fault || i.facts.status == ChargeStatus::Unknown);
                 prop_assert!(matches!(screen, Screen::Nova(_)));
                 if i.state_age_ms > status_led::STATE_MAX_AGE_MS {
-                    let unknown = ["State unknown", "Etat inconnu"];
-                    prop_assert!(unknown.contains(&lines[0].as_str()));
+                    let (_, code) = LANGUAGES[i.language.expect("not the controller's") as usize];
+                    prop_assert_eq!(&lines[0], &word(code, "unknown"));
                 }
             }
         }
@@ -1073,7 +1073,7 @@ fn a_recovery_prompt_hides_neither_a_fault_nor_a_badge() {
     let fault = holding(inputs(ChargeStatus::Fault { state: 6 }), Stage::Confirm);
     assert_eq!(Rig::default().turn(0, &fault).0, Screen::Controller);
     let mut own = holding(inputs(ChargeStatus::Disconnected), Stage::Confirm);
-    own.text = DisplayText::Controller;
+    own.language = None;
     assert_eq!(Rig::default().turn(0, &own).0, Screen::Controller);
     let i = holding(badge_wait(RfidAccess::Waiting), Stage::Access);
     let i = adding(i, BadgeAddition::Waiting);
@@ -1106,4 +1106,166 @@ fn scenario_badge_at_night_lights_the_display() {
     assert_eq!(rig.woken(100_250, &i, true).0, Screen::Nova(lit));
     // Held there: no further wake, the delay runs out.
     assert_eq!(rig.turn(160_250, &i).0, Screen::Nova(dark));
+}
+
+// ---- the eight languages (change `m6-language-packs`, design D11) ----------------------
+
+/// With the code of their translation file.
+const LANGUAGES: [(Language, &str); 8] = [
+    (Language::En, "en"),
+    (Language::Fr, "fr"),
+    (Language::Es, "es"),
+    (Language::De, "de"),
+    (Language::Cs, "cs"),
+    (Language::Nl, "nl"),
+    (Language::It, "it"),
+    (Language::Pt, "pt"),
+];
+
+/// A word of the screen, as the translation file of the page has it.
+fn word(code: &str, key: &str) -> String {
+    let path = format!(
+        "{}/../../web-ui/src/locales/{code}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file = std::fs::read_to_string(path).expect("a translation file");
+    let texts: serde_json::Value = serde_json::from_str(&file).expect("JSON");
+    let text = texts[format!("lcd.{key}")].as_str().expect("a word");
+    text.to_string()
+}
+
+/// An input for each state of the first line, with the figure it shows.
+fn every_state() -> Vec<(&'static str, Inputs, &'static str)> {
+    use ChargeStatus::*;
+    let by_gate = |closed: &[Gate]| paused(nova(PauseCause::Gate), closed);
+    let with_access = |access| {
+        let mut i = by_gate(&[Gate::Rfid]);
+        i.access = access;
+        i
+    };
+    let with_binding = |binding| {
+        let mut i = by_gate(&[Gate::BelowMinimum]);
+        i.facts.binding = binding;
+        i
+    };
+    let addition = |a| adding(inputs(Disconnected), a);
+    let mut hot = charging(Some(15_800));
+    hot.facts.temperature_limited_a = Some(12);
+    vec![
+        ("unknown", inputs(Unknown), ""),
+        ("ready", inputs(Disconnected), "16 A"),
+        ("pluggedIn", inputs(Connected), "16 A"),
+        ("charging", charging(Some(15_800)), "15.8 A"),
+        ("hot", hot, "12 A"),
+        ("off", by_gate(&[Gate::ModeOff]), ""),
+        ("userPause", inputs(nova(PauseCause::UserPause)), ""),
+        ("updating", by_gate(&[Gate::FirmwareUpdate]), ""),
+        ("seePage", by_gate(&[Gate::UnsupportedController]), ""),
+        ("tapBadge", with_access(RfidAccess::Waiting), ""),
+        ("unknownBadge", unknown_at(0), ""),
+        ("rfidError", with_access(RfidAccess::ReaderError), ""),
+        ("addBadge", addition(BadgeAddition::Waiting), ""),
+        ("badgeAdded", addition(BadgeAddition::Added), ""),
+        (
+            "badgeAlreadyStored",
+            addition(BadgeAddition::AlreadyStored),
+            "",
+        ),
+        ("badgeNotAdded", addition(BadgeAddition::NotAdded), ""),
+        ("pressStart", by_gate(&[Gate::ManualStart]), ""),
+        ("limitReached", by_gate(&[Gate::SessionLimit]), ""),
+        ("scheduled", by_gate(&[Gate::Schedule]), ""),
+        ("waitingSun", with_binding(CapSource::Solar), ""),
+        ("homePower", with_binding(CapSource::LoadShedding), ""),
+        ("tooLow", with_binding(CapSource::Installer), ""),
+        ("starting", by_gate(&[]), ""),
+        ("disabled", inputs(Disabled), ""),
+    ]
+}
+
+/// A line of the table: 16 columns at most, plain ASCII.
+fn assert_fits(line: &str) {
+    assert!(line.len() <= 16, "{line:?}");
+    assert!(line.bytes().all(|b| (b' '..=b'~').contains(&b)), "{line:?}");
+}
+
+/// Spec "Longest texts": the words of the files, on their rows.
+#[test]
+fn every_state_and_label_in_every_language() {
+    for (language, code) in LANGUAGES {
+        let of = |mut i: Inputs| {
+            i.language = Some(language);
+            i
+        };
+        let comma = if language == Language::En { "." } else { "," };
+        for (key, i, figure) in every_state() {
+            let line = first(&of(i));
+            assert_fits(&line);
+            let label = word(code, key);
+            let figure = figure.replace('.', comma);
+            let expected = match key {
+                _ if figure.is_empty() => label,
+                "hot" => format!("{label} {figure}"),
+                _ => format!("{label}{figure:>w$}", w = 16 - label.len()),
+            };
+            assert_eq!(line, expected, "{code} {key}");
+        }
+        for (stage, key) in [
+            (Stage::Access, "wifi"),
+            (Stage::Reset, "reset"),
+            (Stage::Confirm, "confirm"),
+        ] {
+            let i = of(holding(inputs(ChargeStatus::Disconnected), stage));
+            assert_eq!(second(&i), word(code, key), "{code}");
+        }
+        let mut energy = inputs(ChargeStatus::Connected);
+        energy.session_wh = 12_499;
+        let expected = format!("{} 12{comma}4 kWh", word(code, "energy"));
+        assert_eq!(second(&of(energy)), expected);
+        let start = of(scheduled(false, 1_200, 1_320));
+        assert_eq!(second(&start), format!("{} 22:00", word(code, "starts")));
+        let end = of(scheduled(true, 1_500, 1_800));
+        assert_eq!(second(&end), format!("{} 06:00", word(code, "ends")));
+    }
+}
+
+/// The widest figures beside the words of every language.
+#[test]
+fn extreme_values_in_every_language() {
+    for (language, code) in LANGUAGES {
+        let of = |mut i: Inputs| {
+            i.language = Some(language);
+            i
+        };
+        for status in [ChargeStatus::Disconnected, ChargeStatus::Connected] {
+            let mut i = inputs(status);
+            i.facts.permitted_ma = 80_000;
+            let line = first(&of(i));
+            assert_fits(&line);
+            assert!(line.ends_with(" 80 A"), "{code} {line:?}");
+        }
+        let line = first(&of(charging(Some(80_000))));
+        assert_fits(&line);
+        assert!(line.ends_with(" 80,0 A") || line.ends_with(" 80.0 A"));
+        // A temperature current that no charger has is left out where it does not fit.
+        for a in [80, 99, 100, u8::MAX] {
+            let mut i = charging(Some(16_000));
+            i.facts.temperature_limited_a = Some(a);
+            let line = first(&of(i));
+            assert_fits(&line);
+            let label = word(code, "hot");
+            let full = format!("{label} {a} A");
+            let expected = if full.len() <= 16 { full } else { label };
+            assert_eq!(line, expected, "{code}");
+        }
+        for wh in [99_999, 100_000, 9_999_999, 10_000_000, u64::MAX] {
+            let mut i = inputs(ChargeStatus::Connected);
+            i.session_wh = wh;
+            let line = second(&of(i));
+            assert_fits(&line);
+            // Gone only where even the whole kWh do not fit beside the word.
+            let whole = format!("{} {} kWh", word(code, "energy"), wh / 1000);
+            assert_eq!(line.is_empty(), whole.len() > 16, "{code} {wh}");
+        }
+    }
 }

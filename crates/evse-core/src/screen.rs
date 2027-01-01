@@ -37,6 +37,21 @@ type Line = String<24>;
 /// A current above this one is no current of a charger: it gives no figure.
 const MAX_MA: u32 = MAX_CURRENT_MA.unsigned_abs();
 
+/// The languages of the screen, in the order of the columns of [`WORDS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    En,
+    Fr,
+    Es,
+    De,
+    Cs,
+    Nl,
+    It,
+    Pt,
+}
+
+const LANGUAGES: usize = Language::Pt as usize + 1;
+
 /// Who writes the display, as the installer chose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayText {
@@ -53,6 +68,15 @@ impl DisplayText {
         // Not a `match`, for the same reason as [`WORDS`].
         static NAMES: [&str; DisplayText::Fr as usize + 1] = ["controller", "en", "fr"];
         NAMES[self as usize]
+    }
+
+    /// The language Nova writes in; `None` with the controller's own text.
+    pub fn language(self) -> Option<Language> {
+        match self {
+            DisplayText::Controller => None,
+            DisplayText::En => Some(Language::En),
+            DisplayText::Fr => Some(Language::Fr),
+        }
     }
 
     pub fn parse(name: &str) -> Option<DisplayText> {
@@ -141,7 +165,8 @@ pub enum BadgeAddition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inputs {
-    pub text: DisplayText,
+    /// The language of the screen; `None` leaves the controller its own text.
+    pub language: Option<Language>,
     /// The backlight goes off while the LEDs rest.
     pub off_at_rest: bool,
     pub facts: Facts,
@@ -193,42 +218,30 @@ enum State {
     Disabled,
 }
 
-/// The words of the first line, English and French, in the order of [`State`]. A `static` and not a
-/// `match`: the ESP32 linker script keeps in RAM the tables that the compiler makes of a `match`.
-static WORDS: [[&str; 2]; State::Disabled as usize + 1] = [
-    ["State unknown", "Etat inconnu"],
-    ["Ready", "Libre"],
-    ["Plugged in", "Branchee"],
-    ["Charging", "En charge"],
-    ["Hot: max", "Chaud: max"],
-    ["Charging off", "Charge arretee"],
-    ["Paused", "En pause"],
-    ["Updating", "Mise a jour"],
-    ["See the web page", "Voir la page web"],
-    ["Tap badge", "Badge SVP"],
-    ["Unknown badge", "Badge inconnu"],
-    ["RFID error", "Erreur RFID"],
-    ["Tap new badge", "Badge a ajouter"],
-    ["Badge added", "Badge ajoute"],
-    ["Already stored", "Deja enregistre"],
-    ["Badge not added", "Badge non ajoute"],
-    ["Press Start", "Attend Demarrer"],
-    ["Limit reached", "Limite atteinte"],
-    ["Scheduled later", "Attend l'heure"],
-    ["Waiting for sun", "Attend le soleil"],
-    ["Home power high", "Delestage"],
-    ["Current too low", "Courant trop bas"],
-    ["Starting soon", "Reprise bientot"],
-    ["Disabled", "Desactivee"],
-];
+/// The words of the screen in its languages, made by `build.rs` from the `lcd.*` keys of the
+/// translation files: the states in the order of [`State`], the prompts in the order of [`Stage`],
+/// then the labels of the second line. A `static` and no `match` on the word or the language: the
+/// ESP32 linker script keeps in RAM the tables that the compiler makes of one.
+static WORDS: [[&str; LANGUAGES]; ENDS + 1] = include!(concat!(env!("OUT_DIR"), "/lcd_words.rs"));
 
-/// The prompts of the second line, English and French, in the order of [`Stage`]. A `static` for
-/// the same reason as [`WORDS`].
-static PROMPTS: [[&str; 2]; Stage::Confirm as usize + 1] = [
-    ["Release: Wi-Fi", "Lacher: Wi-Fi"],
-    ["Release: reset", "Lacher: reset"],
-    ["Hold 3 s: erase", "3 s pour effacer"],
-];
+/// The rows of [`WORDS`] after the states.
+const PROMPTS: usize = State::Disabled as usize + 1;
+const ENERGY: usize = PROMPTS + Stage::Confirm as usize + 1;
+const STARTS: usize = ENERGY + 1;
+const ENDS: usize = STARTS + 1;
+
+fn word(row: usize, language: Language) -> &'static str {
+    WORDS[row][language as usize]
+}
+
+/// The decimal mark: a comma in every language but English.
+fn comma(language: Language) -> char {
+    if language == Language::En {
+        '.'
+    } else {
+        ','
+    }
+}
 
 /// The first line before its words: a state and its figure, A, or tenths of A while charging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,9 +298,9 @@ impl First {
     }
 
     /// The label, with its figure ended on the last column.
-    fn line(self, french: bool) -> Line {
-        let label = WORDS[self.state as usize][usize::from(french)];
-        let comma = if french { ',' } else { '.' };
+    fn line(self, language: Language) -> Line {
+        let label = word(self.state as usize, language);
+        let comma = comma(language);
         let mut figure = Line::new();
         // Every figure is bounded: none of these can fill its line.
         let _ = match (self.state, self.figure) {
@@ -297,8 +310,9 @@ impl First {
         };
         let mut line = Line::new();
         let _ = match self.state {
-            State::Hot => write!(line, "{label} {figure}"),
             _ if figure.is_empty() => line.write_str(label),
+            State::Hot if label.len() + 1 + figure.len() > COLUMNS => line.write_str(label),
+            State::Hot => write!(line, "{label} {figure}"),
             _ => {
                 let width = COLUMNS.saturating_sub(label.len());
                 write!(line, "{label}{:>width$}", figure.as_str())
@@ -366,11 +380,11 @@ impl Detail {
     const ALL: [Detail; 3] = [Detail::Energy, Detail::Change, Detail::Address];
 
     /// Its line; `None` while it is not known, or does not fit.
-    fn line(self, inputs: &Inputs, french: bool) -> Option<Line> {
+    fn line(self, inputs: &Inputs, language: Language) -> Option<Line> {
         let fresh = inputs.state_age_ms <= STATE_MAX_AGE_MS;
         match self {
-            Detail::Energy if fresh => energy_line(inputs.session_wh, french),
-            Detail::Change if fresh => change_line(inputs, french),
+            Detail::Energy if fresh => energy_line(inputs.session_wh, language),
+            Detail::Change if fresh => change_line(inputs, language),
             Detail::Energy | Detail::Change => None,
             Detail::Address => {
                 let mut line = Line::new();
@@ -382,12 +396,8 @@ impl Detail {
 }
 
 /// The session energy once above 0: tenths of kWh, whole kWh once they do not fit.
-fn energy_line(wh: u64, french: bool) -> Option<Line> {
-    let (label, comma) = if french {
-        ("Charge", ',')
-    } else {
-        ("Session", '.')
-    };
+fn energy_line(wh: u64, language: Language) -> Option<Line> {
+    let (label, comma) = (word(ENERGY, language), comma(language));
     if wh == 0 {
         return None;
     }
@@ -402,7 +412,7 @@ fn energy_line(wh: u64, french: bool) -> Option<Line> {
 
 /// The next start or end, less than 24 h away, where the schedule decides it: in mode Scheduled,
 /// with no Boost, nothing that only the user ends, and no goal that this vehicle has reached.
-fn change_line(inputs: &Inputs, french: bool) -> Option<Line> {
+fn change_line(inputs: &Inputs, language: Language) -> Option<Line> {
     let facts = &inputs.facts;
     let schedule = inputs.schedule;
     let held = matches!(
@@ -422,12 +432,7 @@ fn change_line(inputs: &Inputs, french: bool) -> Option<Line> {
     if away >= u32::from(DAY_MINUTES) {
         return None;
     }
-    let label = match (in_slot, french) {
-        (false, false) => "Starts",
-        (false, true) => "Debut",
-        (true, false) => "Ends",
-        (true, true) => "Fin",
-    };
+    let label = word(if in_slot { ENDS } else { STARTS }, language);
     let minute = next % u32::from(DAY_MINUTES);
     let mut line = Line::new();
     write!(line, "{label} {:02}:{:02}", minute / 60, minute % 60).ok()?;
@@ -459,14 +464,13 @@ impl ScreenMaker {
         let facts = &inputs.facts;
         // An old state may show a fault that is over, never hide one: the controller knows.
         let red = status_led::colour(facts.status, facts.controller_fault()) == Colour::Red;
-        let french = inputs.text == DisplayText::Fr;
-        if inputs.text == DisplayText::Controller || red {
+        let Some(language) = inputs.language.filter(|_| !red) else {
             *self = ScreenMaker {
                 spent_refusal_ms: inputs.unknown_badge_at_ms,
                 ..ScreenMaker::default()
             };
             return Screen::Controller;
-        }
+        };
         let stale = inputs.state_age_ms > STATE_MAX_AGE_MS;
         let charging = !stale && facts.status == ChargeStatus::Charging;
         // A dark display cannot be read, and the button that wakes it also pauses the charge.
@@ -491,13 +495,13 @@ impl ScreenMaker {
         let second = match inputs.recovery {
             Some(stage) => {
                 let mut line = Line::new();
-                // The longest prompt is 16 characters.
-                let _ = line.push_str(PROMPTS[stage as usize][usize::from(french)]);
+                // `build.rs` holds a prompt to 16 characters.
+                let _ = line.push_str(word(PROMPTS + stage as usize, language));
                 line
             }
-            None => self.turn(now_ms, inputs, french, dark),
+            None => self.turn(now_ms, inputs, language, dark),
         };
-        self.lines = [first.line(french), second];
+        self.lines = [first.line(language), second];
 
         let colour = if dark { 0 } else { backlight(led.colour) };
         let [first, second] = self.lines();
@@ -516,11 +520,11 @@ impl ScreenMaker {
     }
 
     /// The second line. The turn stops while the backlight is off.
-    fn turn(&mut self, now_ms: u64, inputs: &Inputs, french: bool, dark: bool) -> Line {
+    fn turn(&mut self, now_ms: u64, inputs: &Inputs, language: Language, dark: bool) -> Line {
         if let Some((detail, since_ms)) = self.second {
             if dark || now_ms.saturating_sub(since_ms) < ROTATION_MS {
                 // One that is no longer known leaves at once.
-                if let Some(line) = detail.line(inputs, french) {
+                if let Some(line) = detail.line(inputs, language) {
                     return line;
                 }
             }
@@ -528,7 +532,7 @@ impl ScreenMaker {
         let after = self.second.map_or(0, |(detail, _)| detail as usize + 1);
         let next = (0..Detail::ALL.len())
             .map(|i| Detail::ALL[(after + i) % Detail::ALL.len()])
-            .find_map(|detail| Some((detail, detail.line(inputs, french)?)));
+            .find_map(|detail| Some((detail, detail.line(inputs, language)?)));
         self.second = next.as_ref().map(|(detail, _)| (*detail, now_ms));
         next.map_or_else(Line::new, |(_, line)| line)
     }

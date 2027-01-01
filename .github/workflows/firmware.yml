@@ -17,6 +17,7 @@ on:
       - "firmware/**"
       - "crates/**"
       - "!crates/*/tests/**" # host tests, not compiled into the firmware
+      - "web-ui/src/locales/**" # the words of the two-line screen (crates/evse-core/build.rs)
       - "tests/l2/**"
       - "tools/nova-rapi-relay/**"
       - "tools/nova-nvs/**"

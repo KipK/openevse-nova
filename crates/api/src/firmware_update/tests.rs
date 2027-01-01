@@ -922,6 +922,29 @@ fn state_json(snapshot: &Snapshot, ctx: &StateContext) -> String {
     String::from_utf8(buf[..n].to_vec()).unwrap()
 }
 
+/// `firmware-update` "Update asked while a language is downloaded": refused before the PIN, and
+/// nothing is held; the language goes on.
+#[test]
+fn scenario_update_asked_while_a_language_is_downloaded() {
+    let (mut s, c) = Session::new();
+    let st = Statics::new();
+    let job = st.slots.begin_language().unwrap();
+    let refused = s.admit(&c.request(935_312), &st.unit());
+    assert_eq!(refused.map(|_| ()), Err(ApiError::Busy));
+    assert_eq!(st.slots.update_hold(), 0);
+    assert!(!st.slots.is_updating());
+    // The language still runs, and its end frees the way.
+    assert_eq!(st.slots.begin_language().map(|_| ()), Err(ApiError::Busy));
+    drop(job);
+    let upload = s.upload(&c.request(935_312), &st.unit()).unwrap();
+    // And the other way round.
+    assert_eq!(
+        st.slots.begin_language().map(|_| ()),
+        Err(ApiError::UpdateInProgress)
+    );
+    drop(upload);
+}
+
 #[test]
 fn scenario_second_client_watches_an_update() {
     let (mut s, c) = Session::new();

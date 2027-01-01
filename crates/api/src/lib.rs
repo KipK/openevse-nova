@@ -27,6 +27,7 @@ pub mod input_token;
 pub mod installer;
 pub mod installer_auth;
 mod json;
+pub mod languages;
 pub mod lockout;
 pub mod mdns;
 pub mod mqtt;
