@@ -25,7 +25,6 @@ years of experience with real chargers, come from it and from its contributors. 
 
 Nova is not a fork. It asks another question: what would this firmware look like if it were designed today, from an
 empty page? The code, the web page, the API and the way charging decisions are made are all new.
-**[What that means inside](#why-bare-metal-async-rust)**
 
 ## The same essentials
 
@@ -39,6 +38,8 @@ over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account
 [What each feature is called in Nova](docs/en/switch-to-nova.md#what-changes)
 
 ## What is different
+
+### In use
 
 - **One screen for the daily use.** It always says why charging waits or slows down. An option that you do not use stays
   out of sight.
@@ -54,6 +55,26 @@ over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account
   pages that ask for it.
 - **[A new API](api/README.md)**, documented from end to end: HTTP, WebSocket and [MQTT](api/mqtt.md)
   ([browse it](https://redocly.github.io/redoc/?nocors&url=https://raw.githubusercontent.com/KipK/openevse-nova/main/api/openapi.yaml)).
+
+### Inside
+
+- **No operating system.** The original firmware runs on ESP-IDF, FreeRTOS and Arduino libraries. Nova runs directly on
+  the chip, with only the small Rust scheduler that the Wi-Fi driver needs. Waiting for the network, the flash or the
+  controller costs almost no memory.
+- **Charging is a pure state machine.** Readings, commands and the time go in, decisions come out. This code knows
+  nothing of the hardware or the network, so thousands of situations are replayed on a PC in seconds, and the very same
+  code then runs in the charger. On all but the oldest ESP32 chips it has a processor core of its own, away from the
+  web page and the network.
+- **Memory is planned, not hoped for.** Tasks and their stacks are sized when the firmware is built, and the build fails
+  if the stack or the image no longer fits. When memory runs short, the web page or an update is told to try again; the
+  charge goes on.
+- **Whole families of crashes are gone.** Apart from a few marked lines that touch the hardware, Rust refuses to build
+  a program that uses freed memory, or in which two tasks change the same data at once. Writing past the end of a buffer stops the program
+  instead of silently corrupting something else. Nova then restarts by itself, and the controller protects the charge
+  meanwhile.
+
+Espressif's Wi-Fi driver is still C, and some bugs are possible in any language.
+**[The details, and the limits](#why-bare-metal-async-rust)**
 
 ## What Nova does not do
 
