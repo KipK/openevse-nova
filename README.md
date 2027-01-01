@@ -5,14 +5,25 @@ features you know from the original firmware, rebuilt from scratch in Rust.
 
 **[Install it](docs/en/switch-to-nova.md) · Guides: [English](docs/en/README.md) | [Français](docs/fr/README.md) · [Home Assistant card](https://github.com/KipK/openevse-nova-card) · [API](api/README.md)**
 
-<p align="center">
-  <img src="docs/images/charge-light.png" alt="Charging screen, light theme: a block filled with the battery of the car up to 62 %, power, allowed maximum, session energy, charging time, mode and pause button" width="250">
-  &nbsp;
-  <img src="docs/images/charge-dark.png" alt="Charging screen, dark theme, in Solar mode: 2.5 kW, following the sun up to 11 A, with Pause and Boost" width="250">
-  &nbsp;
-  <a href="https://github.com/KipK/openevse-nova-card"><img src="docs/images/home-assistant-card.png" alt="The Home Assistant card: charging from the sun at 2.5 kW, car battery at 64 % with a limit of 80 %, current slider, mode, pause and Boost" width="250"></a>
-</p>
+<table align="center">
+  <tr><th colspan="2">Nova on a computer, day and night</th></tr>
+  <tr>
+    <td><img src="docs/images/desktop-light.png" alt="Charging screen on a computer, light theme: menu on the left, the charge in the middle, the current limit on the right" width="400"></td>
+    <td><img src="docs/images/desktop-dark.png" alt="Charging screen on a computer, dark theme, in Solar mode: 2.5 kW, following the sun up to 11 A" width="400"></td>
+  </tr>
+</table>
 
+<table align="center">
+  <tr>
+    <th colspan="2">Nova on a phone</th>
+    <th><a href="https://github.com/KipK/openevse-nova-card">The card for Home Assistant</a></th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/charge-light.png" alt="Charging screen, light theme: a block filled with the battery of the car up to 62 %, power, allowed maximum, session energy, charging time, mode and pause button" width="250"></td>
+    <td><img src="docs/images/charge-dark.png" alt="Charging screen, dark theme, in Solar mode: 2.5 kW, following the sun up to 11 A, with Pause and Boost" width="250"></td>
+    <td><a href="https://github.com/KipK/openevse-nova-card"><img src="docs/images/home-assistant-card.png" alt="The Home Assistant card: charging from the sun at 2.5 kW, car battery at 64 % with a limit of 80 %, current slider, mode, pause and Boost" width="250"></a></td>
+  </tr>
+</table>
 
 > **The first release is in preparation.** Nova is an independent community project, not affiliated with or endorsed by
 > OpenEVSE Inc.
