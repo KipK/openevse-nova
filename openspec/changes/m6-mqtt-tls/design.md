@@ -54,7 +54,7 @@ So a power cut or a write error during a replacement may lose the former certifi
 ### D3. From the page to the flash, and to the session
 
 - `tls` is one optional entry of the MQTT record, 4 B, written only when on. A full record refuses it like any text too long.
-- The page sends the certificate as DER on a route of its own. The body, 2,048 B at most, goes to a heap buffer, above the HTTP floor or 503 `busy`. It is checked there: one certificate, a key that Nova can use. The buffer then goes to `config` as a job in the slot of the MQTT settings: a second change gets 503 `busy`, an image not confirmed 409.
+- The page sends the certificate as DER on a route of its own. The body, 2,048 B at most, goes to the front of the request's reply buffer, so it takes no heap of its own. It is checked there: one certificate, a key that Nova can use. `config` then takes two copies, 4,120 B, above the reserve of an update or 503 `busy`, as a job in the slot of the MQTT settings: a second change gets 503 `busy`, an image not confirmed 409.
 - **A store or a removal acts as a change of the settings** (C14), also when it fails after the erase: new revision, readings cleared, session or opening ended. No reading or command of the former session counts afterwards. The readings received over HTTP are cleared too, as after any change of the MQTT settings today: the next message brings them back, and an overrun signal is given again by its sender.
 - An attempt notes the revision first, then asks `config` for the certificate once the TCP connection is open. A change in between moves the revision and cuts the attempt. The copy is freed with the handshake.
 
