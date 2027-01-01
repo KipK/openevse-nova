@@ -208,7 +208,8 @@ def _store_car(unit) -> None:
 
 
 def _store_mqtt(unit) -> None:
-    put_resource(unit, MQTT, {k: v for k, v in get(unit).items() if k not in ("password_set", "status")})
+    read_only = ("password_set", "certificate_set", "status")  # of the GET: a PUT that holds one is refused
+    put_resource(unit, MQTT, {k: v for k, v in get(unit).items() if k not in read_only})
 
 
 @pytest.mark.parametrize("path, change, expected", [

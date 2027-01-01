@@ -183,7 +183,8 @@ def _pause_after_hold(unit, since_ms: float, pace: Pace, name: str, late_s: floa
     fs = unit["relay"].wait("FS", since_ms, 60)
     delay_s = _guest_s(since_ms, fs, pace)
     _figures(name, {"fs_after_s": round(delay_s, 1)})
-    assert HOLD_S - 0.5 <= delay_s <= HOLD_S + late_s, f"`$FS` {delay_s:.1f} s after the first reading without sun"
+    # The conversion from host time errs by about a second (29.2 s read for 30.000 s on the unit's console, 2027-01-01).
+    assert HOLD_S - 1.5 <= delay_s <= HOLD_S + late_s, f"`$FS` {delay_s:.1f} s after the first reading without sun"
     _wait(unit, _paused_for_sun, "Nova's pause for the sun", 10)
     assert _asks(unit, since_ms) == ["FS"], _frames(unit, since_ms)
 

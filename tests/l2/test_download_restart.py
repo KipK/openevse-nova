@@ -9,6 +9,7 @@ are those of `POST /debug/ota-reset` (test_ota_hooks.py), the last one is the ch
 L2 evidence only. Needs NOVA_L2_HTTP=1, NOVA_L2_MQTT=1 and NOVA_L2_SNTP=1, esp32s3 only. Logs in
 `artifacts/download-restart/`.
 """
+import re
 import threading
 
 import pytest
@@ -31,6 +32,7 @@ WORKDIR = ARTIFACTS / "download-restart"
 RESTART = "/api/v1/installer/restart"
 REOPEN_WAIT_MS = 2000
 ACCEPTED = r"ota: upload \d+: \d+ B into ota_1"
+REFUSED = re.compile(r"ota: upload refused \((.+)\)")
 
 
 @pytest.fixture(scope="module")
@@ -55,6 +57,16 @@ def _runs(emu, suffix: str, boot: int) -> None:
     wait_until(lambda: banners(emu) > boot, timeout_s=120, what="the restart", step_s=0.2)
     wait_until(lambda: build_suffix(emu) == suffix, timeout_s=120, what=f"image {suffix} on the API", step_s=0.5)
     assert banners(emu) == boot + 1
+
+
+def _busy_or_silent(emu, thread, result: dict, mark: int) -> None:
+    """`busy`, or no answer at all: a restart that settles at once resets the chip before the answer leaves, and the
+    client waits on a silent connection (spec `local-api`). Never another answer, received or written on the console.
+    The caller then checks that the unit did restart."""
+    thread.join(timeout=30)
+    if "status" in result:
+        failed(result, 503, "busy")
+    assert set(REFUSED.findall(_log(emu)[mark:])) <= {"503 busy"}
 
 
 def _off(emu) -> None:
@@ -96,15 +108,14 @@ def test_scenario_power_cut_during_a_download(unit, site, images, moment):
 def test_scenario_restart_during_a_download(unit, site):
     """The download ends with `busy`, no range is asked for any more, and the image of before starts."""
     site.range_s = 0.1
-    otadata, boot, auth = _otadata(unit, WORKDIR), banners(unit), _auth(unit)
+    otadata, boot, auth, mark = _otadata(unit, WORKDIR), banners(unit), _auth(unit), len(_log(unit))
     thread, result = start(unit, "v1.2.0")
     wait_received(unit, 20 * SECTOR)
     _ask_restart(unit, auth)
     asked = len(site.ranges)
-    thread.join(timeout=30)
-    failed(result, 503, "busy")
+    _busy_or_silent(unit, thread, result, mark)
     _runs(unit, "a", boot)
-    print(f"restart: {len(site.ranges) - asked} ranges asked after its answer")
+    print(f"restart: {len(site.ranges) - asked} ranges asked after its answer, {result or 'no answer'}")
     assert len(site.ranges) - asked <= 3  # one each 0.1 s, and a restart is seen within 0.25 s
     assert len(site.connections) == 1 and _otadata(unit, WORKDIR) == otadata
 
@@ -119,8 +130,7 @@ def test_scenario_restart_and_off_during_a_reconnection(unit, site):
     wait_log(unit, ENDED, mark, step_s=0.05)
     assert post_json(unit, "/api/v1/commands/mode", {"mode": "off"})[0] == 200
     _ask_restart(unit, auth)
-    thread.join(timeout=30)
-    failed(result, 503, "busy")
+    _busy_or_silent(unit, thread, result, mark)
     _runs(unit, "a", boot)
     text = _log(unit)[mark:]
     ended, asked = int(ENDED.search(text)[1]), times(text, "restart: answer written")[0]
@@ -193,15 +203,14 @@ def test_scenario_factory_reset_during_a_download(unit, site):
     """The download ends with `busy`, the settings are erased, nothing is switched, and the image of before starts
     with no record."""
     site.range_s = 0.1
-    otadata, boot, auth = _otadata(unit, WORKDIR), banners(unit), _auth(unit)
+    otadata, boot, auth, mark = _otadata(unit, WORKDIR), banners(unit), _auth(unit), len(_log(unit))
     thread, result = start(unit, "v1.2.0")
     wait_received(unit, 20 * SECTOR)
     status, _, doc = http_request(unit.port, "POST", RESET, headers={"Content-Type": "application/json", **auth},
                                   body=CONFIRMED, timeout=40)
     assert status == 202, (status, doc)
     asked = len(site.ranges)
-    thread.join(timeout=30)
-    failed(result, 503, "busy")
+    _busy_or_silent(unit, thread, result, mark)
     wait_until(lambda: banners(unit) > boot, timeout_s=120, what="the restart")
     wait_until(lambda: FRESH in after_last_banner(unit), timeout_s=30, what="a unit with no record")
     assert "running ota_0" in after_last_banner(unit) and _otadata(unit, WORKDIR) == otadata
