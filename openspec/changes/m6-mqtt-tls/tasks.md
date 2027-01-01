@@ -6,7 +6,7 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 
 - [ ] 0.1 [L1] After `m6-tls-client` 1.8 (a trial on `main` can come first): `minimq` over an encrypted connection, `poll()` dropped at any wait, in a read, a write or a flush, the PINGREQ included (D5). Check: messages arriving during publishes, one byte at a time, for 10 minutes against Mosquitto; no lost session; the keepalive still goes out
 - [ ] 0.2 [L1] Largest record sent by Mosquitto, EMQX and HiveMQ with 200 messages per second and a burst of retained messages, MQTT 5 and 3.1.1. Check: C9 filled in, buffers confirmed or changed
-- [ ] 0.3 [link] `release esp32` with the next version of `embedded-tls` and its correction of the empty record. Check: size written in D5. **Stop**: above 1,560,864 B, 3.2 does not start before the library is smaller, or the fallback of D5 is tried
+- [x] 0.3 [link] `release esp32` with the next version of `embedded-tls` and its correction of the empty record. Check: size written in D5. **Stop**: above 1,560,864 B, 3.2 does not start before the library is smaller, or the fallback of D5 is tried. Done 2027-01-01: 1,551,280 B with a stub of the `rsa` crate, 9,584 B under the stop
 - [x] 0.4 Owner: decision on the free memory. Done 2026-12-31, written in the proposal
 - [x] 0.5 Design review by a fresh `architect` and `safety-reviewer`. Done 2027-01-01: three and two high findings, all folded in
 

@@ -17,7 +17,7 @@ The connection itself is `m6-tls-client`; its facts A1 to A34 and D1b, D5 and D7
 | C7 | Private authorities with P-256, RSA 2048 and RSA 4096 keys are accepted, by name or by address | host probe, `m6-tls-client` A10 |
 | C8 | 4 MB board, two event streams, no MQTT session: 93,180 B free. A clear session holds 6,456 B | `m6-tls-client` 4.1, 2026-12-31; `m3-mqtt-discovery` A4 |
 | C9 | A broker's data records stay small. The 512 B announced in MQTT 5 bounds a packet, not a record: a burst of retained messages may share one | **unverified**, probe 0.2 |
-| C10 | `release esp32` is 1,548,848 B of 1,572,864 B: 24,016 B left. The page has 1,577 B left and its prototype needs about 1,600 | builds of 2027-01-01 |
+| C10 | `release esp32` is 1,548,864 B of 1,572,864 B: 24,000 B left. The page has 1,577 B left and its prototype needs about 1,600 | builds of 2027-01-01 |
 | C11 | `main` of `embedded-tls` made the test image larger by about 206,000 B, bench included, against 120,928 B for 0.19.0 | `m6-tls-client` A26 |
 | C12 | MQTT settings are refused (409) until the running image is confirmed. An image that goes back by itself does it before that | `config/src/manager.rs`, `mqtt_stage_allowed`; `firmware/esp32/src/validity.rs` |
 | C13 | A request buffer holds 2,048 B with the headers, a body 1,024 B. The `config` task alone writes the flash | `firmware/esp32/src/http.rs`; `api/src/guard.rs`; `config_task.rs` |
@@ -74,7 +74,15 @@ One type of connection with two cases, clear and encrypted, so `minimq` is built
 
 The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the next version of `embedded-tls` (C4, `m6-tls-client` 1.8), without which Nova is not published with TLS anyway. It must fit: `release esp32` at most **1,560,864 B** with it, which leaves the 12,000 B of this change (C10, C11).
 
-> **Result of probe 0.3**: to be written here.
+**It fits, with a stub** (probe 0.3, 2027-01-01, `main` `b976b3c` with PR #245; the published version may differ):
+
+| `release esp32` | Bytes |
+|---|---:|
+| 0.19.0, today | 1,548,864 |
+| The next version as documented | 1,628,064 |
+| With our own drivers that cannot sign, and a stub in the place of the `rsa` crate | **1,551,280** |
+
+What makes it larger is the signature of client certificates, which Nova never makes. The library links the `rsa` crate as soon as RSA is offered, and RSA must be offered: without it `kipk.github.io` sends no certificate. The stub, 60 lines through `[patch.crates-io]`, has a key that cannot exist. The same schemes are offered and no server is lost. A setter for the offered schemes in the library would remove it (4 lines; for the owner to propose, if they want). Dropped reads, writes and flushes were resumed without a loss, one byte at a time. Verifying with a P-256 key takes 3,552 B more of stack: to be added up in 3.2.
 
 **If it does not fit, or comes too late**: 0.19.0, with reads dropped only before the first byte of a record. Nothing is lost then: the header is the first thing read, and nothing is kept before it (`record_reader.rs`, `next_record_header`). `TlsConnection` would count the bytes of the record, and the loop would let one that has begun end before it publishes; keepalives would need the same care. **Unverified**, and the two panics would stay: publishing is then a question for the owner.
 
