@@ -7,6 +7,7 @@
 //!   [`FlashRegions`]: the partition kind of a sector, for the erase counters.
 //! - [`find_history_sectors`], [`HistoryScan`], [`HistoryStore`]: the rows of the session history
 //!   in two sectors of the data partition.
+//! - [`find_certificate_sector`], [`CertificateArea`]: the broker certificate in one more sector.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
 //! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
@@ -24,6 +25,7 @@ extern crate alloc;
 mod app_image;
 mod boot;
 mod cache;
+mod certificate;
 mod history;
 mod map;
 mod ota_plan;
@@ -43,6 +45,7 @@ pub use cache::{
 };
 #[cfg(feature = "probe")]
 pub use cache::{CacheProbe, Probe};
+pub use certificate::{Certificate, CertificateArea, CERTIFICATE_SECTOR};
 pub use history::{HistoryScan, HistoryStore};
 pub use map::{map_code, MapError, OutsideFlash, OutsideFlashError, RecordMap, DATA_BUFFER_LEN};
 pub use ota_plan::{
@@ -61,8 +64,8 @@ pub use otadata::{
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;
 pub use partition::{
-    find_history_sectors, find_nvs, FlashRegions, HistoryArea, NvsLookupError, NvsPartition,
-    PartitionKind, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
+    find_certificate_sector, find_history_sectors, find_nvs, FlashRegions, HistoryArea,
+    NvsLookupError, NvsPartition, PartitionKind, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET,
 };
 pub use ram::{FlashStats, RamFlash, RamFlashError};
 pub use sequential_storage::map::MapConfigError;

@@ -304,6 +304,7 @@ impl Nova {
             let now = self.h.now;
             let op = match self.m.poll_write(now) {
                 Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                 None => return,
                 Some(Step::Report(_)) => continue,
                 Some(Step::Run(op)) => op,

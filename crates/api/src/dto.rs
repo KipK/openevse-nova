@@ -479,6 +479,8 @@ body! {
         pub user: Text<48>,
         pub password: Option<SecretText<96>> = optional,
         pub base_topic: Text<48>,
+        /// Absent keeps the stored value (`m6-mqtt-tls`).
+        pub tls: Option<bool> = optional,
         pub home_assistant: Option<bool> = optional,
         pub accept_commands: Option<bool> = optional,
     }

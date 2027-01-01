@@ -658,6 +658,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
                 session: api::mqtt::resource::SessionStatus::new(),
                 cells: &cells,
                 now_ms: 0,
+                certificate_set: false,
             },
             b,
         )
@@ -683,6 +684,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
                 session: api::mqtt::resource::SessionStatus::new(),
                 cells: &cells,
                 now_ms: 0,
+                certificate_set: false,
             },
             b,
         )
@@ -957,6 +959,17 @@ fn scenario_response_matches_the_contract_for_every_route() {
     for path in ["/api/v1/inputs/measurements", "/api/v1/inputs/vehicle"] {
         let ex = exchange(api::input_report::render_accepted);
         done("POST", path, "InputAccepted", "route_report", &ex);
+    }
+
+    for (method, set) in [("PUT", true), ("DELETE", false)] {
+        let ex = exchange(|b| api::mqtt::resource::render_certificate(Ok(()), set, b));
+        done(
+            method,
+            "/api/v1/installer/mqtt/certificate",
+            "InstallerMqttCertificate",
+            "route_certificate",
+            &ex,
+        );
     }
 
     // The event stream answers with an upgrade (101), not a JSON body.

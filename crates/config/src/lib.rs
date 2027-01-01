@@ -7,6 +7,8 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![no_std]
 
+extern crate alloc;
+
 pub mod clock;
 mod codec;
 mod crc;
@@ -31,8 +33,9 @@ pub use history::{
     HistoryOp, HistoryResult, HistoryStorage, HISTORY_MIN_WH, HISTORY_ROWS, HISTORY_SECTORS,
 };
 pub use manager::{
-    Completion, ConfigManager, EnergyStageError, EnergyTicket, InstallerTicket, Op, OpResult,
-    PinStatus, RecordStatus, ScheduleError, StageError, Step, Warnings, DEFAULT_AP_PSK,
+    certificate_checksum, CertificateOp, Completion, ConfigManager, EnergyStageError, EnergyTicket,
+    InstallerTicket, Op, OpResult, PinStatus, RecordStatus, ScheduleError, StageError,
+    StagedCertificate, Step, Warnings, CERTIFICATE_MAX, DEFAULT_AP_PSK,
     ENERGY_CLOSE_SAVE_MIN_SPACING_MS, ENERGY_SAVE_PERIOD_MS, LIMIT_WRITE_DELAY_MS,
     LOST_CREDENTIALS_RESET_ORDER, NORMAL_WRITE_PERIOD_MS, RESET_ORDER, RESET_STALLED_FAILURES,
     RETRY_MS,

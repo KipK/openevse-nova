@@ -753,6 +753,7 @@ pub struct MqttInput<'a> {
     pub user: &'a str,
     pub password: &'a str,
     pub base_topic: &'a str,
+    pub tls: bool,
     pub home_assistant: bool,
     pub accept_commands: bool,
     /// A PUT of the connection alone leaves it at its default.
@@ -789,6 +790,7 @@ pub fn validate_mqtt(i: &MqttInput<'_>, device_id: [u8; 3]) -> Result<MqttSettin
         password: Secret::from_bytes(i.password.as_bytes())
             .ok_or(FieldError::length("password", 0, 64))?,
         base_topic: bounded("base_topic", i.base_topic, 1)?,
+        tls: i.tls,
         home_assistant: i.home_assistant,
         accept_commands: i.accept_commands,
         measurements: bounded_measurements(&i.measurements)?,

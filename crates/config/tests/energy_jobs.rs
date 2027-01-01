@@ -109,6 +109,7 @@ impl Unit {
         for _ in 0..100 {
             match self.m.poll_write(self.now) {
                 Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                 None => return,
                 Some(Step::Report(c)) => self.completions.push(c),
                 Some(Step::Run(op)) => self.complete(op),
@@ -853,6 +854,7 @@ proptest! {
                         loop {
                             match u.m.poll_write(u.now) {
                                 Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                                Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                                 Some(Step::Report(c)) => u.completions.push(c),
                                 Some(Step::Run(op)) => {
                                     in_flight = Some(op);

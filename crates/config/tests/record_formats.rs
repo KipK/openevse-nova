@@ -72,6 +72,7 @@ fn drain(m: &mut ConfigManager, now: u64) -> (Vec<Op>, Vec<Completion>) {
     for _ in 0..20 {
         match m.poll_write(now) {
             Some(Step::History(op)) => panic!("no history here: {op:?}"),
+            Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
             None => return (ops, completions),
             Some(Step::Report(c)) => completions.push(c),
             Some(Step::Run(op)) => {

@@ -33,8 +33,13 @@ struct Opened {
     modulus_bits: usize,
 }
 
-/// signature^65537 mod n, for a DER `RSAPublicKey`.
-fn open(key: &[u8], signature: &[u8]) -> Option<Opened> {
+/// Whether signatures of this DER `RSAPublicKey` can be checked.
+pub fn key_usable(key: &[u8]) -> bool {
+    modulus(key).is_some()
+}
+
+/// The modulus of a key that is taken, and its length in bits.
+fn modulus(key: &[u8]) -> Option<(&[u8], usize)> {
     let mut input = key;
     let mut fields = der::read(&mut input, der::SEQUENCE)?;
     let modulus = der::unsigned(&mut fields)?;
@@ -43,9 +48,17 @@ fn open(key: &[u8], signature: &[u8]) -> Option<Opened> {
         return None;
     }
 
+    let modulus_bits = modulus.len() * 8 - modulus.first()?.leading_zeros() as usize;
+    (MIN_BITS..=MAX_BYTES * 8)
+        .contains(&modulus_bits)
+        .then_some((modulus, modulus_bits))
+}
+
+/// signature^65537 mod n, for a DER `RSAPublicKey`.
+fn open(key: &[u8], signature: &[u8]) -> Option<Opened> {
+    let (modulus, modulus_bits) = modulus(key)?;
     let len = modulus.len();
-    let modulus_bits = len * 8 - modulus.first()?.leading_zeros() as usize;
-    if !(MIN_BITS..=MAX_BYTES * 8).contains(&modulus_bits) || signature.len() != len {
+    if signature.len() != len {
         return None;
     }
     let words = len.div_ceil(4);

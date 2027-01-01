@@ -435,6 +435,7 @@ fn records(spec: &Spec) -> Result<Vec<Record>, String> {
                 user: &m.user,
                 password: &m.password,
                 base_topic: &m.base_topic,
+                tls: false,
                 home_assistant: m.home_assistant,
                 accept_commands: m.accept_commands,
                 measurements: MqttMeasurementsInput {

@@ -41,6 +41,7 @@ fn settings(host: &str, power_topic: &str) -> MqttSettings {
             user: "",
             password: "",
             base_topic: "nova/bench",
+            tls: false,
             home_assistant: false,
             accept_commands: false,
             measurements: MqttMeasurementsInput {

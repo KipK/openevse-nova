@@ -140,6 +140,7 @@ impl Unit {
     fn perform(&mut self, step: Step) {
         let at = self.at_ms();
         match step {
+            Step::Certificate(op) => panic!("no certificate here: {op:?}"),
             Step::Report(c) => self.completions.push(c),
             Step::Run(op) => {
                 self.calls.push((at, call(&op)));

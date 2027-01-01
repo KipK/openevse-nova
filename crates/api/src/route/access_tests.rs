@@ -54,6 +54,9 @@ const WHO: &[(&str, &str, Who)] = &[
     ("POST", "/api/v1/installer/wifi-join", Some(&["network"])),
     ("GET", "/api/v1/installer/mqtt", Some(&["mqtt"])),
     ("PUT", "/api/v1/installer/mqtt", Some(&["mqtt"])),
+    // Never open (`m6-mqtt-tls` D4).
+    ("PUT", "/api/v1/installer/mqtt/certificate", Some(&[])),
+    ("DELETE", "/api/v1/installer/mqtt/certificate", Some(&[])),
     ("GET", "/api/v1/installer/measurements", Some(&["solar", "shedding", "mqtt", "measurements"])),
     ("PUT", "/api/v1/installer/measurements", Some(&["measurements"])),
     ("GET", "/api/v1/installer/energy", Some(&["energy"])),
@@ -160,7 +163,11 @@ fn request<'a>(method: &'a str, path: &'a str, authorization: Option<&'a [u8]>) 
         query: &[],
         host: Some(b"nova-a1b2c3.local"),
         origin: None,
-        content_type: Some(b"application/json"),
+        content_type: Some(if (method, path.as_bytes()) == ("PUT", CERTIFICATE_PATH) {
+            b"application/octet-stream"
+        } else {
+            b"application/json"
+        }),
         authorization,
         websocket_upgrade: true,
         body: GARBAGE,
@@ -367,6 +374,8 @@ fn only_reads(call: &Call<'_>) -> bool {
             | InstallerCall::ResetEnergy(_)
             | InstallerCall::PutSystem(_)
             | InstallerCall::PutMqtt(_)
+            | InstallerCall::PutCertificate(_)
+            | InstallerCall::DeleteCertificate(_)
             | InstallerCall::PutMeasurements(_)
             | InstallerCall::PutVehicle(_)
             | InstallerCall::PutShedding(_)

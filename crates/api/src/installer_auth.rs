@@ -348,6 +348,8 @@ fn stage_error(e: StageError) -> ApiError {
         | StageError::ImageNotConfirmed
         | StageError::LimitsNotSet
         | StageError::SolarModeActive
+        | StageError::NoStorage
+        | StageError::NoMemory
         | StageError::TextsTooLong { .. } => ApiError::StorageError,
     }
 }

@@ -270,6 +270,8 @@ pub struct InstallerMqttUpdate {
     pub password: Option<Text<96>>,
     pub base_topic: Text<48>,
     #[serde(default, deserialize_with = "present")]
+    pub tls: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     pub home_assistant: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     pub accept_commands: Option<bool>,

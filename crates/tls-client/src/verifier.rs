@@ -47,6 +47,44 @@ pub fn authority<'a>(certificate: &'a CertificateDer<'a>) -> Option<TrustAnchor<
     webpki::anchor_from_trusted_cert(certificate).ok()
 }
 
+impl<'a> Trust<'a> {
+    /// The trust of a certificate that the user stored (`m6-mqtt-tls` D1): it alone, as an
+    /// authority or as the very certificate of the server. `authority` is [`authority`] of it.
+    pub fn stored(certificate: &'a [u8], authority: &'a Option<TrustAnchor<'a>>) -> Self {
+        Self {
+            authorities: authority.as_slice(),
+            certificate: Some(certificate),
+        }
+    }
+}
+
+/// Whether `certificate` is one X.509 certificate in DER, and nothing more, whose key Nova can
+/// check signatures with: RSA of 2048 to 4096 bits, ECDSA P-256 or P-384.
+pub fn usable_certificate(certificate: &[u8]) -> bool {
+    let mut input = certificate;
+    let Some(mut outer) = der::read(&mut input, der::SEQUENCE) else {
+        return false;
+    };
+    // The signed part, the signature algorithm, the signature.
+    let whole = [der::SEQUENCE, der::SEQUENCE, der::BIT_STRING]
+        .into_iter()
+        .all(|tag| der::read(&mut outer, tag).is_some());
+    whole
+        && input.is_empty()
+        && outer.is_empty()
+        && public_key(certificate).is_some_and(|(algorithm, key)| {
+            let is = |id: AlgorithmIdentifier| id.as_ref() == algorithm;
+            if is(alg_id::RSA_ENCRYPTION) {
+                tls_verify::rsa_key_usable(key)
+            } else if is(alg_id::ECDSA_P256) {
+                p256::ecdsa::VerifyingKey::from_sec1_bytes(key).is_ok()
+            } else {
+                // Uncompressed, the only form that the check takes.
+                is(alg_id::ECDSA_P384) && key.len() == 97 && key.starts_with(&[4])
+            }
+        })
+}
+
 /// Why the certificate of a server is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateError {

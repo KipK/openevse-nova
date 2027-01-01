@@ -363,6 +363,7 @@ fn mqtt() {
             session,
             cells: &cells,
             now_ms: 9,
+            certificate_set: false,
         };
         let vehicle = VehicleResource {
             settings: &VehicleSettings::default(),

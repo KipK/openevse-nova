@@ -75,6 +75,7 @@ dependencies = [
  "serde",
  "sha2 0.11.3",
  "subtle",
+ "tls-client",
 ]
 
 [[package]]

@@ -31,6 +31,7 @@ fn input_of<'a>(f: &MqttFields<'a>) -> MqttInput<'a> {
         user: f.user,
         password: f.password,
         base_topic: f.base_topic,
+        tls: false,
         home_assistant: false,
         accept_commands: false,
         measurements: MqttMeasurementsInput {
@@ -693,6 +694,7 @@ impl Rig {
         for _ in 0..100 {
             match self.m.poll_write(self.now) {
                 Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                 None => return,
                 Some(Step::Report(c)) => self.completions.push(c),
                 Some(Step::Run(op)) => self.complete(&op),
@@ -1149,6 +1151,7 @@ fn new_connection(base_topic: &str) -> MqttSettings {
             user: "other",
             password: "other-pass",
             base_topic,
+            tls: false,
             home_assistant: false,
             accept_commands: false,
             measurements: MqttMeasurementsInput::default(),
@@ -1741,4 +1744,72 @@ fn scenario_stored_before_this_rule() {
         r.flush();
         assert_eq!(load(&r.flash).mqtt().base_topic.as_str(), base_topic);
     }
+}
+
+// ---- the encryption option (`m6-mqtt-tls` D3) ----
+
+fn encoded(settings: &MqttSettings) -> Vec<u8> {
+    encode(&Record::Mqtt(settings.clone()))
+        .expect("valid")
+        .to_vec()
+}
+
+/// Spec "Record of an earlier version", and an update leaves the record of a unit that does not use
+/// the option as it was.
+#[test]
+fn scenario_record_of_an_earlier_version() {
+    for bytes in [golden("mqtt_80.bin"), mqtt_bytes(&MqttFields::BASIC)] {
+        let settings = decode_mqtt(&bytes).expect("readable");
+        assert!(!settings.tls);
+        assert_eq!(encoded(&settings), bytes);
+    }
+    assert!(!MqttSettings::fail_safe(DEVICE_ID).tls);
+}
+
+/// The option is one entry of 4 bytes, in every version of the record.
+#[test]
+fn the_option_is_an_entry_written_only_when_on() {
+    let plain = basic();
+    let mut with_http = plain.clone();
+    with_http.measurements.http_inputs = 1 << 7;
+    let mut with_signal = plain.clone();
+    with_signal.measurements.overrun.http = true;
+    for off in [plain, with_http, with_signal] {
+        let on = MqttSettings {
+            tls: true,
+            ..off.clone()
+        };
+        let (short, long) = (encoded(&off), encoded(&on));
+        assert_eq!(long.len(), short.len() + 4);
+        assert_eq!(long[..2], short[..2], "the same version");
+        assert_eq!(decode_mqtt(&long), Ok(on));
+        assert_eq!(decode_mqtt(&short), Ok(off));
+    }
+}
+
+/// A full record refuses the option like any text too long.
+#[test]
+fn a_full_record_refuses_the_option() {
+    let full = decode_mqtt(&golden("mqtt_80.bin")).expect("readable");
+    let mut r = Rig::marked(flash_of(golden("mqtt_80.bin")));
+    let on = MqttSettings { tls: true, ..full };
+    refused_as_too_long(r.m.stage_mqtt_connection(on), 4);
+    assert!(r.m.poll_write(0).is_none() && !r.m.mqtt().tls);
+}
+
+/// The option goes with the connection part: a store of the topics keeps it.
+#[test]
+fn a_store_of_the_topics_keeps_the_option() {
+    let mut r = Rig::marked(with_mqtt());
+    let on = MqttSettings {
+        tls: true,
+        ..basic()
+    };
+    r.m.stage_mqtt_connection(on).expect("staged");
+    r.flush();
+    r.m.stage_mqtt_measurements(MqttMeasurements::default())
+        .expect("staged");
+    r.flush();
+    assert!(r.m.mqtt().tls);
+    assert!(load(&r.flash).mqtt().tls);
 }

@@ -43,7 +43,7 @@ info:
       is 405 (there is no CORS preflight handling);
     - a rejected Host or Origin answers 403 `origin_rejected` before anything else;
     - **precedence** when several refusals apply: 403 (Host, Origin), 404, 405, 413 (body over
-      1024 bytes), 415 (writes), then, for a user route, 400/422 on the body. For every other
+      1024 bytes, or 2048 on the broker certificate), 415 (writes), then, for a user route, 400/422 on the body. For every other
       route (login, logout, PIN, schedule PUT, installer) access control comes next, and the body is read
       only after it, in this order: the PIN-state 409 (`recovery_required`; `pin_not_set` on
       an unclaimed unit, where a pending first claim counts as claimed; `pin_already_set` for a
@@ -83,13 +83,14 @@ info:
     - UI responses (not API responses) carry `Content-Security-Policy: frame-ancestors 'none'`.
     - POST and PUT need `Content-Type: application/json`, case-insensitive, with at most the
       parameter `charset=utf-8`. Anything else: 415. This forces a CORS preflight, and Nova sends
-      no CORS headers, so cross-site writes fail.
+      no CORS headers, so cross-site writes fail. The one exception:
+      `PUT installer/mqtt/certificate` takes exactly `application/octet-stream`.
     - Installer authorization is `Authorization: Bearer <token>`, never a cookie. User routes and
       those of an open page ignore the Authorization header. An input report shows the input token the
       same way.
 
     ## Limits
-    - Request body ≤ 1024 bytes (else 413), path ≤ 64 bytes, `Origin` ≤ 128. `Host`: the raw
+    - Request body ≤ 1024 bytes, ≤ 2048 on `PUT installer/mqtt/certificate` (else 413), path ≤ 64 bytes, `Origin` ≤ 128. `Host`: the raw
       header ≤ 70 bytes and the name without its port ≤ 64 bytes. A header over its bound
       answers 403.
     - `Authorization` ≤ 80 bytes on installer, auth and input routes (over: 401). User routes and those of
@@ -124,7 +125,7 @@ info:
       | `display` (the page Light and screen) | `installer/led`, `installer/display-text`, `controller/display` |
 
       Always a session, whatever is open: `installer/limits`, `voltage`, `host-names`, `access`,
-      `input-token`, `controller`, `factory-reset`, `console`, `console/rapi`, `auth/logout`, and `auth/pin` on a claimed unit.
+      `input-token`, `controller`, `factory-reset`, `console`, `console/rapi`, `installer/mqtt/certificate`, `auth/logout`, and `auth/pin` on a claimed unit.
     - An open page is open to anyone who reaches the charger, on the home network and through its
       access point. The Host, Origin and media type rules above still keep other web sites out.
     - While the unit is unclaimed, `POST /api/v1/auth/pin` sets the first PIN without a session,
@@ -3038,6 +3039,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: true
                     accept_commands: true
                     status:
@@ -3061,6 +3064,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: true
                     accept_commands: true
                     status:
@@ -3084,6 +3089,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: false
                     accept_commands: false
                     status:
@@ -3107,6 +3114,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: false
                     accept_commands: false
                     status:
@@ -3130,6 +3139,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: false
                     accept_commands: false
                     status:
@@ -3153,6 +3164,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: false
                     accept_commands: false
                     status:
@@ -3188,7 +3201,10 @@ paths:
         `port` while one is stored: a stored password goes only to the address that it was typed
         for. No response contains the password. Refused with 409
         `image_not_confirmed` until the running image is marked valid; nothing is queued.
-        `home_assistant` or `accept_commands` absent keeps its stored value.
+        `home_assistant`, `accept_commands` or `tls` absent keeps its stored value. A PUT
+        without `password` that turns `tls` off while a password is stored is 422
+        `invalid_field` on `password`: a password typed for an encrypted connection is not sent in
+        clear without being typed again.
       security:
         - {}
         - bearerAuth: []
@@ -3304,6 +3320,8 @@ paths:
                     user: nova
                     password_set: true
                     base_topic: nova/garage
+                    tls: false
+                    certificate_set: false
                     home_assistant: false
                     accept_commands: false
                     status:
@@ -3405,6 +3423,106 @@ paths:
                   value:
                     error:
                       code: busy
+  /api/v1/installer/mqtt/certificate:
+    put:
+      tags: [installer]
+      operationId: putInstallerMqttCertificate
+      summary: Store the broker certificate
+      description: |
+        Stores one certificate, in DER, that the encrypted connection to the broker then trusts
+        alone: as the authority that signed the broker's certificate, or as the broker's
+        certificate itself. It replaces the one stored before. Accepted keys: RSA 2048 to 4096
+        bits with exponent 65537, and ECDSA P-256 or P-384. Always needs an installer session,
+        also while the page `mqtt` is open. The session with the broker ends and the client
+        connects again, and the readings are cleared. The certificate is never returned:
+        `certificate_set` of `GET installer/mqtt` tells that one is stored.
+
+        The 200 comes once the certificate is stored. After a failed store `certificate_set` of
+        `GET installer/mqtt` tells what remains: none, the former certificate if nothing was erased,
+        or a damaged one that stops the encrypted connection (`last_error` `tls_certificate`). The
+        session still ends.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+              description: One X.509 certificate in DER, 1 to 2048 bytes.
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerMqttCertificate"
+              examples:
+                stored:
+                  summary: "Certificate stored"
+                  value:
+                    certificate_set: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/CertificateRefused"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Not a DER certificate, or a key that cannot be used. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorInvalidField"
+              examples:
+                unsupported_key:
+                  summary: "Unsupported key"
+                  value:
+                    error:
+                      code: invalid_field
+                      field: certificate
+        "503":
+          $ref: "#/components/responses/CertificateNotStored"
+    delete:
+      tags: [installer]
+      operationId: deleteInstallerMqttCertificate
+      summary: Remove the broker certificate
+      description: |
+        Removes the stored certificate: the encrypted connection then trusts the public authority
+        that is built in. Always needs an installer session. The session with the broker ends and
+        the client connects again. Like every write, it needs `Content-Type: application/json`;
+        it takes no body (one over 1024 bytes is 413).
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Removed, or none was stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstallerMqttCertificate"
+              examples:
+                removed:
+                  summary: "Certificate removed"
+                  value:
+                    certificate_set: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/OriginRejected"
+        "409":
+          $ref: "#/components/responses/CertificateRefused"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "503":
+          $ref: "#/components/responses/CertificateNotStored"
   /api/v1/installer/measurements:
     get:
       tags: [installer]
@@ -6464,8 +6582,40 @@ components:
               value:
                 error:
                   code: origin_rejected
+    CertificateRefused:
+      description: Nothing changed.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: "#/components/schemas/ErrorPinNotSet"
+              - $ref: "#/components/schemas/ErrorRecoveryRequired"
+              - $ref: "#/components/schemas/ErrorImageNotConfirmed"
+          examples:
+            image_not_confirmed:
+              summary: "Firmware not yet confirmed"
+              value: {error: {code: image_not_confirmed}}
+    CertificateNotStored:
+      description: |
+        `busy`: a factory reset is running, or a change of the certificate or of the MQTT,
+        measurements or vehicle settings has not ended; nothing changed. `storage_error`: this
+        charger cannot store a certificate (nothing changed), or a flash operation failed
+        (`certificate_set` of `GET installer/mqtt` tells what is left).
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: "#/components/schemas/ErrorStorageError"
+              - $ref: "#/components/schemas/ErrorBusy"
+          examples:
+            storage_error:
+              summary: "Failed write"
+              value: {error: {code: storage_error}}
+            busy:
+              summary: "A removal and a store at once"
+              value: {error: {code: busy}}
     BodyTooLarge:
-      description: Body over 1024 bytes. Nothing applied.
+      description: Body over 1024 bytes, or over 2048 for the broker certificate. Nothing applied.
       content:
         application/json:
           schema:
@@ -6477,7 +6627,9 @@ components:
                 error:
                   code: body_too_large
     UnsupportedMediaType:
-      description: Content-Type is not exactly `application/json` (optional `charset=utf-8`). Nothing applied.
+      description: |
+        Content-Type is not exactly `application/json` (optional `charset=utf-8`), or not exactly
+        `application/octet-stream` for a certificate. Nothing applied.
       content:
         application/json:
           schema:
@@ -10522,11 +10674,14 @@ components:
           $ref: "#/components/schemas/MqttState"
         last_error:
           type: [string, "null"]
-          enum: [dns, tcp, timeout, refused_auth, refused, protocol, no_memory, null]
+          enum: [dns, tcp, timeout, refused_auth, refused, protocol, no_memory, tls_certificate, tls_handshake, clock_not_set, null]
           description: |
             `refused_auth`: bad credentials or not authorized (CONNACK 0x86, 0x87). `protocol`: a
             packet that does not decode, such as the answer of a broker that only speaks MQTT 3.1.1
-            to an MQTT 5 client. `no_memory`: no heap for the session buffers.
+            to an MQTT 5 client. `no_memory`: no heap for the session buffers. With `tls`:
+            `tls_certificate`, the certificate of the broker is not trusted or the stored one cannot
+            be used; `tls_handshake`, the encrypted connection could not be set up; `clock_not_set`,
+            the certificate cannot be checked until the charger knows the time.
         last_error_age_ms:
           type: [integer, "null"]
           minimum: 0
@@ -10571,6 +10726,8 @@ components:
         - user
         - password_set
         - base_topic
+        - tls
+        - certificate_set
         - home_assistant
         - accept_commands
         - status
@@ -10601,6 +10758,14 @@ components:
           type: string
           minLength: 1
           maxLength: 32
+        tls:
+          type: boolean
+          description: |
+            The connection to the broker is encrypted (TLS 1.3). Off by default. There is no fall
+            back to a connection in clear.
+        certificate_set:
+          type: boolean
+          description: A broker certificate is stored (`/api/v1/installer/mqtt/certificate`).
         home_assistant:
           type: boolean
           description: Announce the charger's entities to Home Assistant. Off by default.
@@ -10621,8 +10786,8 @@ components:
         - user
         - base_topic
       description: |
-        The connection settings, whole; only `password`, `home_assistant` and `accept_commands`
-        may be absent (each then keeps its stored value). The schema states type-level bounds only; a string a little over its bound or a
+        The connection settings, whole; only `password`, `home_assistant`, `accept_commands` and
+        `tls` may be absent (each then keeps its stored value). The schema states type-level bounds only; a string a little over its bound or a
         value that breaks a rule in a `description` is 422 `invalid_field` naming the field, and
         a string far beyond it is 400. Lengths are UTF-8 bytes on the server.
       properties:
@@ -10657,7 +10822,7 @@ components:
           maxLength: 96
           description: |
             Absent keeps the stored password, a string replaces it and `""` clears it. Required
-            when `host` or `port` changes while a password is stored. At most 64 bytes, no NUL, and
+            when `host` or `port` changes, or `tls` is turned off, while a password is stored. At most 64 bytes, no NUL, and
             only with a `user`.
         base_topic:
           type: string
@@ -10672,6 +10837,17 @@ components:
         accept_commands:
           type: boolean
           description: Absent keeps the stored value. It needs no other option.
+        tls:
+          type: boolean
+          description: Encrypt the connection to the broker. Absent keeps the stored value.
+    InstallerMqttCertificate:
+      type: object
+      additionalProperties: false
+      required: [certificate_set]
+      properties:
+        certificate_set:
+          type: boolean
+          description: A broker certificate is stored.
     InstallerMeasurements:
       type: object
       additionalProperties: false

@@ -242,6 +242,7 @@ impl Rig {
     fn flash(&mut self, ok: bool) {
         match self.config.poll_write(self.now_ms) {
             Some(config::Step::History(op)) => panic!("no history here: {op:?}"),
+            Some(config::Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
             Some(WriterStep::Run(op)) => {
                 if let Some(c) = self
                     .config

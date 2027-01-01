@@ -367,6 +367,11 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
                 history_step(map.as_mut(), history.as_mut(), op).await;
                 return true;
             }
+            // m6-mqtt-tls task 1.4: never given until the boot restores the certificate's
+            // state; reported failed, so nothing is taken for stored.
+            Step::Certificate(op) => {
+                with_config(|c| c.done_certificate(now_ms(), op, false)).flatten()
+            }
             Step::Run(op) => {
                 // m2-mqtt-client D7 "Keys before the mark": every record kind keeps an item
                 // once the image is marked (`validity.rs` confirms it from this task), never

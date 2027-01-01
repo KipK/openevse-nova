@@ -82,7 +82,7 @@ use api::mqtt::discovery::Device;
 use api::mqtt::dispatch::{Dispatched, SessionRx, dispatch};
 use api::mqtt::publish::{FREED_INTERVAL_MS, Observation, Scheduler, SliceWriter, Topic, observe};
 use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
-use api::mqtt::resource::{ConnectionState, SessionStatus, mqtt_result};
+use api::mqtt::resource::{ConnectionState, SessionStatus, ends_the_session, mqtt_result};
 use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
 use config::{Completion, MqttProtocol, MqttSettings};
 use embassy_futures::select::{Either, Either3, select, select3};
@@ -249,7 +249,10 @@ fn set_refused(optional: Optional) {
 /// settings before it.
 pub fn completed(completion: &Completion) {
     let rev = match completion {
-        Completion::MqttStored => read_config(|c| MQTT_READINGS.mqtt_stored(c.mqtt(), c.vehicle())),
+        // A broker certificate stored, removed or half replaced acts as new settings do.
+        c if ends_the_session(c) => {
+            read_config(|c| MQTT_READINGS.mqtt_stored(c.mqtt(), c.vehicle()))
+        }
         Completion::VehicleStored => {
             update_status(|s| s.vehicle_refused = 0);
             read_config(|c| MQTT_READINGS.vehicle_stored(c.vehicle()))
@@ -551,6 +554,11 @@ async fn attempt(stack: Stack<'static>, kept: &mut Kept) -> Outcome {
     let Some(settings) = read_config(|c| c.mqtt().clone()) else {
         return Outcome::Failed(ErrorKind::Protocol);
     };
+    // m6-mqtt-tls D4: never in clear. The encrypted session is task 3.2; until then no session is
+    // opened at all. On the copy the session would use, so no later change slips past it.
+    if settings.tls {
+        return Outcome::Failed(ErrorKind::TlsHandshake);
+    }
     let args = Args {
         settings,
         rev,

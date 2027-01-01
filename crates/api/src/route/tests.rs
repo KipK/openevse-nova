@@ -983,6 +983,9 @@ fn not_found_and_method_not_allowed() {
 fn options_head_and_other_methods_are_405_on_every_route() {
     for Endpoint { path, .. } in ENDPOINTS {
         for method in [&b"OPTIONS"[..], b"HEAD", b"DELETE", b"PATCH", b"get", b""] {
+            if (method, *path) == (b"DELETE", CERTIFICATE_PATH) {
+                continue;
+            }
             assert_eq!(
                 dispatch(&POLICY, &req(method, path, b"")).unwrap_err(),
                 ApiError::MethodNotAllowed
@@ -1002,7 +1005,9 @@ fn scenario_oversized_body_on_every_route() {
     let big = [b' '; 2000];
     for &Endpoint { method, path, .. } in ENDPOINTS {
         // 413 comes before the media type and access control, so it applies to all of them.
-        let mut r = req(method, path, &big);
+        let certificate = (method, path) == (b"PUT", CERTIFICATE_PATH);
+        let big = if certificate { &[b' '; 2049][..] } else { &big };
+        let mut r = req(method, path, big);
         r.content_type = None;
         assert_eq!(
             dispatch(&POLICY, &r).unwrap_err(),
@@ -1373,7 +1378,8 @@ proptest! {
             return Ok(());
         }
         let known = is_known(&path, &method);
-        if known && body.len() > 1024 {
+        let route_path = path.split(|&b| b == b'?').next().unwrap();
+        if known && body.len() > body_limit(&method, route_path) {
             // 413 comes before the media type and access control, on every route.
             prop_assert_eq!(outcome.unwrap_err(), ApiError::BodyTooLarge);
             return Ok(());
@@ -1381,11 +1387,11 @@ proptest! {
         match outcome {
             Ok(_) => {
                 prop_assert!(known, "an Ok outcome is a known path and an allowed method");
-                prop_assert!(body.len() <= 1024);
-                if method != b"GET" {
+                prop_assert!(body.len() <= body_limit(&method, route_path));
+                if method != b"GET" && body_limit(&method, route_path) == guard::MAX_BODY {
                     prop_assert!(guard::check_content_type(content_type.as_deref()).is_ok());
                 }
-                if bounds_the_token(path.split(|&b| b == b'?').next().unwrap()) {
+                if bounds_the_token(route_path) {
                     prop_assert!(authorization.as_deref().is_none_or(|a| a.len() <= 80));
                 }
             }

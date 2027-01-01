@@ -8,6 +8,9 @@
 pub const BACKOFF_MIN_MS: u32 = 2_000;
 /// Cap of the doubling, and the wait after a refused CONNECT.
 pub const BACKOFF_MAX_MS: u32 = 60_000;
+/// The wait after a refused certificate, or a date that could not be checked (`m6-mqtt-tls` D6):
+/// only those attempts compute signatures.
+pub const TLS_RETRY_MS: u32 = 60_000;
 /// A session that stayed up this long resets the backoff.
 pub const STABLE_SESSION_MS: u64 = 60_000;
 /// Largest jitter, in thousandths of the delay (±20 %).
@@ -26,6 +29,19 @@ pub enum ErrorKind {
     /// A packet that does not decode, such as the CONNACK of a 3.1.1-only broker under MQTT 5.
     Protocol,
     NoMemory,
+    /// The broker's certificate is refused, or the stored one is damaged.
+    TlsCertificate,
+    /// Any other failure of the encrypted handshake, a connection cut during it included.
+    TlsHandshake,
+    /// The dates of a certificate cannot be checked yet.
+    ClockNotSet,
+}
+
+/// Whether no connection may be opened yet: an encrypted one waits for the image mark, so that a
+/// broker that makes Nova reset cannot bring the former version back (`m6-mqtt-tls` D6). A restart
+/// that is requested is [`Reconnect::stop`].
+pub fn held_for_image_mark(tls: bool, image_confirmed: bool) -> bool {
+    tls && !image_confirmed
 }
 
 impl ErrorKind {
@@ -57,8 +73,14 @@ pub struct Reconnect {
     up_since_ms: Option<u64>,
     /// An upload holds the memory: no attempt until [`Reconnect::resume`] (D5, I9, I10).
     yielded: bool,
-    /// A factory reset began: no attempt until the restart, whatever else is reported (D7).
+    /// A factory reset began or a restart is requested: no attempt any more, whatever else is
+    /// reported (D7).
     stopped: bool,
+    /// The wait is for the clock.
+    awaits_clock: bool,
+    /// A set clock already shortened a wait: not again before a success or new settings, so that
+    /// a verifier that still says [`ErrorKind::ClockNotSet`] is not retried at each turn.
+    clock_tried: bool,
 }
 
 impl Default for Reconnect {
@@ -76,6 +98,8 @@ impl Reconnect {
             up_since_ms: None,
             yielded: false,
             stopped: false,
+            awaits_clock: false,
+            clock_tried: false,
         }
     }
 
@@ -85,8 +109,8 @@ impl Reconnect {
         (!self.yielded && !self.stopped).then_some(self.not_before_ms)
     }
 
-    /// A factory reset began: the running settings are the erased ones until the restart, so no
-    /// attempt follows, ever (D7, task 5.4). Nothing reported afterwards revives it.
+    /// A factory reset began, or a restart is requested: no attempt follows, ever (D7, task 5.4;
+    /// `m6-mqtt-tls` D6). Nothing reported afterwards revives it.
     pub fn stop(&mut self) {
         self.stopped = true;
         self.up_since_ms = None;
@@ -94,6 +118,16 @@ impl Reconnect {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// The wall clock is set. To be told at each turn while it is, at least every 5 s, and not
+    /// only when it gets set: it may be set while the attempt that misses it is still running.
+    pub fn clock_is_set(&mut self, now_ms: u64) {
+        if core::mem::take(&mut self.awaits_clock)
+            && !core::mem::replace(&mut self.clock_tried, true)
+        {
+            self.not_before_ms = self.not_before_ms.min(now_ms);
+        }
     }
 
     pub fn may_attempt(&self, now_ms: u64) -> bool {
@@ -107,6 +141,7 @@ impl Reconnect {
     /// CONNACK accepted: the session is up from `now_ms`.
     pub fn connected(&mut self, now_ms: u64) {
         self.up_since_ms = Some(now_ms);
+        self.clock_tried = false;
     }
 
     /// An attempt failed or the session was lost at `now_ms`. `jitter_permille` is a random
@@ -120,9 +155,12 @@ impl Reconnect {
         if was_stable {
             self.next_delay_ms = BACKOFF_MIN_MS;
         }
+        self.awaits_clock = kind == ErrorKind::ClockNotSet;
         let delay_ms = if kind.is_refusal() {
             self.next_delay_ms = BACKOFF_MAX_MS;
             BACKOFF_MAX_MS
+        } else if matches!(kind, ErrorKind::TlsCertificate | ErrorKind::ClockNotSet) {
+            TLS_RETRY_MS
         } else {
             let base = self.next_delay_ms;
             self.next_delay_ms = base.saturating_mul(2).min(BACKOFF_MAX_MS);
@@ -136,6 +174,7 @@ impl Reconnect {
     /// [`Reconnect::resume`].
     pub fn settings_changed(&mut self, now_ms: u64) {
         self.up_since_ms = None;
+        self.clock_tried = false;
         self.restart(now_ms);
     }
 
@@ -160,6 +199,7 @@ impl Reconnect {
     fn restart(&mut self, now_ms: u64) {
         self.next_delay_ms = BACKOFF_MIN_MS;
         self.not_before_ms = now_ms;
+        self.awaits_clock = false;
     }
 }
 
@@ -374,6 +414,116 @@ mod tests {
         assert!(r.may_attempt(now + S));
         r.failed(now + S, ErrorKind::Dns, 0);
         assert_eq!(r.next_attempt_at(), Some(now + S + 2 * S));
+    }
+
+    // The table of `m6-mqtt-tls` D6. Its two lines "no connection" (the image mark, a requested
+    // restart) are decided by the firmware's use of `held_for_image_mark` and `stop`: L2.
+
+    #[test]
+    fn scenario_wrong_certificate_for_a_day() {
+        let mut r = Reconnect::new();
+        let (mut now, mut attempts) = (0, 0);
+        while now < 86_400 * S {
+            // No jitter shortens it, and a set clock does not.
+            r.failed(now, ErrorKind::TlsCertificate, -200);
+            r.clock_is_set(now);
+            let next = r.next_attempt_at().expect("not stopped");
+            assert_eq!(next - now, 60 * S);
+            (now, attempts) = (next, attempts + 1);
+        }
+        assert_eq!(attempts, 1440);
+    }
+
+    #[test]
+    fn scenario_clock_set_after_the_start() {
+        let mut r = Reconnect::new();
+        r.failed(0, ErrorKind::ClockNotSet, 0);
+        assert_eq!(r.next_attempt_at(), Some(60 * S));
+        r.clock_is_set(40 * S);
+        assert_eq!(r.next_attempt_at(), Some(40 * S));
+        // Told again later, it does not move the attempt.
+        r.clock_is_set(45 * S);
+        assert_eq!(r.next_attempt_at(), Some(40 * S));
+    }
+
+    /// The clock is set between the attempt that missed it and its report.
+    #[test]
+    fn a_clock_set_during_the_attempt_is_not_missed() {
+        let mut r = Reconnect::new();
+        r.clock_is_set(9 * S);
+        r.failed(10 * S, ErrorKind::ClockNotSet, 0);
+        r.clock_is_set(11 * S);
+        assert_eq!(r.next_attempt_at(), Some(11 * S));
+    }
+
+    /// A verifier that keeps saying so after the clock was told as set is not retried at each turn.
+    #[test]
+    fn a_set_clock_shortens_one_wait_only() {
+        let mut r = Reconnect::new();
+        r.failed(0, ErrorKind::ClockNotSet, 0);
+        r.clock_is_set(S);
+        assert_eq!(r.next_attempt_at(), Some(S));
+        for turn in 1..4 {
+            let now = turn * 60 * S;
+            r.failed(now, ErrorKind::ClockNotSet, 0);
+            r.clock_is_set(now + S);
+            assert_eq!(r.next_attempt_at(), Some(now + 60 * S), "turn {turn}");
+        }
+        // Until a success, or new settings.
+        r.connected(300 * S);
+        r.failed(400 * S, ErrorKind::ClockNotSet, 0);
+        r.clock_is_set(401 * S);
+        assert_eq!(r.next_attempt_at(), Some(401 * S));
+        r.settings_changed(500 * S);
+        r.failed(500 * S, ErrorKind::ClockNotSet, 0);
+        r.clock_is_set(501 * S);
+        assert_eq!(r.next_attempt_at(), Some(501 * S));
+    }
+
+    #[test]
+    fn scenario_house_without_a_clock() {
+        let mut r = Reconnect::new();
+        r.failed(0, ErrorKind::TlsCertificate, 0);
+        // The right certificate is back at once: within 75 s.
+        assert!(r.may_attempt(75 * S));
+        assert!(!r.may_attempt(59 * S));
+    }
+
+    #[test]
+    fn scenario_broker_that_restarts_during_a_handshake() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        for _ in 0..5 {
+            fail_and_wait(&mut r, &mut now, ErrorKind::TlsHandshake);
+        }
+        r.connected(now);
+        // Ten minutes, then the session is lost and the next handshake is cut.
+        now += 600 * S;
+        assert_eq!(fail_and_wait(&mut r, &mut now, ErrorKind::Tcp), 2 * S);
+        let back = now + 3 * S;
+        assert_eq!(
+            fail_and_wait(&mut r, &mut now, ErrorKind::TlsHandshake),
+            4 * S
+        );
+        assert!(now - back <= 10 * S);
+    }
+
+    /// A refused certificate waits its minute and leaves the usual delays as they were.
+    #[test]
+    fn a_certificate_wait_does_not_raise_the_backoff() {
+        let mut r = Reconnect::new();
+        let mut now = 0;
+        fail_and_wait(&mut r, &mut now, ErrorKind::TlsCertificate);
+        assert_eq!(
+            fail_and_wait(&mut r, &mut now, ErrorKind::TlsHandshake),
+            2 * S
+        );
+        // A settings change, a certificate included, attempts at once.
+        r.failed(now, ErrorKind::ClockNotSet, 0);
+        r.settings_changed(now + S);
+        assert!(r.may_attempt(now + S));
+        r.clock_is_set(now + 2 * S);
+        assert_eq!(r.next_attempt_at(), Some(now + S));
     }
 
     #[test]

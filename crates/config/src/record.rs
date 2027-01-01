@@ -282,6 +282,8 @@ pub struct MqttSettings {
     pub user: String<32>,
     pub password: Secret<64>,
     pub base_topic: String<32>,
+    /// Connect to the broker over verified TLS only (`m6-mqtt-tls`). Off by default.
+    pub tls: bool,
     /// Announce entities to Home Assistant (m3-mqtt-discovery D7). Off by default.
     pub home_assistant: bool,
     /// Act on commands received over MQTT. Off by default.
@@ -315,6 +317,7 @@ impl MqttSettings {
             user: String::new(),
             password: Secret::empty(),
             base_topic: with_device_id("nova/", device_id),
+            tls: false,
             home_assistant: false,
             accept_commands: false,
             measurements: MqttMeasurements::default(),
@@ -1160,7 +1163,7 @@ fn stored_mqtt(m: &MqttSettings) -> Result<(schema::Mqtt<'_>, MqttEntries), Fiel
         home_assistant: m.home_assistant,
         accept_commands: m.accept_commands,
     };
-    Ok((fixed, MqttEntries {}))
+    Ok((fixed, MqttEntries { tls: m.tls }))
 }
 
 /// The fixed part of the version that holds the overrun signal. A signal at its default needs none.
@@ -1205,9 +1208,9 @@ pub(crate) fn mqtt_record_len(m: &MqttSettings) -> Result<usize, FieldError> {
 /// The MQTT record. A record that breaks the validation rules is unreadable, like any other.
 #[inline(never)]
 pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
-    let (m, http_inputs, overrun) = match codec::intact(RecordKey::Mqtt, bytes)? {
+    let (m, http_inputs, overrun, tls) = match codec::intact(RecordKey::Mqtt, bytes)? {
         (schema::OVERRUN_VERSION, body) => {
-            let (fixed, MqttEntries {}) = codec::parts(body)?;
+            let (fixed, MqttEntries { tls }) = codec::parts(body)?;
             let schema::WithOverrun::<schema::Mqtt> {
                 record,
                 overrun_http,
@@ -1219,16 +1222,16 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
                 http: overrun_http,
                 delay_s: overrun_delay_s,
             };
-            (record.record, record.http_inputs, overrun)
+            (record.record, record.http_inputs, overrun, tls)
         }
         // An earlier version, or one that no image before this one wrote.
         (version, _) if version > schema::OVERRUN_VERSION => {
             return Err(DecodeError::NewerVersion(version))
         }
         _ => {
-            let (record, http_inputs, MqttEntries {}) =
+            let (record, http_inputs, MqttEntries { tls }) =
                 codec::decode_with_http_inputs::<schema::Mqtt>(bytes)?;
-            (record, http_inputs, OverrunSignal::default())
+            (record, http_inputs, OverrunSignal::default(), tls)
         }
     };
     let settings = MqttSettings {
@@ -1240,6 +1243,7 @@ pub fn decode_mqtt(bytes: &[u8]) -> Result<MqttSettings, DecodeError> {
         user: text(m.user)?,
         password: Secret::from_bytes(m.password.as_bytes()).ok_or(DecodeError::Payload)?,
         base_topic: text(m.base_topic)?,
+        tls,
         home_assistant: m.home_assistant,
         accept_commands: m.accept_commands,
         measurements: MqttMeasurements {

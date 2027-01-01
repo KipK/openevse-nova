@@ -92,6 +92,7 @@ impl Rig {
             }
             match self.config.poll_write(0) {
                 Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                 Some(Step::Run(op)) => {
                     if let Some(c) = self.config.done(0, op.key(), OpResult::unlatched(true)) {
                         self.auth.completed(c);
@@ -180,6 +181,7 @@ impl Rig {
         }
         match self.config.poll_write(now_ms) {
             Some(Step::History(op)) => panic!("no history here: {op:?}"),
+            Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
             Some(Step::Run(op)) => {
                 let _ = self
                     .config
@@ -1688,6 +1690,7 @@ impl LastWrites {
                             .done(now, op.key(), OpResult::unlatched(!refused));
                     }
                     Step::History(_) => self.config.done_history(now, self.row),
+                    Step::Certificate(op) => panic!("no certificate here: {op:?}"),
                     Step::Report(_) => {}
                 }
             }
@@ -1853,6 +1856,7 @@ fn scenario_history_that_cannot_be_erased() {
                     config.done(now, op.key(), OpResult::unlatched(true));
                 }
                 Step::History(_) => config.done_history(now, config::HistoryResult::Failed),
+                Step::Certificate(op) => panic!("no certificate here: {op:?}"),
                 Step::Report(_) => {}
             }
         }

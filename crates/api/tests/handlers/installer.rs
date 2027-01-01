@@ -21,9 +21,9 @@ use api::state::{
 };
 use config::clock::ClockStatus;
 use config::{
-    decode_credentials, decode_installer, decode_user, encode, validate_installer, Completion,
-    ConfigManager, Credentials, InstallerTicket, Op, OpResult, Pages, Record, RecordKey, Step,
-    SystemConfig, RETRY_MS,
+    decode_credentials, decode_installer, decode_user, encode, validate_installer, CertificateOp,
+    Completion, ConfigManager, Credentials, InstallerTicket, Op, OpResult, Pages, Record,
+    RecordKey, Step, SystemConfig, RETRY_MS,
 };
 use evse_core::charger::{Command, Mode};
 use proptest::prelude::*;
@@ -112,6 +112,8 @@ pub struct Rig {
     pub channel: VecDeque<Doorbell>,
     /// The flash operation in flight, between `flash_start` and `flash_end`.
     pub in_flash: Option<Op>,
+    /// The same for an operation on the broker certificate.
+    pub in_certificate: Option<CertificateOp>,
     /// Every installer maximum the charger loop applied, in order.
     pub applied: Vec<u32>,
     /// Commissioning applies: (max carried, permanent limit right after).
@@ -122,6 +124,8 @@ pub struct Rig {
     pub system_results: Vec<Result<(), ApiError>>,
     /// Outcomes of MQTT writes, in order.
     pub mqtt_results: Vec<Result<(), ApiError>>,
+    /// Every completion delivered, as the appliers see them.
+    pub completions: Vec<Completion>,
     /// Outcomes of shedding writes, in order.
     pub shedding_results: Vec<Result<(), ApiError>>,
     /// Outcomes of solar writes, in order.
@@ -216,11 +220,13 @@ impl Rig {
             flash,
             channel: VecDeque::new(),
             in_flash: None,
+            in_certificate: None,
             applied: Vec::new(),
             commissionings: Vec::new(),
             verdicts: Vec::new(),
             system_results: Vec::new(),
             mqtt_results: Vec::new(),
+            completions: Vec::new(),
             shedding_results: Vec::new(),
             solar_results: Vec::new(),
             ap_password_results: Vec::new(),
@@ -345,6 +351,7 @@ impl Rig {
         self.energy
             .completed(&completion, self.config.energy_meter());
         self.applier.completed(now, &completion);
+        self.completions.push(completion);
         let ticket = match completion {
             Completion::InstallerStored { ticket, .. }
             | Completion::InstallerUnsaved { ticket, .. } => ticket,
@@ -392,11 +399,15 @@ impl Rig {
     /// The flash writer starts its next step, if one is due and none is in flight. A report is
     /// delivered at once. False when nothing happened.
     pub fn flash_start(&mut self) -> bool {
-        if self.in_flash.is_some() {
+        if self.in_flash.is_some() || self.in_certificate.is_some() {
             return false;
         }
         match self.config.poll_write(self.now()) {
             Some(Step::History(op)) => panic!("no history here: {op:?}"),
+            Some(Step::Certificate(op)) => {
+                self.in_certificate = Some(op);
+                true
+            }
             Some(Step::Run(op)) => {
                 self.in_flash = Some(op);
                 true
@@ -411,6 +422,14 @@ impl Rig {
 
     /// The operation in flight succeeds or fails on flash. False when none is in flight.
     pub fn flash_end(&mut self, ok: bool) -> bool {
+        if let Some(op) = self.in_certificate.take() {
+            // After a failure nothing is marked.
+            let verdict = ok && !matches!(op, CertificateOp::Check);
+            if let Some(c) = self.config.done_certificate(self.now(), op, verdict) {
+                self.deliver(c);
+            }
+            return true;
+        }
         let Some(op) = self.in_flash.take() else {
             return false;
         };

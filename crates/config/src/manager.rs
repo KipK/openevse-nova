@@ -56,11 +56,17 @@
 //! The access settings and the badges (m4-rfid D5) are one list, changed by one small job at a
 //! time: the record is built when its store starts, and the list changes when that store succeeds.
 //!
+//! The broker certificate (m6-mqtt-tls D2, D3) is not a record: one [`Step::Certificate`] at a time,
+//! after every record operation due. It takes the slot of the MQTT settings.
+//!
 //! The input token (m3-http-inputs D2, D3) is known by its verifier, which works once its store
 //! succeeded. A revocation works at once and for good, stored or not; one that could not be stored
 //! says so, because the token would be back after a restart. A store during which the storage turned
 //! read-only ([`OpResult`]) counts as failed, whatever the map says of it: nothing tells which verifier
 //! the next start will read, so none is accepted until then.
+use crate::crc32;
+use alloc::vec::Vec;
+
 use evse_core::charger::{
     ChargerConfig, EnergyCounters, Mode, RfidPolicy, SessionLimit, UserSettings, MIN_LIMIT_MA,
 };
@@ -89,6 +95,8 @@ use crate::validate::{
     SolarUpdate,
 };
 
+/// The longest broker certificate stored, DER (`m6-mqtt-tls` D2).
+pub const CERTIFICATE_MAX: usize = 2048;
 /// A mode that buys less is written at once, another at once too, but at most once per this period.
 pub const NORMAL_WRITE_PERIOD_MS: u64 = 10_000;
 /// A change of limits only is written this long after the first unsaved change.
@@ -200,6 +208,63 @@ pub enum Step {
     Report(Completion),
     /// Perform on the flash of the session history, then call [`ConfigManager::done_history`].
     History(HistoryOp),
+    /// Perform on the sector of the broker certificate, then give the operation back to
+    /// [`ConfigManager::done_certificate`].
+    Certificate(CertificateOp),
+}
+
+/// A certificate to store: what follows the mark in its sector (`nvs-map` `certificate`), and the
+/// room to read that back. Both are taken at the staging, so that nothing is allocated after the
+/// erase: low memory never costs the former certificate.
+#[derive(Debug)]
+pub struct StagedCertificate {
+    /// The length, `u32` LE, the [`certificate_checksum`] and the DER, padded with `0xFF`.
+    pub image: Vec<u8>,
+    /// As long as `image`.
+    pub read_back: Vec<u8>,
+}
+
+impl StagedCertificate {
+    /// `None` without memory.
+    fn new(der: &[u8]) -> Option<Self> {
+        let len = u32::try_from(der.len()).ok()?.to_le_bytes();
+        let size = (8 + der.len()).next_multiple_of(4);
+        let (mut image, mut read_back) = (Vec::new(), Vec::new());
+        image.try_reserve_exact(size).ok()?;
+        read_back.try_reserve_exact(size).ok()?;
+        image.extend_from_slice(&len);
+        image.extend_from_slice(&certificate_checksum(&len, der).to_le_bytes());
+        image.extend_from_slice(der);
+        image.resize(size, 0xFF);
+        read_back.resize(size, 0);
+        Some(StagedCertificate { image, read_back })
+    }
+}
+
+/// The CRC-32 of the length and the certificate, as stored.
+pub fn certificate_checksum(len: &[u8; 4], der: &[u8]) -> u32 {
+    // `crc32` takes one slice: the CRC of the certificate, then of that with the length.
+    let mut head = [0; 8];
+    head[..4].copy_from_slice(len);
+    head[4..].copy_from_slice(&crc32(der).to_le_bytes());
+    crc32(&head)
+}
+
+/// One flash call on the sector of the broker certificate (`m6-mqtt-tls` D2). The certificate
+/// goes with the operation and comes back with it.
+#[derive(Debug)]
+pub enum CertificateOp {
+    /// `then` is written next; `None` removes.
+    Erase { then: Option<StagedCertificate> },
+    /// Everything but the mark.
+    Write(StagedCertificate),
+    /// Read it back.
+    Verify(StagedCertificate),
+    /// Write the mark.
+    Mark,
+    /// After a failed call: whether a mark is there, so that what is reported is what the flash
+    /// holds. Its verdict is `true` for "there".
+    Check,
 }
 
 /// Identifies one staged installer job; its completion echoes it back.
@@ -340,6 +405,11 @@ pub enum Completion {
     VehicleStored,
     /// Not stored, or dropped by a factory reset: nothing applies; report a storage error.
     VehicleRefused,
+    /// The broker certificate is stored or removed: act as on [`Completion::MqttStored`].
+    CertificateStored,
+    /// Not stored, or dropped by a factory reset: report a storage error. The former certificate
+    /// may be erased, so act on the MQTT session as on [`Completion::CertificateStored`].
+    CertificateRefused,
     /// The access settings or a badge change are stored: apply [`ConfigManager::rfid`] and
     /// [`ConfigManager::rfid_policy`].
     RfidStored,
@@ -370,9 +440,13 @@ pub enum StageError {
     /// an installer session).
     NotClaimed,
     /// A job for this record is queued or in flight; wait for its completion. For
-    /// credentials on an unclaimed unit: a first claim is pending. The MQTT settings and the
-    /// vehicle topics share one job.
+    /// credentials on an unclaimed unit: a first claim is pending. The MQTT settings, the
+    /// vehicle topics and the broker certificate share one job.
     Busy,
+    /// No place in flash for the broker certificate.
+    NoStorage,
+    /// No memory to hold the broker certificate until it is stored.
+    NoMemory,
     /// A factory reset is running.
     Resetting,
     /// This change waits for the image mark: shedding, solar and MQTT settings, vehicle topics, input
@@ -598,6 +672,10 @@ enum InFlight {
     /// The row of this number, as [`History`] counts them.
     HistoryRow(u32),
     HistoryErase,
+    /// An operation of the certificate job.
+    Certificate,
+    /// The erase of the certificate in a factory reset.
+    CertificateErase,
 }
 
 impl InFlight {
@@ -614,7 +692,10 @@ impl InFlight {
             InFlight::InputToken(_) => RecordKey::InputToken,
             InFlight::Energy { .. } => RecordKey::Energy,
             InFlight::Erase(k) => *k,
-            InFlight::HistoryRow(_) | InFlight::HistoryErase => return None,
+            InFlight::HistoryRow(_)
+            | InFlight::HistoryErase
+            | InFlight::Certificate
+            | InFlight::CertificateErase => return None,
         })
     }
 }
@@ -952,6 +1033,8 @@ struct Reset {
     off: Option<UserSettings>,
     /// The sector of the session history to erase next; [`HISTORY_SECTORS`] once done.
     sector: u8,
+    /// The broker certificate is still to erase.
+    certificate: bool,
     order: &'static [RecordKey; RESET_ORDER.len()],
     /// Index into `order` of the next erase.
     next: usize,
@@ -962,7 +1045,7 @@ struct Reset {
 
 impl Reset {
     fn finished(&self) -> bool {
-        self.off.is_none() && self.next >= self.order.len()
+        self.off.is_none() && !self.certificate && self.next >= self.order.len()
     }
 
     fn step_done(&mut self, now_ms: u64, ok: bool) {
@@ -978,11 +1061,26 @@ impl Reset {
     /// The history never blocks a reset: a sector that fails as often as a stalled step is given up
     /// in the same call, so the reset never reads as stalled for it (m4-session-history D5).
     fn sector_done(&mut self, now_ms: u64, ok: bool) {
-        self.step_done(now_ms, ok);
-        if ok || self.failures >= RESET_STALLED_FAILURES {
+        if self.given_up(now_ms, ok) {
             self.sector = self.sector.saturating_add(1);
+        }
+    }
+
+    /// As [`Reset::sector_done`], for the broker certificate (`m6-mqtt-tls`).
+    fn certificate_done(&mut self, now_ms: u64, ok: bool) {
+        if self.given_up(now_ms, ok) {
+            self.certificate = false;
+        }
+    }
+
+    /// Whether the reset goes past this step: done, or failed too often.
+    fn given_up(&mut self, now_ms: u64, ok: bool) -> bool {
+        self.step_done(now_ms, ok);
+        let past = ok || self.failures >= RESET_STALLED_FAILURES;
+        if past {
             self.step_done(now_ms, true);
         }
+        past
     }
 }
 
@@ -1025,6 +1123,11 @@ pub struct ConfigManager {
     credentials_job: Option<Credentials>,
     provisioning_job: Option<Provisioning>,
     mqtt_job: Option<MqttJob>,
+    /// Whether a broker certificate is stored, a damaged one included; `None` without a place
+    /// for it.
+    certificate: Option<bool>,
+    /// The next operation of the certificate job.
+    certificate_job: Option<CertificateOp>,
     rfid_job: Option<RfidJob>,
     in_flight: Option<InFlight>,
     reset: Option<Reset>,
@@ -1219,6 +1322,8 @@ impl ConfigManager {
             credentials_job: None,
             provisioning_job: None,
             mqtt_job: None,
+            certificate: None,
+            certificate_job: None,
             rfid_job: None,
             in_flight: None,
             reset: None,
@@ -1240,6 +1345,97 @@ impl ConfigManager {
         for row in rows {
             self.history.restore(row);
         }
+    }
+
+    /// Boot, right after [`ConfigManager::load`]: whether the sector of the broker certificate
+    /// holds one; `None` without a sector for it.
+    pub fn restore_certificate(&mut self, stored: Option<bool>) {
+        self.certificate = stored;
+    }
+
+    /// Whether a broker certificate is stored, a damaged one included.
+    pub fn certificate_set(&self) -> bool {
+        self.certificate == Some(true)
+    }
+
+    /// A store or a removal of the certificate is not ended: the sector may be half written, so it
+    /// is not read for a connection meanwhile.
+    pub fn certificate_busy(&self) -> bool {
+        self.certificate_job.is_some() || matches!(self.in_flight, Some(InFlight::Certificate))
+    }
+
+    /// Stage the broker certificate (DER), or its removal with `None` (`m6-mqtt-tls` D3). It takes
+    /// the slot of the MQTT settings, so it is refused as they are; [`StageError::NoStorage`]
+    /// without a sector, [`StageError::NoMemory`] when the copy cannot be held. Ends with
+    /// [`Completion::CertificateStored`] or [`Completion::CertificateRefused`].
+    pub fn stage_certificate(&mut self, certificate: Option<&[u8]>) -> Result<(), StageError> {
+        self.mqtt_stage_allowed()?;
+        if certificate.is_some_and(|der| der.is_empty() || der.len() > CERTIFICATE_MAX) {
+            return Err(StageError::Invalid(FieldError::length(
+                "certificate",
+                1,
+                CERTIFICATE_MAX,
+            )));
+        }
+        if self.certificate.is_none() {
+            return Err(StageError::NoStorage);
+        }
+        let then = match certificate {
+            Some(der) => Some(StagedCertificate::new(der).ok_or(StageError::NoMemory)?),
+            None => None,
+        };
+        self.certificate_job = Some(CertificateOp::Erase { then });
+        Ok(())
+    }
+
+    /// The result of the [`Step::Certificate`] in flight, `op` being the one it gave; ignored when
+    /// there is none. Poll again after it.
+    pub fn done_certificate(
+        &mut self,
+        now_ms: u64,
+        op: CertificateOp,
+        ok: bool,
+    ) -> Option<Completion> {
+        match self.in_flight {
+            Some(InFlight::CertificateErase) => {
+                self.in_flight = None;
+                if ok {
+                    self.certificate = Some(false);
+                }
+                if let Some(r) = &mut self.reset {
+                    r.certificate_done(now_ms, ok);
+                }
+                return None;
+            }
+            Some(InFlight::Certificate) => self.in_flight = None,
+            _ => return None,
+        }
+        // The step under way ended; the reset erases the sector in its turn.
+        if self.reset.is_some() {
+            return Some(Completion::CertificateRefused);
+        }
+        let next = match (op, ok) {
+            (CertificateOp::Check, set) => {
+                self.certificate = Some(set);
+                return Some(Completion::CertificateRefused);
+            }
+            (_, false) => CertificateOp::Check,
+            (CertificateOp::Erase { then }, true) => {
+                self.certificate = Some(false);
+                match then {
+                    Some(staged) => CertificateOp::Write(staged),
+                    None => return Some(Completion::CertificateStored),
+                }
+            }
+            (CertificateOp::Write(staged), true) => CertificateOp::Verify(staged),
+            (CertificateOp::Verify(_), true) => CertificateOp::Mark,
+            (CertificateOp::Mark, true) => {
+                self.certificate = Some(true);
+                return Some(Completion::CertificateStored);
+            }
+        };
+        self.certificate_job = Some(next);
+        None
     }
 
     /// Replace the rollback-safe set (default [`ROLLBACK_SAFE`]); for tests of the m1-ota D7
@@ -2069,7 +2265,8 @@ impl ConfigManager {
         if !self.confirmed {
             return Err(StageError::ImageNotConfirmed);
         }
-        if self.mqtt_job.is_some() || matches!(self.in_flight, Some(InFlight::Mqtt(_))) {
+        let mqtt = self.mqtt_job.is_some() || matches!(self.in_flight, Some(InFlight::Mqtt(_)));
+        if mqtt || self.certificate_busy() {
             return Err(StageError::Busy);
         }
         Ok(())
@@ -2103,6 +2300,9 @@ impl ConfigManager {
                 .take()
                 .map(|_| Completion::ProvisioningRefused),
             self.mqtt_job.take().map(|job| job.refused()),
+            self.certificate_job
+                .take()
+                .map(|_| Completion::CertificateRefused),
             self.rfid_job.take().map(|_| Completion::RfidRefused),
             self.input_token
                 .job
@@ -2134,6 +2334,7 @@ impl ConfigManager {
                 HistoryStorage::Absent => HISTORY_SECTORS,
                 HistoryStorage::EraseOnly | HistoryStorage::Usable => 0,
             },
+            certificate: self.certificate.is_some(),
             order: match self.pin {
                 PinStatus::RecoveryRequired => &LOST_CREDENTIALS_RESET_ORDER,
                 PinStatus::Unclaimed | PinStatus::Claimed => &RESET_ORDER,
@@ -2192,27 +2393,37 @@ impl ConfigManager {
         let (in_flight, step) = match self.next_op(now_ms) {
             Some(Ok((in_flight, op))) => (in_flight, Step::Run(op)),
             Some(Err(c)) => return Some(Step::Report(c)),
-            None => {
-                let (in_flight, op) = self.history_step(now_ms)?;
-                (in_flight, Step::History(op))
-            }
+            None => self.other_step(now_ms)?,
         };
         self.in_flight = Some(in_flight);
         Some(step)
     }
 
-    /// Called when no operation is due: the erase of the history in a factory reset, else the oldest
-    /// row that may be stored.
-    fn history_step(&mut self, now_ms: u64) -> Option<(InFlight, HistoryOp)> {
+    /// Called when no operation of a record is due: what is outside the record storage. In a
+    /// factory reset, the erase of the history then of the certificate; else the certificate job,
+    /// then the oldest row that may be stored.
+    fn other_step(&mut self, now_ms: u64) -> Option<(InFlight, Step)> {
         if let Some(r) = self.reset {
-            let due = r.off.is_none() && r.sector < HISTORY_SECTORS && r.not_before_ms <= now_ms;
-            return due.then_some((
-                InFlight::HistoryErase,
-                HistoryOp::Erase { sector: r.sector },
-            ));
+            if r.off.is_some() || r.not_before_ms > now_ms {
+                return None;
+            }
+            if r.sector < HISTORY_SECTORS {
+                let op = HistoryOp::Erase { sector: r.sector };
+                return Some((InFlight::HistoryErase, Step::History(op)));
+            }
+            let erase = CertificateOp::Erase { then: None };
+            return r
+                .certificate
+                .then_some((InFlight::CertificateErase, Step::Certificate(erase)));
+        }
+        if let Some(op) = self.certificate_job.take() {
+            return Some((InFlight::Certificate, Step::Certificate(op)));
         }
         let (number, row) = self.history.next_row(now_ms)?;
-        Some((InFlight::HistoryRow(number), HistoryOp::Store(row)))
+        Some((
+            InFlight::HistoryRow(number),
+            Step::History(HistoryOp::Store(row)),
+        ))
     }
 
     /// The result of the [`Step::History`] in flight; ignored when there is none. Poll again after it.
@@ -2248,6 +2459,7 @@ impl ConfigManager {
             || due(self.provisioning_job.is_some(), RecordKey::Provisioning)
             // Staged only after the image mark.
             || self.mqtt_job.is_some()
+            || self.certificate_job.is_some()
             || self.rfid_job.is_some()
             || self.input_token.job.is_some()
             || self.installer.settings_job.is_some()
@@ -2391,7 +2603,10 @@ impl ConfigManager {
                 self.energy_done(started_ms, record, ticket, ok)
             }
             // Unreachable: no key.
-            InFlight::HistoryRow(_) | InFlight::HistoryErase => None,
+            InFlight::HistoryRow(_)
+            | InFlight::HistoryErase
+            | InFlight::Certificate
+            | InFlight::CertificateErase => None,
         }
     }
 
@@ -2475,8 +2690,8 @@ impl ConfigManager {
                     .or_else(|| self.user_write(fail_safe_user(Mode::Off).into()))?;
                 return Some(Ok((InFlight::ResetOff, op)));
             }
-            // The history first, see `history_step`.
-            if r.sector < HISTORY_SECTORS {
+            // The history and the certificate first, see `other_step`.
+            if r.sector < HISTORY_SECTORS || r.certificate {
                 return None;
             }
             let key = *r.order.get(r.next)?;

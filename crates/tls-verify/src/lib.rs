@@ -22,4 +22,6 @@ mod rsa;
 
 pub use hash::{Digest, Hash};
 pub use p384::verify as ecdsa_p384;
-pub use rsa::{verify_pkcs1 as rsa_pkcs1, verify_pss_sha256 as rsa_pss_sha256};
+pub use rsa::{
+    key_usable as rsa_key_usable, verify_pkcs1 as rsa_pkcs1, verify_pss_sha256 as rsa_pss_sha256,
+};

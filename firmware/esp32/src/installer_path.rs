@@ -263,6 +263,10 @@ pub async fn answer(
             let result = mqtt::RESULT.wait().await;
             return render_mqtt_now(render_put_mqtt, result, buf);
         }
+        // m6-mqtt-tls task 1.4: no certificate sector in this image yet.
+        InstallerCall::PutCertificate(_) | InstallerCall::DeleteCertificate(_) => {
+            return Err(ApiError::StorageError);
+        }
         InstallerCall::GetMeasurements(gated) => {
             gated.open(&authorized)?;
             return render_mqtt_now(render_put_measurements, Ok(()), buf);
@@ -465,6 +469,7 @@ fn render_mqtt_now(
         session: mqtt::status(),
         cells: &MQTT_READINGS,
         now_ms: now_ms(),
+        certificate_set: with_config(|c| c.certificate_set()).ok_or(ApiError::Busy)?,
     };
     // `STATE_BUF` bytes hold the widest document (`installer_mqtt`, `installer_measurements` and
     // `installer_vehicle` tests); only a smaller buffer fails.

@@ -8,6 +8,8 @@ use crate::ws::Interface;
 
 /// Largest accepted request body.
 pub const MAX_BODY: usize = 1024;
+/// The body of a broker certificate, the one longer body (`m6-mqtt-tls`).
+pub const MAX_CERTIFICATE_BODY: usize = config::CERTIFICATE_MAX;
 /// Largest accepted request path (including any query).
 pub const MAX_PATH: usize = 64;
 /// Raw Host header: a 64 B name, `:` and a port of up to 5 digits (design D8).
@@ -176,6 +178,15 @@ pub fn check_content_type(content_type: Option<&[u8]>) -> Result<(), ApiError> {
             && parts.next().is_none()
     });
     if ok {
+        Ok(())
+    } else {
+        Err(ApiError::UnsupportedMediaType)
+    }
+}
+
+/// A certificate comes in DER: exactly `application/octet-stream`, without a parameter.
+pub fn check_certificate_type(content_type: Option<&[u8]>) -> Result<(), ApiError> {
+    if content_type.is_some_and(|ct| ct.eq_ignore_ascii_case(b"application/octet-stream")) {
         Ok(())
     } else {
         Err(ApiError::UnsupportedMediaType)

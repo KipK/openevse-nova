@@ -310,6 +310,7 @@ impl Sim {
             match self.st.next(self.now, config_due) {
                 OtaAction::Config => match self.m.poll_write(self.now) {
                     Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                    Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                     Some(Step::Run(op)) => self.store(op),
                     Some(Step::Report(_)) => {}
                     None => panic!("due without a step at {}", self.now),

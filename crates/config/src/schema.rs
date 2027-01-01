@@ -34,11 +34,13 @@
 //!   another meaning, unit or type.
 //! - An entry never carries, lowers, or changes the meaning of: Off, the installer maximum, the phase
 //!   count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or
-//!   access. Five may be entries: the list of open pages, whose loss closes every page but
+//!   access. Six may be entries: the list of open pages, whose loss closes every page but
 //!   Schedule; a comfort limit on a session (time, energy, state of charge, range); the random
 //!   start window of the schedule, which holds back the gate of the schedule and whose loss starts a
 //!   charge at the planned time; the manual start option, whose loss gives back the automatic start;
-//!   and the start given to a car, whose loss makes it wait.
+//!   the start given to a car, whose loss makes it wait; and the encryption of the broker
+//!   connection, whose loss makes it go in clear (`m6-mqtt-tls` D3: an older image can only come
+//!   back before the option can be changed).
 //! - The fixed part and the entries that exist never change: no new field, variant or accepted value,
 //!   no wider or narrower range. An older image would find the whole record unreadable.
 //! - The order of the variants of an enum is part of the format, as the order of the fields is: a
@@ -368,7 +370,10 @@ pub(crate) enum MqttProtocol {
     V3_1_1,
 }
 
-entries! { RecordKey::Mqtt, version OVERRUN_VERSION, Mqtt<'_>, MqttEntries {} }
+entries! { RecordKey::Mqtt, version OVERRUN_VERSION, Mqtt<'_>, MqttEntries {
+    /// The broker connection is encrypted and verified.
+    1 => tls: bool = false, if dropped "the connection to the broker is made in clear";
+} }
 
 // ---- key 8: what the car says of itself ----
 
@@ -464,8 +469,9 @@ mod tests {
         // Access.
         assert_eq!(RfidEntries::NUMBERS, NONE);
         assert_eq!(InputTokenEntries::NUMBERS, NONE);
-        // The inputs of load shedding.
-        assert_eq!(MqttEntries::NUMBERS, NONE);
+        // The inputs of load shedding are in the fixed part. The one entry encrypts the connection
+        // (`m6-mqtt-tls` D3).
+        assert_eq!(MqttEntries::NUMBERS, [1]);
         assert_eq!(VehicleEntries::NUMBERS, NONE);
         // The open pages, whose loss closes every page but Schedule.
         assert_eq!(CredentialsEntries::NUMBERS, [1]);

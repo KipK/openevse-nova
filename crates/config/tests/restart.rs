@@ -885,6 +885,7 @@ impl Sim {
             if self.in_flight.is_none() {
                 match self.m.poll_write(self.now) {
                     Some(Step::History(op)) => panic!("no history here: {op:?}"),
+                    Some(Step::Certificate(op)) => panic!("no certificate here: {op:?}"),
                     None => break,
                     Some(Step::Report(c)) => {
                         self.deliver(c, allowed);
@@ -1040,6 +1041,7 @@ fn mqtt_input() -> MqttInput<'static> {
         user: f.user,
         password: f.password,
         base_topic: f.base_topic,
+        tls: false,
         home_assistant: false,
         accept_commands: false,
         measurements: MqttMeasurementsInput {

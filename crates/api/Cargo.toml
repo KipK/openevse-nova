@@ -18,6 +18,9 @@ evse-core = { path = "../evse-core" }
 config = { path = "../config" }
 # Installer-grant types for the installer RAPI path (design D13, task 4.x); no_std, no alloc.
 rapi = { path = "../rapi" }
+# Whether a broker certificate has a key that Nova can check (`m6-mqtt-tls`): the reader of the
+# handshake, so that a certificate is not accepted here and refused there. Already in the firmware.
+tls-client = { path = "../tls-client" }
 # `Serialize` and its derive for the documents, which `src/json/write.rs` writes; no std, no alloc.
 serde = { version = "1", default-features = false, features = ["derive"] }
 # Bounded strings in the DTOs (PIN, hostname, SSID); already used by `rapi`.

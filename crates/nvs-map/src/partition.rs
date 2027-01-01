@@ -10,7 +10,7 @@
 
 use core::ops::Range;
 
-use crate::FLASH_SECTOR;
+use crate::{CertificateArea, CERTIFICATE_SECTOR, FLASH_SECTOR};
 
 /// Flash offset of the partition table.
 pub const PARTITION_TABLE_OFFSET: u32 = 0x8000;
@@ -174,7 +174,7 @@ impl FlashRegions {
 const SUBTYPE_SPIFFS: u8 = 0x82;
 
 /// The sectors that `ours` picks in the first data partition of subtype `spiffs` (the FS partition,
-/// where Nova uses the first two sectors), or `None` when erasing them could touch anything else. Every check is a
+/// where Nova keeps the history and the certificate), or `None` when erasing them could touch anything else. Every check is a
 /// refusal: offset and size sector-aligned, `min_sectors` at least, not below the end of the
 /// table's sector, `offset + size` not overflowing and within `flash_size`, and no other table entry
 /// overlapping the picked sectors (a foreign or malformed table must never aim an erase at `nvs`, an
@@ -248,6 +248,16 @@ pub fn find_history_sectors(table: &[u8], flash_size: u32) -> Option<HistoryArea
         start..start + HistoryArea::LEN
     })
     .map(HistoryArea)
+}
+
+/// The sector of the broker certificate: sector 30 of the `spiffs` partition, which has one sector
+/// after it at least, so that it is never the flash-churn hook's. Checks: `find_in_spiffs`.
+pub fn find_certificate_sector(table: &[u8], flash_size: u32) -> Option<CertificateArea> {
+    find_in_spiffs(table, flash_size, CERTIFICATE_SECTOR + 2, |start, _| {
+        let at = start + CERTIFICATE_SECTOR * FLASH_SECTOR as u32;
+        at..at + FLASH_SECTOR as u32
+    })
+    .map(CertificateArea)
 }
 
 /// Test images only (flash-churn hook, change `m1-firmware-integration` task 5.2): the flash offset

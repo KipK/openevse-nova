@@ -20,6 +20,7 @@ mod input_token;
 mod input_traces;
 mod installer;
 mod installer_ap_password;
+mod installer_certificate;
 mod installer_measurements;
 mod installer_mqtt;
 mod installer_shedding;

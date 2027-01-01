@@ -466,7 +466,8 @@ pub(crate) fn stage_error(e: StageError) -> ApiError {
         StageError::Invalid(e) => invalid_field(e),
         StageError::NotClaimed => ApiError::PinNotSet,
         StageError::RecoveryRequired => ApiError::RecoveryRequired,
-        StageError::Busy | StageError::Resetting => ApiError::Busy,
+        StageError::Busy | StageError::Resetting | StageError::NoMemory => ApiError::Busy,
+        StageError::NoStorage => ApiError::StorageError,
         // Before the image mark: nothing queued.
         StageError::ImageNotConfirmed => ApiError::ImageNotConfirmed,
         StageError::LimitsNotSet => ApiError::LimitsNotSet,

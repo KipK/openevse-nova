@@ -60,6 +60,13 @@ type Row = (
 const TOKEN: Option<Fault> = Some(LongToken);
 const BODY: Option<Fault> = Some(MalformedBody);
 
+const CERTIFICATE: &str = "/api/v1/installer/mqtt/certificate";
+
+/// The one route whose body is not JSON, and longer (`m6-mqtt-tls`).
+fn takes_der(method: &str, path: &str) -> bool {
+    method == "PUT" && path.split('?').next() == Some(CERTIFICATE)
+}
+
 #[rustfmt::skip] // one row per line
 const ROUTES: &[Row] = &[
     ("GET", "/api/v1/state", "", None, "GetState"),
@@ -109,6 +116,8 @@ const ROUTES: &[Row] = &[
     ("PUT", "/api/v1/installer/display-text", "{}", None, "PutSystem"),
     ("GET", "/api/v1/installer/mqtt", "", None, "GetMqtt"),
     ("PUT", "/api/v1/installer/mqtt", "{}", None, "PutMqtt"),
+    ("PUT", "/api/v1/installer/mqtt/certificate", "{}", None, "PutCertificate"),
+    ("DELETE", "/api/v1/installer/mqtt/certificate", "{}", None, "DeleteCertificate"),
     ("GET", "/api/v1/installer/measurements", "", None, "GetMeasurements"),
     ("PUT", "/api/v1/installer/measurements", "{}", None, "PutMeasurements"),
     ("GET", "/api/v1/installer/vehicle", "", None, "GetVehicle"),
@@ -174,7 +183,11 @@ fn good<'a>(method: &'a str, path: &'a str, body: &'a str) -> Request<'a> {
         query: b"",
         host: Some(b"nova-a1b2c3.local"),
         origin: Some(b"http://nova-a1b2c3.local"),
-        content_type: Some(b"application/json"),
+        content_type: Some(if takes_der(method, path) {
+            b"application/octet-stream"
+        } else {
+            b"application/json"
+        }),
         authorization: Some(&[b'a'; 80]),
         websocket_upgrade: true,
         body: body.as_bytes(),
@@ -191,6 +204,7 @@ fn outcome_with(&(method, path, body, ..): &Row, faults: &[Fault]) -> String {
             ForeignOrigin => req.origin = Some(b"http://evil.example"),
             UnknownPath => req.path = unknown.as_bytes(),
             WrongMethod => req.method = b"HEAD",
+            BodyTooLong if takes_der(method, path) => req.body = &[b' '; 2049],
             BodyTooLong => req.body = &[b' '; 1025],
             WrongMediaType => req.content_type = Some(b"text/plain"),
             LongToken => req.authorization = Some(&[b'a'; 81]),
@@ -323,7 +337,11 @@ fn bounds_and_absent_headers() {
         assert_eq!(outcome(&req), no_media_type, "{method} {path}");
 
         let mut req = good(method, path, "");
-        req.content_type = Some(b"Application/JSON; charset=UTF-8");
+        req.content_type = Some(if takes_der(method, path) {
+            b"Application/Octet-Stream"
+        } else {
+            b"Application/JSON; charset=UTF-8"
+        });
         let empty_body = if last == BODY {
             "400 invalid_body"
         } else {

@@ -43,6 +43,7 @@ fn get_with(rig: &mut Rig, session: SessionStatus, cells: &ReadingCells, now_ms:
                 session,
                 cells,
                 now_ms,
+                certificate_set: false,
             };
             Ok(exchange(|b| render_mqtt(&view, b)))
         })
@@ -84,6 +85,7 @@ fn put(rig: &mut Rig, body: &str, flash_ok: bool, debug: &mut Vec<String>) -> Ex
         session: SessionStatus::new(),
         cells: &ReadingCells::new(),
         now_ms: 0,
+        certificate_set: false,
     };
     let ex = exchange(|b| render_put_mqtt(result, &view, b));
     assert_declared("PUT", MQTT, &ex);
@@ -219,6 +221,9 @@ fn status_names_every_state_and_every_error() {
         (ErrorKind::Refused, "refused"),
         (ErrorKind::Protocol, "protocol"),
         (ErrorKind::NoMemory, "no_memory"),
+        (ErrorKind::TlsCertificate, "tls_certificate"),
+        (ErrorKind::TlsHandshake, "tls_handshake"),
+        (ErrorKind::ClockNotSet, "clock_not_set"),
     ];
     let cells = ReadingCells::new();
     for (state, name) in states {

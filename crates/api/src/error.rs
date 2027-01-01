@@ -38,7 +38,7 @@ pub enum ApiError {
     NotFound,
     /// 405: known path, wrong method.
     MethodNotAllowed,
-    /// 413: body over 1024 bytes.
+    /// 413: body over 1024 bytes, 2048 for a broker certificate.
     BodyTooLarge,
     /// 415: write without exactly `application/json`.
     UnsupportedMediaType,

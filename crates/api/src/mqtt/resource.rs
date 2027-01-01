@@ -100,6 +100,8 @@ pub struct MqttView<'a> {
     pub session: SessionStatus,
     pub cells: &'a ReadingCells,
     pub now_ms: u64,
+    /// A broker certificate is stored, a damaged one included.
+    pub certificate_set: bool,
 }
 
 /// [`MqttView`] for the vehicle settings.
@@ -119,6 +121,9 @@ const fn error_name(e: ErrorKind) -> &'static str {
         ErrorKind::Refused => "refused",
         ErrorKind::Protocol => "protocol",
         ErrorKind::NoMemory => "no_memory",
+        ErrorKind::TlsCertificate => "tls_certificate",
+        ErrorKind::TlsHandshake => "tls_handshake",
+        ErrorKind::ClockNotSet => "clock_not_set",
     }
 }
 
@@ -166,8 +171,9 @@ fn http_input_names(set: u16) -> InputNames {
 /// one of their topics).
 /// 503 `busy` during a factory reset or while another MQTT job is staged; 409
 /// `image_not_confirmed` before the image mark (nothing queued); after them, 422 `password` when a
-/// kept password would be left without a user, or would go to another host or port than the one it
-/// was typed for (`m3-settings-by-subject` D11).
+/// kept password would be left without a user, would go to another host or port than the one it
+/// was typed for (`m3-settings-by-subject` D11), or would go in clear once `tls` is turned off
+/// (`m6-mqtt-tls` D4).
 pub fn stage_mqtt(
     config: &mut ConfigManager,
     slots: &Slots,
@@ -180,6 +186,7 @@ pub fn stage_mqtt(
     let MqttUpdate {
         mut settings,
         keep_password,
+        keep_tls,
         keep_home_assistant,
         keep_accept_commands,
         default_client_id,
@@ -188,10 +195,15 @@ pub fn stage_mqtt(
     if default_client_id {
         settings.client_id = MqttSettings::fail_safe(device_id).client_id;
     }
+    if keep_tls {
+        settings.tls = config.mqtt().tls;
+    }
     if keep_password {
         let stored = config.mqtt();
         let moved = settings.host != stored.host || settings.port != stored.port;
-        if moved && stored.password.is_set() {
+        // Nor in clear to a broker that had it encrypted (`m6-mqtt-tls` D4).
+        let uncovered = stored.tls && !settings.tls;
+        if (moved || uncovered) && stored.password.is_set() {
             return Err(ApiError::InvalidField {
                 field: "password",
                 min: None,
@@ -281,12 +293,62 @@ pub fn stage_vehicle(
     config.stage_vehicle(settings).map_err(stage_error)
 }
 
+/// A certificate with a key that Nova can use, from [`check_certificate`] only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsableCertificate<'a>(&'a [u8]);
+
+/// 422 `certificate` for what is not one certificate (DER) with a key that Nova can use. To be
+/// called before the configuration is taken: the check of a P-256 key is too long for a critical
+/// section, which stops both cores.
+pub fn check_certificate(der: &[u8]) -> Result<UsableCertificate<'_>, ApiError> {
+    if tls_client::usable_certificate(der) {
+        Ok(UsableCertificate(der))
+    } else {
+        Err(ApiError::InvalidField {
+            field: "certificate",
+            min: None,
+            max: None,
+        })
+    }
+}
+
+/// `PUT installer/mqtt/certificate` with the checked certificate, or `DELETE` with `None`, run by
+/// the task that owns `config`. Refused as [`stage_mqtt`] is (503, 409), then 503 `storage_error`
+/// without a sector for it, and 503 `busy` without memory. The verdict is an MQTT completion
+/// ([`mqtt_result`]).
+pub fn stage_certificate(
+    config: &mut ConfigManager,
+    slots: &Slots,
+    certificate: Option<UsableCertificate<'_>>,
+) -> Result<(), ApiError> {
+    if resetting(config, slots) {
+        return Err(ApiError::Busy);
+    }
+    config
+        .stage_certificate(certificate.map(|c| c.0))
+        .map_err(stage_error)
+}
+
+/// Whether `completion` acts as a change of the MQTT settings, for the applier: new revision,
+/// readings cleared, session ended. A certificate does also when its store failed, for the former
+/// one may be erased (`m6-mqtt-tls` D3).
+pub fn ends_the_session(completion: &Completion) -> bool {
+    matches!(
+        completion,
+        Completion::MqttStored | Completion::CertificateStored | Completion::CertificateRefused
+    )
+}
+
 /// The outcome of a staged PUT of any of the three resources, from the manager's completions; `None`
 /// for others.
 pub fn mqtt_result(completion: &Completion) -> Option<Result<(), ApiError>> {
     match completion {
-        Completion::MqttStored | Completion::VehicleStored => Some(Ok(())),
-        Completion::MqttRefused | Completion::VehicleRefused => Some(Err(ApiError::StorageError)),
+        Completion::MqttStored | Completion::VehicleStored | Completion::CertificateStored => {
+            Some(Ok(()))
+        }
+        Completion::MqttRefused | Completion::VehicleRefused | Completion::CertificateRefused => {
+            Some(Err(ApiError::StorageError))
+        }
         _ => None,
     }
 }
@@ -344,6 +406,8 @@ struct MqttDoc<'a> {
     user: &'a str,
     password_set: bool,
     base_topic: &'a str,
+    tls: bool,
+    certificate_set: bool,
     home_assistant: bool,
     accept_commands: bool,
     status: StatusDoc,
@@ -459,6 +523,8 @@ pub fn render_mqtt(view: &MqttView<'_>, buf: &mut [u8]) -> Result<Reply, BufferF
         user: &m.user,
         password_set: m.password_set(),
         base_topic: &m.base_topic,
+        tls: m.tls,
+        certificate_set: view.certificate_set,
         home_assistant: m.home_assistant,
         accept_commands: m.accept_commands,
         status: status_doc(view),
@@ -475,6 +541,24 @@ pub fn render_put_mqtt(
 ) -> Result<Reply, BufferFull> {
     match result {
         Ok(()) => render_mqtt(view, buf),
+        Err(e) => render::error(e, buf),
+    }
+}
+
+/// Body of `PUT` and `DELETE installer/mqtt/certificate`.
+#[derive(Serialize)]
+struct CertificateDoc {
+    certificate_set: bool,
+}
+
+/// The answer of a certificate PUT or DELETE once the job is done, or the error.
+pub fn render_certificate(
+    result: Result<(), ApiError>,
+    certificate_set: bool,
+    buf: &mut [u8],
+) -> Result<Reply, BufferFull> {
+    match result {
+        Ok(()) => render::json(200, &CertificateDoc { certificate_set }, buf),
         Err(e) => render::error(e, buf),
     }
 }

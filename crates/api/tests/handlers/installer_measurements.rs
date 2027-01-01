@@ -100,6 +100,7 @@ fn view_of<'a>(
         session,
         cells,
         now_ms,
+        certificate_set: false,
     }
 }
 

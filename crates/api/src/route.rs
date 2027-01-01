@@ -175,6 +175,10 @@ pub enum InstallerCall<'a> {
     PutSystem(Gated<'a, SystemUpdate, Authorized>),
     GetMqtt(Gated<'a, (), Authorized>),
     PutMqtt(Gated<'a, MqttUpdate, Authorized>),
+    /// The broker certificate (`m6-mqtt-tls`): opens to the body, DER, for
+    /// [`crate::mqtt::resource::stage_certificate`].
+    PutCertificate(Gated<'a, &'a [u8], Authorized>),
+    DeleteCertificate(Gated<'a, (), Authorized>),
     GetMeasurements(Gated<'a, (), Authorized>),
     PutMeasurements(Gated<'a, MeasurementsUpdate, Authorized>),
     GetVehicle(Gated<'a, (), Authorized>),
@@ -218,6 +222,18 @@ impl<'a> Routed<'a> for Call<'a> {
 impl<'a> Routed<'a> for InstallerCall<'a> {
     fn call(self, access: Access) -> Call<'a> {
         Call::Installer(self, access)
+    }
+}
+
+/// The broker certificate.
+pub const CERTIFICATE_PATH: &[u8] = b"/api/v1/installer/mqtt/certificate";
+
+/// The longest body of a request: the certificate's alone is longer than [`guard::MAX_BODY`].
+pub fn body_limit(method: &[u8], path: &[u8]) -> usize {
+    if method == b"PUT" && path == CERTIFICATE_PATH {
+        guard::MAX_CERTIFICATE_BODY
+    } else {
+        guard::MAX_BODY
     }
 }
 
@@ -401,6 +417,14 @@ const ENDPOINTS: &[Endpoint] = &[
         needs(Pages::MQTT),
         |r, access| installer(r, access, parse_mqtt, InstallerCall::PutMqtt),
     ),
+    // Always a session, while the MQTT page is open too: with a certificate of their own, someone
+    // on the network could take the broker's place and receive the password (`m6-mqtt-tls` D4).
+    put(CERTIFICATE_PATH, SESSION, |r, access| {
+        installer(r, access, Ok, InstallerCall::PutCertificate)
+    }),
+    delete(CERTIFICATE_PATH, SESSION, |r, access| {
+        installer(r, access, ignore_body, InstallerCall::DeleteCertificate)
+    }),
     get(
         b"/api/v1/installer/measurements",
         needs(
@@ -574,6 +598,15 @@ const fn post(path: &'static [u8], access: Option<Access>, build: Build) -> Endp
     }
 }
 
+const fn delete(path: &'static [u8], access: Option<Access>, build: Build) -> Endpoint {
+    Endpoint {
+        method: b"DELETE",
+        path,
+        access,
+        build,
+    }
+}
+
 const fn put(path: &'static [u8], access: Option<Access>, build: Build) -> Endpoint {
     Endpoint {
         method: b"PUT",
@@ -600,8 +633,12 @@ fn route<'a>(req: &Request<'a>) -> Result<Call<'a>, ApiError> {
     let endpoint = on_path
         .find(|e| e.method == req.method)
         .ok_or(ApiError::MethodNotAllowed)?;
-    guard::check_body_len(req.body.len())?;
-    if endpoint.method != b"GET" {
+    if req.body.len() > body_limit(endpoint.method, endpoint.path) {
+        return Err(ApiError::BodyTooLarge);
+    }
+    if endpoint.method == b"PUT" && endpoint.path == CERTIFICATE_PATH {
+        guard::check_certificate_type(req.content_type)?;
+    } else if endpoint.method != b"GET" {
         guard::check_content_type(req.content_type)?;
     }
     // A row that is `OPEN` by mistake, with a gated body, still asks for a session.
@@ -746,13 +783,14 @@ pub struct AccessUpdate {
 /// empty, the stored part stays. The router knows no device id and reads no record, so these
 /// fields wait for [`crate::mqtt::resource::stage_mqtt`]: `settings.password` is empty when the
 /// field was absent (`keep_password`: the stored one is kept, against the record as it is when the
-/// job is staged), `settings.home_assistant` and `settings.accept_commands` likewise (`keep_`
+/// job is staged), `settings.tls`, `settings.home_assistant` and `settings.accept_commands` likewise (`keep_`
 /// flags), and `settings.client_id` is a placeholder when `client_id` was empty
 /// (`default_client_id`: `nova-<device id>`).
 #[derive(Clone)]
 pub struct MqttUpdate {
     pub settings: MqttSettings,
     pub keep_password: bool,
+    pub keep_tls: bool,
     pub keep_home_assistant: bool,
     pub keep_accept_commands: bool,
     pub default_client_id: bool,
@@ -764,6 +802,7 @@ impl fmt::Debug for MqttUpdate {
         f.debug_struct("MqttUpdate")
             .field("settings", &self.settings)
             .field("keep_password", &self.keep_password)
+            .field("keep_tls", &self.keep_tls)
             .field("keep_home_assistant", &self.keep_home_assistant)
             .field("keep_accept_commands", &self.keep_accept_commands)
             .field("default_client_id", &self.default_client_id)
@@ -1008,6 +1047,7 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
             user: &r.user,
             password: r.password.as_deref().unwrap_or_default(),
             base_topic: &r.base_topic,
+            tls: r.tls.unwrap_or_default(),
             home_assistant: r.home_assistant.unwrap_or_default(),
             accept_commands: r.accept_commands.unwrap_or_default(),
             measurements: MqttMeasurementsInput::default(),
@@ -1018,6 +1058,7 @@ fn parse_mqtt(body: &[u8]) -> Result<MqttUpdate, ApiError> {
     Ok(MqttUpdate {
         settings,
         keep_password: r.password.is_none(),
+        keep_tls: r.tls.is_none(),
         keep_home_assistant: r.home_assistant.is_none(),
         keep_accept_commands: r.accept_commands.is_none(),
         default_client_id: r.client_id.is_empty(),

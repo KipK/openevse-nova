@@ -73,6 +73,7 @@ fn connection(base_topic: &str) -> MqttSettings {
             user: "",
             password: "",
             base_topic,
+            tls: false,
             home_assistant: false,
             accept_commands: false,
             measurements: MqttMeasurementsInput::default(),
