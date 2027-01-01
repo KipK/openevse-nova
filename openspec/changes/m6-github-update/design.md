@@ -307,10 +307,10 @@ No test image carries a version with a number, and none can reach the site: the 
 | | No clock | 409 `clock_not_set`, no hold |
 | Hold taken | Pause not proven and heap too low | 503 `busy`, hold released, MQTT back |
 | Memory | TLS memory or work block refused | 503 `busy`, hold released, MQTT back; nothing erased |
+| | Heap short because a store of the settings holds its read cache | Waits for it, 1,500 ms at most, then 503 `busy` |
 | First opening | Name, certificate, network | 502 `download_failed` with its reason, at once; nothing erased |
 | First range | Version not published (404) | 502, reason `not_published`; nothing erased. The cache may be 600 s late, or the page was left open and the version is gone |
 | | Larger than the slot | 413, nothing erased |
-| | Heap checked again for the update itself, too low (`ota.rs`, `start`) | 503 `busy`, hold released, MQTT back; nothing erased |
 | | Not Nova, other version | 422 `invalid_image`, reason `version`; nothing erased, the descriptor is in the first 4,096 B |
 | | Other chip | 422, reason `chip`; nothing erased |
 | Next ranges | Cut, silence | Resumed at the same sector with the same memory (D4b); then 502 with the reason of the last one |

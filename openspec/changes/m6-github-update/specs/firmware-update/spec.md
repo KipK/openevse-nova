@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An update takes its memory once, and waits for a store
-The memory of an update SHALL be taken whole, in one step with the heap check, and nothing SHALL be refused for the heap after it. When the heap is short at that step, the firmware SHALL wait for it at most 1500 ms before it answers 503 `busy`, and SHALL NOT wait when it is there at once.
+The memory of an update SHALL be taken whole, in one step with the heap check, and nothing SHALL be refused for the heap after it, but the handshake of a download's connection. When the heap is short at that step, the firmware SHALL wait for it at most 1500 ms before it answers 503 `busy`, and SHALL NOT wait when it is there at once.
 
 #### Scenario: Upload during a store of the settings
 - **WHEN** an admitted upload reaches its heap check while a store holds its read cache, and the heap is enough once the store has ended, within 1500 ms
