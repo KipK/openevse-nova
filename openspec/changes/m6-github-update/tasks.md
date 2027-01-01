@@ -69,6 +69,7 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 - [x] 5.4 [L1] The page of D2b: channels, two warnings, links, help of a beta; the limit of 134,656 B in `ui_pack.rs` and in each text that names it. Check: scenarios of `web-ui`; the order of B34 in Chromium, Firefox and WebKit; `npm run check`, `npm test`, Chromium at 320 px in both languages, `tools/ui-size.sh origin/main` against +463 B
 - [x] 5.5 Both guides and the text of the "?": the three channels, which one to choose (stable, in doubt); after a stable version the page is on stable again. Before an older version: download the settings file, sure to serve again only once back on the newer version (D1c); then what may happen (B33): limits and protections to check; if Nova stays on Off or refuses the password, restart it and the newer version comes back; never the reset by the button for that. Check: help and guide tests
 - [ ] 5.6 Code review of 1.4 to 5.5 in one round, then `tools/check.sh` on the merged tree. Check: no open high finding, every job passes
+- [x] 5.7 [L1] After the owner's first update from the page: the Firmware page in two titled cards, online and manual update, then the settings file, then restart and reset; the PIN asked in the confirmation. Both guides and the "?". Check: `npm run check`, `npm test`, Firmware e2e in Chromium, `tools/ui-size.sh origin/main`, pictures in French at 390 and 1180 px. Done 2027-01-01: +51 B
 
 ## 6. Hardware, owner
 

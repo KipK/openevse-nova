@@ -97,12 +97,14 @@ async function select(file: File) {
 }
 
 async function review() {
-  password().value = pin;
   await fireEvent.click(button('Review installation'));
   return screen.getByRole('dialog');
 }
 
 async function install() {
+  // An open page has no field.
+  const field = screen.queryByLabelText<HTMLInputElement>('Installer password', { exact: true });
+  if (field) field.value = pin;
   await fireEvent.click(button('Install firmware'));
   await advance(0);
 }
@@ -393,11 +395,20 @@ it('requires a valid descriptor and a newly typed password, and keeps the passwo
   await vi.waitFor(() => expect(screen.getByText(/does not contain a valid ESP32 app descriptor/)).toBeTruthy());
   expect(button('Review installation').disabled).toBe(true);
   await select(image());
-  await fireEvent.click(button('Review installation'));
+  expect(password().closest('dialog')!.open).toBe(false);
+  const dialog = await review();
+  // Refused before anything is sent, in the dialog that stays open.
+  await fireEvent.click(button('Install firmware'));
+  await advance(0);
   expect(uploads).toHaveLength(0);
-  expect(screen.queryByRole('dialog')).toBeNull();
-  const previous = password();
+  expect(within(dialog).getByText(/6 to 32 printable/)).toBeTruthy();
+  expect(password().getAttribute('aria-invalid')).toBe('true');
+  password().value = pin;
+  await fireEvent.click(button('Cancel'));
+  expect(password().value).toBe('');
   await review();
+  expect(within(dialog).queryByText(/6 to 32 printable/)).toBeNull();
+  const previous = password();
   await install();
   expect(previous.value).toBe('');
   const request = uploads[0]!;
@@ -454,9 +465,10 @@ it('ends a lockout without reporting a connection failure or retrying the upload
   fake.ws.last.sendState(state());
   await advance(0);
   expect(screen.getByRole('timer')).toBeTruthy();
-  expect(password().disabled).toBe(true);
+  const file = () => screen.getByLabelText<HTMLInputElement>('Firmware image');
+  expect(file().disabled).toBe(true);
   await advance(3000);
-  expect(password().disabled).toBe(false);
+  expect(file().disabled).toBe(false);
   expect(screen.queryByRole('timer')).toBeNull();
   expect(screen.queryByText(/Unexpected reply/)).toBeNull();
   expect(uploads).toHaveLength(1);
@@ -612,7 +624,6 @@ describe('a published version', () => {
     await check();
     expect(screen.getByRole('link', { name: 'What’s new' }).getAttribute('href'))
       .toBe('https://github.com/KipK/openevse-nova/releases/tag/v1.10.0');
-    password().value = pin;
     await fireEvent.click(button('Install v1.10.0'));
     expect(within(screen.getByRole('dialog')).getByText('Version: v1.10.0')).toBeTruthy();
     await install();
@@ -666,7 +677,6 @@ describe('a published version', () => {
     expect(screen.getByText(older)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'What’s new' }).getAttribute('href'))
       .toBe('https://github.com/KipK/openevse-nova/commits/ccccccc');
-    password().value = pin;
     await fireEvent.click(button('Install ccccccc'));
     await install();
     expect(uploads[0]!.body).toBe('{"version":"ccccccc"}');
@@ -720,7 +730,6 @@ describe('a published version', () => {
     fake.ws.last.sendState(state());
     await advance(0);
     expect(screen.getByLabelText<HTMLInputElement>('Firmware image').disabled).toBe(false);
-    password().value = pin;
     await select(image());
   });
 
@@ -766,7 +775,6 @@ describe('a published version', () => {
     await start('charging', true, published, json(200, {}), [reading(200_000), reading(700_000)]);
     await fireEvent.click(button('Check for updates'));
     await advance(0);
-    password().value = pin;
     await fireEvent.click(button('Install v1.10.0'));
     await install();
     await advance(1000);

@@ -1,5 +1,16 @@
 ## ADDED Requirements
 
+### Requirement: The Firmware page names the online and the manual update
+The Firmware page SHALL show the installation of a published version and the sending of a file as two titled parts, "Online update" then "Manual update", before the settings file and the restarts and factory reset. While an update runs, its progress SHALL take the place of both. A PIN that is needed SHALL be asked in the confirmation of either, refused there when its format is wrong, and cleared when the confirmation closes.
+
+#### Scenario: Two updates told apart
+- **WHEN** the installer opens the unlocked Firmware page
+- **THEN** the two updates have their own titles, and no password field is on the page
+
+#### Scenario: Wrong format
+- **WHEN** the installer confirms an update of a protected page with a PIN of five characters
+- **THEN** the confirmation says the format, stays open and nothing is sent
+
 ### Requirement: The user chooses a channel on the Firmware page
 The Firmware page SHALL offer the channels stable, beta and development. It SHALL start on that of the version that runs: beta for `vX.Y.Z-beta.N`, stable for `vX.Y.Z`, development for any other build. The choice SHALL NOT be stored.
 
