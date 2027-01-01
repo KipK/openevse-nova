@@ -94,6 +94,17 @@ for (const [name, state, colorScheme] of [['charge-light', normal, 'light'], ['c
   });
 }
 
+for (const [name, state, colorScheme] of [['desktop-light', normal, 'light'], ['desktop-dark', solar, 'dark']] as const) {
+  test.describe(name, () => {
+    test.use({ locale: 'en-GB', colorScheme, viewport: { width: 1180, height: 670 }, deviceScaleFactor: 1.25 });
+    test('README', async ({ page }) => {
+      await open(page, state);
+      await expect(page.locator('.plug')).toBeVisible();
+      await save(page, name);
+    });
+  });
+}
+
 for (const lang of ['en', 'fr'] as const) {
   test.describe(lang, () => {
     test.use({ locale: lang === 'en' ? 'en-GB' : 'fr-FR', colorScheme: 'light' });
