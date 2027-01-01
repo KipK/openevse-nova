@@ -157,20 +157,45 @@ board keeps restarting. Their images are named `nova-test-<chip>[-fail-boot][-<s
 `/debug/ota-flip` (`src/hooks.rs`) cut an update between two flash calls, hold its switch between the `otadata` erase and write, and
 flip a byte before a read-back.
 
-## Version of a release
+## Publishing a version
 
-A version is a tag `vX.Y.Z` on a clean commit, pushed before its image is published. The UI of that image reads its
-help texts and guide links from that tag on GitHub; any other build reads `main`.
+A version is a tag `vX.Y.Z` on a commit of `main` (numbers without a leading zero: `v1.2.0`, never `v1.02.0`).
+Pushing the tag publishes it. Nothing is tested again then, so first check that CI is green on that commit.
 
 ```sh
-git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0   # on the clean commit to publish
-firmware/esp32/build.sh release esp32                    # ends with "help: v0.1.0"
+git switch main && git pull
+git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0   # one tag at a time
 ```
 
-Publish only an image whose build printed `help: vX.Y.Z`. The line is read from the image itself: `help: main` means
-that the commit has no such tag, or that the tree is not clean. A tag that is only local gives the same line but no
-help on the units (GitHub answers 404) until it is pushed. Do not move a pushed tag: a mistake in a help text stays
-until the next version.
+1. `release.yml` builds `release esp32` and creates the release page with `nova-esp32-v1.2.0.bin` (update file) and
+   `nova-esp32-v1.2.0-usb.bin` (first installation).
+2. `site.yml` then copies the update files of the three highest versions to `https://kipk.github.io/openevse-nova/`,
+   with `latest.json`. A charger can see it up to 10 minutes later.
+
+Check that both runs are green under **Actions**, then open `latest.json` on that site.
+
+Nothing is published when the tag has another form, its commit is not on `main`, its release exists already, or the
+build fails, passes its size limit or does not print `help: vX.Y.Z`. That line says which help texts the image reads:
+`help: main` means that the commit has no such tag, or that the tree is not clean. The error of the run says which.
+A tag without a release page can be deleted (`git push origin :v1.2.0 && git tag -d v1.2.0`) and pushed again.
+Never move a tag that has a release: take a new number.
+
+If the release run failed after the build, use **Re-run failed jobs**; delete a leftover draft of that version first.
+If only the site failed, start it by hand: **Actions** > **site** > **Run workflow**, on `main`.
+
+### Withdraw a version
+
+1. On GitHub, edit its release, tick **Set as a pre-release**, save.
+2. **Actions** > **site** > **Run workflow**, on `main`.
+
+The site then no longer holds it, and `latest.json` names the highest of the others. Chargers that installed it keep
+it: publish a corrected version with a higher number. Keep the release: do not delete it. If it was the only one, the
+site run fails and the site keeps it: publish a higher version, or unpublish the site under **Settings** > **Pages**.
+
+### No custom domain
+
+Never give this repository's Pages, nor a `kipk.github.io` user site, a custom domain. The address would then
+redirect, and every charger refuses a redirection.
 
 ## Over-the-air update
 

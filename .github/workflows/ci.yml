@@ -28,6 +28,7 @@ jobs:
       - name: Install pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - run: tools/release-test.sh # the rules of a publication (release.yml, site.yml)
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Host tests and embedded UI size

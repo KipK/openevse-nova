@@ -65,19 +65,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
         working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.cargo/bin
-          base=https://github.com/esp-rs
-          curl -fsSL --retry 5 --retry-all-errors -o ~/.cargo/bin/espup "$base/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
-          chmod +x ~/.cargo/bin/espup
-          tmp=$(mktemp -d)
-          curl -fsSL --retry 5 --retry-all-errors -o "$tmp/espflash.zip" "$base/espflash/releases/download/v${ESPFLASH_VERSION}/espflash-x86_64-unknown-linux-gnu.zip"
-          unzip -q "$tmp/espflash.zip" -d "$tmp"
-          install -m 0755 "$tmp/espflash" ~/.cargo/bin/espflash
-          cargo install ldproxy --version "$LDPROXY_VERSION" --locked
-          espup install --targets esp32,esp32s3 --toolchain-version "$XTENSA_RUST_VERSION" \
-            --crosstool-toolchain-version "$XTENSA_GCC_VERSION" --export-file ~/export-esp.sh
+        run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
 
       - name: Save Xtensa toolchain and tools cache
         if: steps.tools-cache.outputs.cache-hit != 'true'

@@ -1,0 +1,132 @@
+# Publication of a version (change m6-github-update, design D1b). A tag `vX.Y.Z` on a commit of main builds the
+# release image of the classic ESP32 and puts its update and USB files on the release page of that tag; site.yml
+# then copies the update files to GitHub Pages, where the chargers read them.
+# `build` can only read and restores no cache: what is published comes from the tagged tree and the pinned tools.
+# `publish` alone may write; it builds nothing and checks out nothing.
+name: release # site.yml starts on this name
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+# The Xtensa pins mirror spikes/TOOLCHAIN.md, firmware.yml, l2.yml and nightly.yml: change them together.
+env:
+  ESPUP_VERSION: "0.19.0"
+  XTENSA_RUST_VERSION: "1.100.0.0"
+  XTENSA_GCC_VERSION: "16.1.0_20260609"
+  ESPFLASH_VERSION: "4.7.0"
+  LDPROXY_VERSION: "0.3.5"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # main, to check that it holds the tagged commit
+          persist-credentials: false
+
+      # Before the toolchain: these refusals take seconds.
+      - name: Check the tag
+        id: check
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tools/release.sh check "$TAG"
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::the commit of $TAG is not on main. Nothing is published"
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | "\(.tag_name) \(.prerelease)"')
+          if awk -v tag="$TAG" '$1 == tag { found = 1 } END { exit !found }' <<<"$releases"; then
+            echo "::error::the release $TAG exists already. The files of a published version are never replaced: use a new number"
+            exit 1
+          fi
+          # GitHub's "Latest" badge: not for a correction of an older version.
+          highest=$({ awk '$2 == "false" { print $1 }' <<<"$releases"; echo "$TAG"; } | tools/release.sh newest)
+          latest=false
+          if [ "${highest%%$'\n'*}" = "$TAG" ]; then latest=true; fi
+          { echo "commit=$(git rev-parse 'HEAD^{commit}')"; echo "latest=$latest"; } >>"$GITHUB_OUTPUT"
+
+      - name: Install pinned Xtensa toolchain, espflash, ldproxy
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
+        working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
+        run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
+
+      # build.sh refuses an image over its size limit, and ends with the `help:` line read from the image itself.
+      - name: Build the release image, which must read its help from the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          . ~/export-esp.sh
+          firmware/esp32/build.sh release esp32 -- --locked | tee "$RUNNER_TEMP/build.log"
+          if ! grep -Fxq "help: $TAG" "$RUNNER_TEMP/build.log"; then
+            echo "::error::the build did not print 'help: $TAG' (the tree is not clean, or the commit has another version tag too). Nothing is published"
+            exit 1
+          fi
+
+      - name: Name the files after the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/files"
+          cp firmware/esp32/dist/nova-release-esp32.bin "$RUNNER_TEMP/files/nova-esp32-$TAG.bin"
+          cp firmware/esp32/dist/nova-release-esp32.merged.bin "$RUNNER_TEMP/files/nova-esp32-$TAG-usb.bin"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/files/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-files
+          path: files
+
+      - name: Create the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          LATEST: ${{ needs.build.outputs.latest }}
+        run: |
+          set -euo pipefail
+          # Again, right before writing: only this job sees a draft, and the tag may have moved during the build.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$TAG" <<<"$releases"; then
+            echo "::error::a release or a draft $TAG exists already. Nothing is replaced"
+            exit 1
+          fi
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
+          if [ "$tagged" != "$COMMIT" ]; then
+            echo "::error::$TAG moved during the build. Nothing is published"
+            exit 1
+          fi
+          notes="- \`nova-esp32-$TAG.bin\`: update file, for the Firmware page of Nova.
+          - \`nova-esp32-$TAG-usb.bin\`: USB file, for the first installation."
+          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest="$LATEST" --title "$TAG" --notes "$notes"

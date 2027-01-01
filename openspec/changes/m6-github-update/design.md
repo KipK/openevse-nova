@@ -46,14 +46,16 @@ One host, one certificate profile, no redirection, no address to keep. A publish
 
 **Release**, on a tag `vX.Y.Z`. One job builds, with read access only, in a clean directory without a cached build. It refuses a tag that is not on `main`, a version that the charger would refuse to ask for (D2) and a build that did not print `help: vX.Y.Z`. A second job, alone allowed to write, creates the release page with the update and USB files. A release that exists already is refused.
 
-**Site**, after a successful release, or by hand. It builds nothing. It takes the published releases, drafts and prereleases left out, downloads the update file of the three highest numbers, and writes `latest.json` with the highest. So the site and the release page hold the same bytes, a failed run is simply run again, and **a bad version is withdrawn** by marking its release as a prerelease and starting this workflow by hand. That works with immutable releases too, which can also be deleted, but whose number is then lost (GitHub's documentation, 2026-12-31). No image enters the history of the repository.
+**Site**, after a successful release, or by hand. It builds nothing. It takes the published releases, drafts and prereleases left out, downloads the update file of the three highest numbers, and writes `latest.json` with the highest. So the site and the release page hold the same bytes, a failed run is simply run again, and **a bad version is withdrawn** by marking its release as a prerelease and starting this workflow by hand. That works with immutable releases too, which can also be deleted, but whose number is then lost (GitHub's documentation, 2026-12-31). No image enters the history of the repository. If the only release is withdrawn, the site's run fails and the site keeps it: a higher version, or the site taken down by hand, is then the way out.
+
+The refusals of a tag are those of the workflow in the tagged commit: they stop a mistake, not someone who may push. "Never replaced" holds fully with immutable releases only (1.3): without them a deleted release leaves its number free.
 
 | To deploy in spite of B9 | |
 |---|---|
 | The site is a workflow of its own, started by `workflow_run` on `main` (B16) | **Recommended**: no setting, and code from a tag never gets the right to deploy |
 | The site is a job of the tag's run | Needs a tag rule `v*` on the environment. The way out if 1.1 shows that the first one does not start |
 
-The repository never gets a custom domain: the redirection it brings would stop every charger. A fork that runs these workflows fills its own site, which no charger reads.
+The repository never gets a custom domain, nor does a user site `kipk.github.io`: the redirection it brings would stop every charger. A fork that runs these workflows fills its own site, which no charger reads.
 
 ### D2. The page asks, the charger fetches
 

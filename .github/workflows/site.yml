@@ -1,0 +1,66 @@
+# The site that the chargers download from (change m6-github-update, design D1, D1b): the update files of the three
+# highest published versions, and latest.json, all made again from the release pages. It builds nothing.
+# After a release, or by hand (to withdraw a version: mark its release as a prerelease first).
+# It runs on main whatever started it: only main may deploy to the `github-pages` environment.
+name: site
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+# One run at a time, so that an older list never lands after a newer one. A release that failed gets a group of
+# its own: in the shared one it would take the place of a pending run, then do nothing.
+concurrency:
+  group: site${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    # `push`: a run of that name started by a pull request of a fork is not a release.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Make the site from the published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')
+          newest=$(tools/release.sh newest <<<"$releases")
+          for tag in $newest; do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "nova-esp32-$tag.bin" --dir "$RUNNER_TEMP/releases/$tag"
+          done
+          # Fails, and nothing is deployed, when there is no such release.
+          tools/release.sh site "$RUNNER_TEMP/releases" "$RUNNER_TEMP/site"
+          { echo '```'; cat "$RUNNER_TEMP/site/latest.json"; (cd "$RUNNER_TEMP/site" && sha256sum firmware/*/*.bin); echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
