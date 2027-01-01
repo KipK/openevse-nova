@@ -113,7 +113,9 @@ An image goes to chargers that handle mains voltage. So **one rule for the three
 
 So **the commit tested, the one named, the one tried on a charger and the one that becomes a version are the same**. A day of documents only gives a new name to the same code: accepted.
 
-The site takes the artifacts through their runs (B23): workflow `nightly.yml` of this repository, branch `main`, started by `schedule` or `workflow_dispatch`, conclusion `success`, at most two attempts. The same question, for one commit, opens the door to a version. A pull request, a fork or another branch fails at least one of these conditions, and the site's own code is always that of `main` (B16). Beyond two attempts, a test that passes one time in three would open the door: a new run is needed.
+The site takes the artifacts through their runs (B23): workflow `nightly.yml` of this repository, branch `main`, started by `schedule` or `workflow_dispatch`, conclusion `success`, at most two attempts. The same question, for one commit, opens the door to a version. **Exception: a development image by hand (owner, 2027-01-01).** `development.yml`, which makes the image for `nightly.yml`, can also be started by hand on `main`. It publishes without the tests, to try something on a board at once, first of all the download itself. The site takes its runs under the same conditions, and the newest of both names the channel. A beta or a stable version still asks for the run of `nightly.yml`, so an untested commit never becomes one.
+
+A pull request, a fork or another branch fails at least one of these conditions, and the site's own code is always that of `main` (B16). Beyond two attempts, a test that passes one time in three would open the door: a new run is needed.
 
 *Rejected*: development after each push. Its checks run 4 scenarios and no update test (B26), and an image that cannot update itself any more needs a USB cable.
 

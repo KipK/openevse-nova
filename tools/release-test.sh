@@ -52,6 +52,7 @@ case "$1 $2" in
       git/matching-refs/tags/v) file=refs.json ;;
       commits/tags/*) file=commit-${path#commits/tags/}.json ;;
       actions/workflows/nightly.yml/runs\?*) file=runs.json ;;
+      actions/workflows/development.yml/runs\?*) file=by-hand.json ;;
       actions/runs/*/artifacts) run=${path#actions/runs/}; file=artifacts-${run%/artifacts}.json ;;
       *) echo "unexpected call: $*" >&2; exit 1 ;;
     esac
@@ -76,6 +77,7 @@ run() { # <id> <commit> [jq change]: one run of the night workflow, as the API g
     head_branch: "main", head_sha: $sha, event: "schedule", status: "completed", conclusion: "success",
     run_attempt: 1, head_repository: {full_name: "KipK/openevse-nova"}}' | jq -c "${3:-.}"
 }
+echo '{"workflow_runs": []}' >"$FAKE/by-hand.json" # the runs of development.yml
 runs() { jq -s '{total_count: length, workflow_runs: .}' >"$FAKE/runs.json"; } # stdin: runs, newest first
 releases() { # <tag or draft:tag>...
   printf '%s\n' "$@" | jq -Rn '[inputs | select(. != "") | {tag_name: ltrimstr("draft:"), draft: startswith("draft:")}]' \
@@ -314,6 +316,19 @@ tested_runs "9:$c" "1:$a"
 { run 9 "$c" '.event = "pull_request" | .head_repository.full_name = "x/openevse-nova"'; run 1 "$a"; } | runs
 accepted "run of a fork" site
 expect "run of a fork not read" "aaaaaaa" "$(tree)"
+
+# An image asked for by hand, between two runs of the tests.
+tested_runs "3:$c" "2:$b" "1:$a"
+by_hand='.path = ".github/workflows/development.yml" | .event = "workflow_dispatch"'
+{ run 3 "$c"; run 1 "$a"; } | runs
+run 2 "$b" "$by_hand" | jq -s '{workflow_runs: .}' >"$FAKE/by-hand.json"
+accepted "image by hand" site
+expect "image by hand, older than the last run" "bbbbbbb ccccccc" "$(tree)"
+expect "the newest run names the channel" '{"development":"ccccccc"}' "$(latest)"
+run 1 "$a" | runs
+accepted "image by hand, the newest" site
+expect "the image by hand names the channel" '{"development":"bbbbbbb"}' "$(latest)"
+echo '{"workflow_runs": []}' >"$FAKE/by-hand.json"
 
 tested_runs "3:$c:gone"
 refused "nothing to publish" 'nothing to publish' site

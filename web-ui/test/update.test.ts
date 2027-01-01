@@ -601,7 +601,7 @@ describe('a published version', () => {
   const published = { ...oldInfo(), build: 'v1.9.0' };
 
   async function check(version = 'v1.10.0', info = published) {
-    fake.http.on('GET', site, json(200, { version }));
+    fake.http.on('GET', site, json(200, { stable: version }));
     await start('charging', true, info);
     expect(fake.http.sent('GET', site)).toHaveLength(0);
     await fireEvent.click(button('Check for updates'));
@@ -614,7 +614,7 @@ describe('a published version', () => {
       .toBe('https://github.com/KipK/openevse-nova/releases/tag/v1.10.0');
     password().value = pin;
     await fireEvent.click(button('Install v1.10.0'));
-    expect(within(screen.getByRole('dialog')).getByText('New version: v1.10.0')).toBeTruthy();
+    expect(within(screen.getByRole('dialog')).getByText('Version: v1.10.0')).toBeTruthy();
     await install();
   }
 
@@ -630,10 +630,71 @@ describe('a published version', () => {
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
-  it.each(['v1.9.0', 'v1.8.0'])('%s on the site: up to date, nothing to install', async version => {
-    await check(version);
-    expect(screen.getByText('Nova is up to date.')).toBeTruthy();
+  const older = 'This version may be older. Check your limits and protections afterwards.';
+  const trial = 'Test version, tried little or never on a real charger.';
+  const versions = () => screen.getByLabelText<HTMLSelectElement>('Versions');
+  const choose = (value: string) => fireEvent.change(versions(), { target: { value } });
+
+  it.each([
+    ['v1.2.0', 'stable'], ['v1.3.0-beta.2', 'beta'], ['1a2b3c4-dirty', 'development'],
+  ])('%s: the page starts on the %s channel', async (build, channel) => {
+    await start('charging', true, { ...published, build });
+    expect(versions().value).toBe(channel);
+  });
+
+  it('of the channel already running, or a channel with nothing: nothing to install', async () => {
+    await check('v1.9.0');
+    expect(screen.getByText('No other version in this channel.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Install v/ })).toBeNull();
+    await choose('beta');
+    expect(screen.getByText('No other version in this channel.')).toBeTruthy();
+  });
+
+  it('is the only one published: stable and beta say so without an error, development offers it', async () => {
+    fake.http.on('GET', site, json(200, { development: 'ccccccc' }));
+    await start('charging', true, published);
+    await fireEvent.click(button('Check for updates'));
+    await advance(0);
+    for (const channel of ['stable', 'beta']) {
+      await choose(channel);
+      expect(screen.getByText('No other version in this channel.')).toBeTruthy();
+      expect(screen.queryByText(/Cannot check/)).toBeNull();
+    }
+    await choose('development');
+    expect(fake.http.sent('GET', site)).toHaveLength(1);
+    expect(screen.getByText(trial)).toBeTruthy();
+    expect(screen.getByText(older)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'What’s new' }).getAttribute('href'))
+      .toBe('https://github.com/KipK/openevse-nova/commits/ccccccc');
+    password().value = pin;
+    await fireEvent.click(button('Install ccccccc'));
+    await install();
+    expect(uploads[0]!.body).toBe('{"version":"ccccccc"}');
+  });
+
+  it.each([
+    // running, channel, offered, test version, may be older
+    ['v1.9.0', 'stable', 'v1.10.0', false, false],
+    ['v1.3.0-beta.10', 'stable', 'v1.3.0', false, false],
+    ['v1.3.0-beta.9', 'beta', 'v1.3.0-beta.10', true, false],
+    ['v1.3.0-beta.2', 'stable', 'v1.2.0', false, true],
+    ['v1.2.0', 'development', '1a2b3c4', true, true],
+    ['1a2b3c4', 'stable', 'v1.2.0', false, true],
+  ])('from %s, the %s channel offers %s with its warnings', async (build, channel, version, isTrial, isOlder) => {
+    fake.http.on('GET', site, json(200, { [channel]: version }));
+    await start('charging', true, { ...published, build });
+    await choose(channel);
+    await fireEvent.click(button('Check for updates'));
+    await advance(0);
+    expect(button(`Install ${version}`)).toBeTruthy();
+    expect(screen.queryByText(trial) !== null).toBe(isTrial);
+    expect(screen.queryByText(older) !== null).toBe(isOlder);
+  });
+
+  it('older than the one running is still offered', async () => {
+    await check('v1.8.0');
+    expect(button('Install v1.8.0')).toBeTruthy();
+    expect(screen.getByText(older)).toBeTruthy();
   });
 
   it('that cannot be asked leaves the file', async () => {
@@ -675,11 +736,12 @@ describe('a published version', () => {
     await start('charging', true, published);
     await advance(20_000);
     expect(fake.http.requests.filter(request => request.path.startsWith('https:'))).toEqual([]);
-    expect(screen.queryByText(/up to date|New version/)).toBeNull();
+    expect(screen.queryByText(/No other version|Version: /)).toBeNull();
   });
 
   it('is offered to a development image', async () => {
     await check('v1.2.0', { ...oldInfo(), firmware_version: '0.0.0', build: '9046623d' });
+    await choose('stable');
     expect(button('Install v1.2.0')).toBeTruthy();
   });
 
@@ -700,7 +762,7 @@ describe('a published version', () => {
 
   it('shows the progress, the restart, then the version that runs', async () => {
     const reading = (bytes: number) => json(200, { ...state(), closed_gates: ['firmware_update'], firmware_update: { received_bytes: bytes, total_bytes: 1_000_000 } });
-    fake.http.on('GET', site, json(200, { version: 'v1.10.0' }));
+    fake.http.on('GET', site, json(200, { stable: 'v1.10.0' }));
     await start('charging', true, published, json(200, {}), [reading(200_000), reading(700_000)]);
     await fireEvent.click(button('Check for updates'));
     await advance(0);

@@ -14,10 +14,10 @@ pub const PORT: u16 = 443;
 
 /// One range is one sector of the flash.
 const SECTOR: u32 = 4096;
-/// Five digits a number.
-const VERSION_MAX: usize = "v65535.65535.65535".len();
+/// Five digits a number. With `0.0.0+` before it, it fills the 32 bytes of an image's version.
+const VERSION_MAX: usize = "v99999.99999.99999-beta.99".len();
 /// The longest request: the longest version and chip name, two offsets of ten digits.
-const REQUEST_MAX: usize = 134;
+const REQUEST_MAX: usize = 142;
 
 /// Why nothing, or not all, was fetched: the `reason` of `download_failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,23 +55,26 @@ impl From<DownloadFailure> for ApiError {
     }
 }
 
-/// `vX.Y.Z`, the name of a release: three numbers of one to five digits, without a sign or a leading
-/// zero.
+/// A published version, in one of three forms: `vX.Y.Z`, a release; `vX.Y.Z-beta.N`, a beta with N
+/// from 1 to 99; 7 lowercase hex characters, the commit of a development build. X, Y and Z have one
+/// to five digits; no number has a sign or a leading zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version(Vec<u8, VERSION_MAX>);
 
 impl Version {
     pub fn parse(text: &[u8]) -> Option<Self> {
-        let mut numbers = text.strip_prefix(b"v")?.split(|&b| b == b'.');
-        let three = numbers.by_ref().take(3).filter(|n| is_number(n)).count() == 3;
-        if !three || numbers.next().is_some() {
+        let accepted = match text.strip_prefix(b"v") {
+            Some(rest) => is_numbered(rest),
+            None => text.len() == 7 && text.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        };
+        if !accepted {
             return None;
         }
         Vec::from_slice(text).ok().map(Self)
     }
 
     /// Before the first erase: the image is Nova's, and what follows the `+` of its version is the
-    /// version asked for. `image_version` is that of its descriptor, `0.0.0+v1.2.0`.
+    /// version asked for. `image_version` is that of its descriptor, `0.0.0+v1.2.0` or `0.0.0+1a2b3c4`.
     pub fn check_image(&self, is_nova: bool, image_version: &[u8]) -> Result<(), ApiError> {
         let asked = split(image_version, b'+').is_some_and(|(_, build)| build == self.0);
         if is_nova && asked {
@@ -80,6 +83,21 @@ impl Version {
             Err(ApiError::InvalidImage { reason: "version" })
         }
     }
+}
+
+/// What follows the `v` of a release or of a beta.
+fn is_numbered(text: &[u8]) -> bool {
+    let (release, pre) = match split(text, b'-') {
+        Some((release, pre)) => (release, Some(pre)),
+        None => (text, None),
+    };
+    let beta = pre.is_none_or(|pre| {
+        pre.strip_prefix(b"beta.")
+            .is_some_and(|n| n.len() <= 2 && n != b"0" && is_number(n))
+    });
+    let mut numbers = release.split(|&b| b == b'.');
+    let three = numbers.by_ref().take(3).filter(|n| is_number(n)).count() == 3;
+    beta && three && numbers.next().is_none()
 }
 
 fn is_number(text: &[u8]) -> bool {

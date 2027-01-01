@@ -167,12 +167,12 @@ The Firmware page of Nova offers three channels:
 
 | Channel | Name | What it holds | Release page |
 |---|---|---|---|
-| Development | `1a2b3c4` | the last commit of `main` that passed every test | no |
+| Development | `1a2b3c4` | the last commit of `main` that passed every test, or one published by hand | no |
 | Beta | `v1.3.0-beta.2` | the highest of all versions, beta or stable | yes, marked as a prerelease |
 | Stable | `v1.2.0` | the highest `vX.Y.Z` | yes |
 
-A commit is published, in any channel, only when one run of the **nightly** workflow passed every test on it, in at
-most two attempts. A version goes through the three channels, always on one and the same commit: development, then
+A commit is published only when one run of the **nightly** workflow passed every test on it, in at most two attempts.
+The one exception is a development version published by hand (below). A version goes through the three channels, always on one and the same commit: development, then
 beta, then stable.
 
 **Never push a `v*` tag.** It starts nothing, and this repository refuses to move or delete it: its number is lost.
@@ -184,6 +184,10 @@ The **nightly** workflow runs on `main` every night. To publish at once: **Actio
 **Run workflow**, branch `main` (more than an hour). When it is green, **site** starts by itself and publishes the
 image. `latest.json` on <https://kipk.github.io/openevse-nova/latest.json> then names the commit (up to 10 minutes
 later).
+
+Without the tests, to try something on a board at once: **Actions** > **development** > **Run workflow**, branch
+`main`. Only for a board that you can reach with a USB cable: nothing but the build was checked. Such a commit becomes
+a beta only after a green **nightly** run.
 
 ### 2. Beta
 
@@ -225,7 +229,7 @@ then nowhere, and its channel names the highest of the others. The tag stays, an
 stable version and its beta are the same code: if the code is at fault, delete both releases.
 
 **A development version**: first correct `main` (revert) and push, else the next night publishes the same fault
-again. Then delete every **nightly** run of that commit (**Actions** > **nightly** > the run > **...** > **Delete
+again. Then delete every **nightly** and **development** run of that commit (**Actions** > the workflow > the run > **...** > **Delete
 workflow run**) and run **site** by hand. Run **nightly** to publish the corrected commit.
 
 A faulty beta is often the development version too: do both.

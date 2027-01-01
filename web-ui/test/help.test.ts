@@ -68,7 +68,7 @@ describe('the format of a help text', () => {
   });
 
   it.each([
-    ['v0.1.0', 'v0.1.0'], ['v10.20.30', 'v10.20.30'], ['1a2b3c4', 'main'], ['1a2b3c4-dirty', 'main'],
+    ['v0.1.0', 'v0.1.0'], ['v10.20.30', 'v10.20.30'], ['v0.1.0-beta.2', 'v0.1.0-beta.2'], ['v0.1.0-beta.2-dirty', 'main'], ['1a2b3c4', 'main'], ['1a2b3c4-dirty', 'main'],
     ['v0.1.0-dirty', 'main'], ['v0.1.0-3-g1a2b3c4', 'main'], ['v1', 'main'], [undefined, 'main'],
   ])('reads the help of build %s at %s', (build, ref) => {
     expect(helpRef(build)).toBe(ref);
