@@ -113,3 +113,37 @@ test('a published version is read from the site under the page policy, then down
   expect(asked).toBe('{"version":"v1.2.0"}');
   expect(streams).toBe(2);
 });
+
+// The order of the real charger: the 502 first, the gate open about a second later.
+test('a failed download keeps its reason while the gate is still closed', async ({ page }) => {
+  const idle = states.charging;
+  const held = { ...idle, closed_gates: ['firmware_update'] };
+  const published = { ...info, build: 'v1.1.0', open_pages: ['firmware'] };
+  let failed = false;
+  let opened = false;
+  await page.route('**/api/v1/state', route => route.fulfill({ json: idle }));
+  await page.routeWebSocket('**/api/v1/events', ws => {
+    ws.onClose(() => ws.close());
+    ws.send(JSON.stringify({ type: 'state', state: failed ? held : idle }));
+    ws.send(JSON.stringify({ type: 'info', info: published }));
+    if (failed) setTimeout(() => { ws.send(JSON.stringify({ type: 'state', state: idle })); opened = true; }, 1000);
+  });
+  await page.route('https://kipk.github.io/openevse-nova/latest.json', route => route.fulfill({
+    headers: { 'access-control-allow-origin': '*' }, json: { version: 'v1.2.0' },
+  }));
+  await page.route('**/api/v1/installer/firmware/download', route => {
+    failed = true;
+    return route.fulfill({ status: 502, json: { error: { code: 'download_failed', reason: 'not_published' } } });
+  });
+
+  await page.goto('/#update');
+  await page.getByRole('button', { name: 'Check for updates', exact: true }).click();
+  await page.getByRole('button', { name: 'Install v1.2.0' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Install firmware' }).click();
+  const reason = page.getByText('This version is not ready yet. Try again in ten minutes.');
+  await expect(reason).toBeVisible();
+  await expect(page.getByText('Update in progress')).toHaveCount(0);
+  await expect.poll(() => opened).toBe(true);
+  await expect(reason).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Install v1.2.0' })).toBeEnabled();
+});

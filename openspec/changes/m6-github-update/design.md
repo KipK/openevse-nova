@@ -122,6 +122,8 @@ A phone or a reverse proxy may give up on a request without an answer for a minu
 | It did not complete | The page has seen the gate closed, then open again with the former version. The state has no reason to give |
 | No update is running | The gate was not seen closed within 10 s of the request. The page offers to try again |
 
+**After an answer that ends its own request, the page ignores a gate still closed until it has seen it open once**, 10 s at most: Nova opens it about a second after the answer (read on the 4 MB board, 2027-01-01), and the reason of the failure would be replaced by "did not complete". `update_in_progress` is the exception: another update does run, and is followed at once.
+
 A network error, or an answer that is not Nova's (504 of a proxy), means "request lost", never "update failed". The page closes its event stream while its request lasts, as for a file, and opens it again if the request is lost.
 
 ### D4. Ranges of one sector

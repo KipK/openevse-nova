@@ -46,7 +46,7 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 
 ## 6. Hardware, owner
 
-- [ ] 6.1 [L3] 4 MB dev board: a real version installed with the page open, then closed; network cut during the download. Also: a download asked for while the access point is still up after a setup (D5). Check: time, lowest heap, main stack (24,576 B at most, D5b) and result noted here
+- [ ] 6.1 [L3] 4 MB dev board: a real version installed with the page open, then closed; network cut during the download. Also: a download asked for while the access point is still up after a setup (D5). Check: time, lowest heap, main stack (24,576 B at most, D5b) and result noted here. Agent readings of 2027-01-01, simulated controller, local site: 97 s from the confirmation to the new version, page closed and opened again, two tabs, one cut resumed, Off at most 896 ms from its arrival during a reopening, heap 63,532 B, stack 23,328 B, RAPI gap 1,096 ms; the real site answered 404 in 1.6 s, told as `not_published`. Left: a real version, the network cut, the access point, and the reason of a failure that stays on the page (corrected since)
 - [ ] 6.2 [L3] Test charger: a real version installed with MQTT connected and two pages open. Check: result noted here
 
 ## 7. End

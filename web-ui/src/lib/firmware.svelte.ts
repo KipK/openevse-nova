@@ -65,6 +65,8 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
   /** The build that the download of a lost request leads to. */
   let wanted: UpdateImage | undefined;
   let lostUntil = 0;
+  /** After an answer that ended our request, until when a gate still closed is the end of that request. */
+  let tailUntil = 0;
 
   /** Whether the state shows an update: its gate, or its progress alone (no gate for a foreign image). */
   function look(state: UpdateState, build: string) {
@@ -86,7 +88,7 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
     job = controller;
     phase = 'closing';
     error = outcome = former = undefined;
-    progress = 0;
+    tailUntil = progress = 0;
     wanted = image;
     foreign = typeof image !== 'string' && image.foreign;
     let answer: 'response' | 'network_error' | undefined;
@@ -135,6 +137,8 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
       }
       former = undefined;
       phase = 'idle';
+      // Nova opens the gate about a second after its answer. Except here: another update does run.
+      if (failure.code !== 'update_in_progress') tailUntil = Date.now() + LOST_MS;
       if (failure.status === 429) {
         const seconds = failure.details.retry_after_s;
         blockedUntil = Date.now() + (typeof seconds === 'number' && seconds > 0 ? seconds : 1) * 1000;
@@ -160,16 +164,19 @@ export function createFirmware({ api, beginUpload, endUpload, expireSession }: T
     /** `info` and a state of the same stream connection. */
     observe(info: { build: string; firmware_version: string }, state: UpdateState & { warnings: string[] }) {
       const failed = state.warnings.includes('last_update_failed');
+      const held = state.closed_gates?.includes('firmware_update');
       if (accepted) {
         const version = info.firmware_version + (info.build ? '+' + info.build : '');
-        // The same version again: the old firmware, its gate still closed, already carries it.
-        if (failed || info.build !== accepted.previousBuild
-          || version === accepted.version && !state.closed_gates?.includes('firmware_update')) {
+        // Until it restarts, the old firmware keeps its gate closed, and may carry that version or an older failure.
+        if (info.build !== accepted.previousBuild
+          || !held && (failed || version === accepted.version)) {
           accepted = undefined;
           phase = 'finished';
         }
       }
       if (job || phase === 'restarting') return;
+      if (!held) tailUntil = 0;
+      else if (Date.now() < tailUntil) return;
       const before = phase;
       if (look(state, info.build)) {
         if (before !== 'running') {
