@@ -912,8 +912,6 @@
   "installer.display_text_hint": "Necesita una pantalla de dos líneas y un controlador en versión 8.2 o posterior.",
   "installer.off_at_rest": "Apagar la pantalla en reposo",
   "installer.screen_controller": "El propio cargador",
-  "installer.screen_en": "Nova, en inglés",
-  "installer.screen_fr": "Nova, en francés",
   "installer.brightness_pct": "Brillo del indicador",
   "installer.rest_brightness_pct": "Brillo en reposo",
   "installer.rest_delay_s": "Tiempo antes del reposo",

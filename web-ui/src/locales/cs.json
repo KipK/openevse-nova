@@ -917,8 +917,6 @@
   "installer.display_text_hint": "Vyžaduje dvouřádkový displej a řídicí jednotku verze 8.2 nebo novější.",
   "installer.off_at_rest": "Vypnout displej v klidu",
   "installer.screen_controller": "Samotná nabíjecí stanice",
-  "installer.screen_en": "Nova, anglicky",
-  "installer.screen_fr": "Nova, francouzsky",
   "installer.brightness_pct": "Jas kontrolky",
   "installer.rest_brightness_pct": "Jas v klidu",
   "installer.rest_delay_s": "Čas do klidu",

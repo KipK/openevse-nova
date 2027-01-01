@@ -912,8 +912,6 @@
   "installer.display_text_hint": "Serve uno schermo a due righe e un controller in versione 8.2 o successiva.",
   "installer.off_at_rest": "Spegni lo schermo a riposo",
   "installer.screen_controller": "La wallbox stessa",
-  "installer.screen_en": "Nova, in inglese",
-  "installer.screen_fr": "Nova, in francese",
   "installer.brightness_pct": "Luminosità della spia",
   "installer.rest_brightness_pct": "Luminosità a riposo",
   "installer.rest_delay_s": "Tempo prima del riposo",

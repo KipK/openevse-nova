@@ -912,8 +912,6 @@
   "installer.display_text_hint": "É preciso um ecrã de duas linhas e um controlador na versão 8.2 ou mais recente.",
   "installer.off_at_rest": "Apagar o ecrã em repouso",
   "installer.screen_controller": "O próprio carregador",
-  "installer.screen_en": "Nova, em inglês",
-  "installer.screen_fr": "Nova, em francês",
   "installer.brightness_pct": "Luminosidade da luz indicadora",
   "installer.rest_brightness_pct": "Luminosidade em repouso",
   "installer.rest_delay_s": "Tempo até ao repouso",

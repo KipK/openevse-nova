@@ -3,7 +3,9 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
-import { setLang } from '../src/lib/i18n.svelte';
+import { addPack, setLang } from '../src/lib/i18n.svelte';
+import de from '../src/locales/de.json';
+import ja from '../src/locales/ja.json';
 import { answerFixture, apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Json, type Reply } from './fake';
 
 const api = '/api/v1/';
@@ -612,7 +614,7 @@ const sentScreen = () => fake.http.sent('PUT', root + 'display-text').map(reques
 it('scenario_nothing_chosen_yet, scenario_turned_on, without the typed light settings', async () => {
   await openLight();
   expect(writer().value).toBe('controller');
-  expect([...writer().options].map(option => option.text)).toEqual(['The charger itself', 'Nova, in English', 'Nova, in French']);
+  expect([...writer().options].map(option => option.text)).toEqual(['The charger itself', 'English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português']);
   expect(text('Takes a two-line screen and a controller of version 8.2 or later.')).toBe(true);
   expect(text('The same time applies to a screen written by Nova.')).toBe(true);
   await press('Increase: Light brightness');
@@ -626,8 +628,23 @@ it('scenario_nothing_chosen_yet, scenario_turned_on, without the typed light set
   expect(text('restart')).toBe(false);
 });
 
+it.each([['de', 'Deutsch', false], ['ja', 'English', true]] as const)(
+  'scenario_page_in_%s: proposes %s first, and says what the screen cannot show', async (lang, proposed, said) => {
+    addPack(lang, lang === 'de' ? de : ja);
+    setLang(lang);
+    await openLight();
+    const select = () => document.getElementById('display-text') as HTMLSelectElement;
+    const options = () => [...select().options];
+    expect(options()[1]!.text).toBe(proposed);
+    expect(options().map(option => option.value).slice(1).sort()).toEqual(['cs', 'de', 'en', 'es', 'fr', 'it', 'nl', 'pt']);
+    // Only once Nova is to write.
+    expect(text('Chinese')).toBe(false);
+    await fireEvent.change(select(), { target: { value: options()[1]!.value } });
+    expect(text('The screen cannot show Chinese, Japanese or Korean.')).toBe(said);
+  });
+
 it('shows no choice for a value of a newer unit, and sends only a chosen one', async () => {
-  await openLight(lights(), 'de');
+  await openLight(lights(), 'xx');
   expect(writer().selectedIndex).toBe(-1);
   expect(saveScreen().disabled).toBe(true);
   expect(shownAt('Light brightness')).toBe('40%');

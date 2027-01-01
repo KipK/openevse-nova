@@ -907,8 +907,6 @@
   "installer.display_text_hint": "두 줄 화면과 버전 8.2 이상의 컨트롤러가 필요해요.",
   "installer.off_at_rest": "쉴 때 화면 끄기",
   "installer.screen_controller": "충전기 자체 화면",
-  "installer.screen_en": "Nova, 영어로",
-  "installer.screen_fr": "Nova, 프랑스어로",
   "installer.brightness_pct": "표시등 밝기",
   "installer.rest_brightness_pct": "쉴 때 밝기",
   "installer.rest_delay_s": "쉬기 전 대기 시간",

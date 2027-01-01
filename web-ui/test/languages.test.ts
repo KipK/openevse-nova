@@ -140,7 +140,7 @@ describe('the offer', () => {
     expect([getLang(), said()]).toEqual(['en', text]);
     await advance(70_000);
     expect(puts()).toBe(1);
-    expect((offer() as HTMLButtonElement).disabled).toBe(false);
+    expect(offer()!.getAttribute('aria-disabled')).toBe('false');
   });
 
   it.each([
@@ -155,6 +155,14 @@ describe('the offer', () => {
     expect([puts(), said()]).toEqual([6, 'Downloading…']);
     await advance(11_000);
     expect([puts(), said()]).toEqual([7, text]);
+  });
+
+  it('keeps the focus on the button pressed', async () => {
+    await open(info([]));
+    downloads(apiError(409, 'languages_full', undefined));
+    (offer() as HTMLButtonElement).focus();
+    await press('Deutsch');
+    expect(document.activeElement).toBe(offer());
   });
 
   it('never comes back once English is picked, and that stops the asking', async () => {
@@ -173,6 +181,47 @@ it('does not call a language added when its texts do not come', async () => {
   downloads(stored);
   await press('Deutsch');
   expect([getLang(), said()]).toEqual(['en', 'The download failed.']);
+});
+
+describe('a kept language that did not come at the start', () => {
+  const kept = info([{ code: 'de', version: infoFixture().build }]);
+
+  it('is read again, without an offer', async () => {
+    reads(apiError(503, 'busy'), apiError(503, 'busy'), german);
+    await open(kept);
+    expect([getLang(), offer()]).toEqual(['en', null]);
+    await advance(5000);
+    expect([getLang(), title().textContent, puts()]).toEqual(['de', 'Laden', 0]);
+  });
+
+  it('is not asked for without end', async () => {
+    reads(apiError(503, 'busy'));
+    await open(kept);
+    await advance(60_000);
+    fake.ws.last.sendInfo({ ...kept, hostname: 'other' });
+    await advance(60_000);
+    expect([getLang(), fake.http.sent('GET', path('de')).length]).toEqual(['en', 4]);
+  });
+});
+
+it('stays while the pack just stored is read, and says that it did not come', async () => {
+  reads(notKept, apiError(503, 'busy'));
+  await open(info([]));
+  downloads(json(200, undefined, 1000));
+  await press('Deutsch');
+  await keeps('de');
+  expect([offer()!.getAttribute('aria-disabled'), said()]).toEqual(['true', 'Downloading…']);
+  await advance(20_000);
+  expect([getLang(), said()]).toEqual(['en', 'The download failed.']);
+  // Its own read, then three more, and no more.
+  await advance(60_000);
+  expect([fake.http.sent('GET', path('de')).length, puts()]).toEqual([5, 1]);
+});
+
+it('shows HTML in a text as characters', async () => {
+  reads(json(200, { 'charge.title': '<b>Laden</b>' }));
+  await open(info([{ code: 'de', version: infoFixture().build }]));
+  expect([title().textContent, title().querySelector('b')]).toEqual(['<b>Laden</b>', null]);
 });
 
 describe('Settings', () => {
@@ -210,6 +259,59 @@ describe('Settings', () => {
     expect([getLang(), puts()]).toEqual(['de', 1]);
     await keeps('de');
     expect(screen.getByRole('button', { name: 'Deutsch entfernen' })).toBeTruthy();
+  });
+
+  it('says to remove one of three, then adds the one asked for', async () => {
+    reads(notKept);
+    fake.http.on('GET', path('es'), json(200, { 'charge.title': 'Carga' }));
+    fake.http.on('PUT', path('es'), apiError(409, 'languages_full'), stored);
+    await open(info(['fr', 'it', 'nl'].map(code => ({ code, version: infoFixture().build }))), 'modeOff', '#settings');
+    await pick('es');
+    expect(said()).toBe('Remove a language first.');
+    fake.http.on('DELETE', path('it'), json(204));
+    await press('Remove Italiano');
+    await keeps('fr', 'nl');
+    await pick('es');
+    expect([getLang(), puts('es')]).toEqual(['es', 2]);
+    delete locales.es;
+  });
+
+  it('says a failure once, even with the offer above, and no more once another page added the language', async () => {
+    reads(notKept);
+    fake.http.on('PUT', path('es'), apiError(502, 'download_failed', { reason: 'dns' }));
+    await open(info([]), 'modeOff', '#settings');
+    await pick('es');
+    expect(screen.getAllByText('The charger cannot reach the Internet.')).toHaveLength(1);
+    await keeps('es');
+    expect(said()).toBe('');
+  });
+
+  it('says once what the offer asked for', async () => {
+    reads(notKept);
+    await open(info([]), 'modeOff', '#settings');
+    downloads(apiError(409, 'languages_full'));
+    await press('Deutsch');
+    expect(screen.getAllByText('Remove a language first.')).toHaveLength(1);
+  });
+
+  it('keeps the focus on the list during a download, and ignores another choice', async () => {
+    reads(notKept, german);
+    await open(info([]), 'modeOff', '#settings');
+    downloads(json(200, undefined, 1000));
+    const list = select();
+    list.focus();
+    await pick('de');
+    await pick('fr');
+    expect([document.activeElement, list.value, list.getAttribute('aria-disabled')]).toEqual([list, 'de', 'true']);
+    await advance(1000);
+  });
+
+  it('says that a removal failed, not a download', async () => {
+    reads(notKept);
+    await open(info([{ code: 'it', version: infoFixture().build }]), 'modeOff', '#settings');
+    fake.http.on('DELETE', path('it'), apiError(500, 'internal'));
+    await press('Remove Italiano');
+    expect(screen.getByRole('alert').textContent).toBe('Request failed. Please try again later.');
   });
 
   it('goes back to its language when the addition fails', async () => {
@@ -270,6 +372,14 @@ describe('a language of a former version', () => {
     change();
     await advance(30_000);
     expect(puts()).toBe(1);
+  });
+
+  it('is read again once another page has brought it to the version', async () => {
+    downloads(apiError(503, 'busy'));
+    await open(old);
+    await keeps('de');
+    await advance(30_000);
+    expect([puts(), title().textContent]).toEqual([1, 'Aufladen']);
   });
 
   it('says nothing when it fails', async () => {

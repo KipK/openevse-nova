@@ -912,8 +912,6 @@
   "installer.display_text_hint": "Braucht einen zweizeiligen Bildschirm und einen Controller ab Version 8.2.",
   "installer.off_at_rest": "Bildschirm im Ruhezustand ausschalten",
   "installer.screen_controller": "Die Wallbox selbst",
-  "installer.screen_en": "Nova, auf Englisch",
-  "installer.screen_fr": "Nova, auf Französisch",
   "installer.brightness_pct": "Helligkeit der Leuchte",
   "installer.rest_brightness_pct": "Helligkeit im Ruhezustand",
   "installer.rest_delay_s": "Zeit bis zum Ruhezustand",

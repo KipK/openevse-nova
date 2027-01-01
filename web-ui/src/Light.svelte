@@ -6,17 +6,25 @@
   import ResourceForm from './ResourceForm.svelte';
   import { hoursMinutes } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
-  import { formatNumber, t } from './lib/i18n.svelte';
+  import { formatNumber, getLang, languageName, t } from './lib/i18n.svelte';
+  import { languages } from './lib/prefs';
   import { createSystem } from './lib/system.svelte';
 
   // The page `display` of the API: the status LEDs of the Wi-Fi board, who writes on the two-line screen, and its type.
   let { connection }: { connection: ReturnType<typeof createConnection> } = $props();
   const light = createSystem(untrack(() => connection), undefined, 'led');
   const screen = createSystem(untrack(() => connection), undefined, 'display-text');
-  const writers = ['controller', 'en', 'fr'] as const;
+  // The screen has no Chinese, Japanese or Korean characters. Its other languages: the page's own is proposed, first.
+  const onScreen = languages.filter(code => !['zh', 'ja', 'ko'].includes(code));
+  const proposed = $derived(onScreen.find(code => code === getLang()) ?? 'en');
+  const writers = $derived(['controller', proposed, ...onScreen.filter(code => code !== proposed)]);
   // A value of a newer image shows no choice, and is never sent back.
   const writer = $derived(writers.find(known => known === screen.value('display_text')));
-  const writerName = (value: string) => writers.some(known => known === value) ? t('installer.screen_' + value) : value;
+  function writerName(value: string) {
+    const code = onScreen.find(known => known === value);
+    if (code) return languageName(code);
+    return value === 'controller' ? t('installer.screen_controller') : value;
+  }
 
   const percents = Array.from({ length: 21 }, (_, index) => index * 5);
   // Seconds, in whole minutes only: closer stops for the short times.
@@ -55,6 +63,7 @@
         disabled, () => screen.useStored('display_text'), undefined)}
       <!-- The charger lights its own text. -->
       {#if writer && writer !== 'controller'}
+        {#if !onScreen.includes(getLang())}<p>{t('installer.screen_no_cjk')}</p>{/if}
         <label class="check"><input type="checkbox" checked={screen.value('off_at_rest')} {disabled}
           onchange={event => screen.edit('off_at_rest', event.currentTarget.checked)} />{t('installer.off_at_rest')}</label>
         {@render unitValue('off-at-rest', t('installer.off_at_rest'),

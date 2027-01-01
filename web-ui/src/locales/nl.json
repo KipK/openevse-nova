@@ -912,8 +912,6 @@
   "installer.display_text_hint": "Vereist een scherm met twee regels en een controller van versie 8.2 of nieuwer.",
   "installer.off_at_rest": "Scherm uitschakelen in rust",
   "installer.screen_controller": "De laadpaal zelf",
-  "installer.screen_en": "Nova, in het Engels",
-  "installer.screen_fr": "Nova, in het Frans",
   "installer.brightness_pct": "Helderheid van het lampje",
   "installer.rest_brightness_pct": "Helderheid in rust",
   "installer.rest_delay_s": "Tijd voordat rust intreedt",

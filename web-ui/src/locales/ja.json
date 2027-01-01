@@ -907,8 +907,6 @@
   "installer.display_text_hint": "2行の画面と、バージョン 8.2 以降のコントローラーが必要です。",
   "installer.off_at_rest": "待機中は画面を消す",
   "installer.screen_controller": "充電器本体",
-  "installer.screen_en": "Nova（英語）",
-  "installer.screen_fr": "Nova（フランス語）",
   "installer.brightness_pct": "ランプの明るさ",
   "installer.rest_brightness_pct": "待機時の明るさ",
   "installer.rest_delay_s": "待機までの時間",

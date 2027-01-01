@@ -907,8 +907,6 @@
   "installer.display_text_hint": "需要两行屏幕，以及 8.2 或更高版本的控制器。",
   "installer.off_at_rest": "静止时关闭屏幕",
   "installer.screen_controller": "充电桩本身",
-  "installer.screen_en": "Nova，英文",
-  "installer.screen_fr": "Nova，法文",
   "installer.brightness_pct": "指示灯亮度",
   "installer.rest_brightness_pct": "静止时的亮度",
   "installer.rest_delay_s": "进入静止前的时间",
