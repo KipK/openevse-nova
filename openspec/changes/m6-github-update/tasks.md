@@ -15,9 +15,9 @@ After `m6-tls-client`. Same branch.
 
 ## 1. Publication
 
-- [ ] 1.4 [L1] `tools/release.sh` and its test, on a scratch git repository: the three forms of a name; the two highest of each kind; `v1.3.0-beta.10` above `-beta.2` and below `v1.3.0`; `latest.json` without an empty channel; a file that carries another version refused; nothing to publish; each refusal of the table of D1b. Check: one test each, scenarios of `published-updates`, the same list of names as the tests of 2.6
+- [x] 1.4 [L1] `tools/release.sh` and its test, on a scratch git repository: the three forms of a name; the two highest of each kind; `v1.3.0-beta.10` above `-beta.2` and below `v1.3.0`; `latest.json` without an empty channel; a file that carries another version refused; nothing to publish; each refusal of the table of D1b. Check: one test each, scenarios of `published-updates`, the same list of names as the tests of 2.6. Done 2027-01-01, each refusal with a test that fails without it
 - [ ] 1.5 [L1] The stamp: `revision.rs` finds a beta tag after the present search, `build.sh` prints `help:` for it. Check: `version_revision.rs`, beta alone, beta and stable on one commit, `v0.1.0-rc1`, a changed tree
-- [ ] 1.6 The workflows. Check: `actionlint`; the filter of the runs on recorded answers of the API: pull request, fork whose branch is called `main`, other branch, failed run, third attempt, artifact gone
+- [x] 1.6 The workflows. Check: `actionlint`; the filter of the runs on recorded answers of the API: pull request, fork whose branch is called `main`, other branch, failed run, third attempt, artifact gone. Done 2027-01-01, `actionlint` clean; never run on GitHub before 1.1
   - `nightly.yml`: the three jobs of D1d. `ci.yml`: can be called, group `ci-` and the name of its caller, which still cancels an older push
   - `release.yml`: started by hand on `main` only, version and commit, refusals of D1b before the toolchain, whole history for the checks, no cache, one group `release`, the tag created by the last step. Inputs never written into a script: through `env`. Started by a tag no more
   - `site.yml`: after `release` or `nightly`, sources of D1d, right to read the runs; its condition and its group look at the event, the branch and the conclusion alike; its header says what it does now
