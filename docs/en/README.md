@@ -13,6 +13,7 @@ Check your car’s charging progress and choose when to charge from your phone o
 - [See my car’s battery and stop at 80 %](vehicle.md)
 - [Find out why charging slows down when my home uses more power](load-shedding.md)
 - [Add Nova to my phone](https-access.md)
+- [Use the page in my language](user-guide.md#choose-your-language)
 - **[My car won’t charge or I can’t find my charger](troubleshooting.md)**
 
 Anyone on your Wi-Fi can start or stop charging and change the schedule. To start, you can [require a badge](badges.md). The other settings need the installer password, unless you [open a page](installation.md#choose-which-pages-ask-for-the-password).

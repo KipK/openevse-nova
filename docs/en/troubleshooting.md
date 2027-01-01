@@ -9,6 +9,7 @@ On the **Charging** screen, tap a warning or open **Details** to see what’s ho
 - [The charger is hot](#the-charger-is-hot) or [a safety check is off](#the-charger-health)
 - [Values sent over HTTP are refused or missing](#values-sent-over-http)
 - [An update does not work](#an-update-does-not-work)
+- [A language does not arrive](#a-language-does-not-arrive)
 - [My car is waiting for sunshine](solar-charging.md#messages-on-the-charging-screen) or [a scheduled slot](scheduled-charging.md#time-and-time-zone)
 - [The charger is waiting for meter readings](load-shedding.md#when-something-looks-wrong)
 - [The next car won’t charge](#session-limits-and-power-cuts)
@@ -86,6 +87,20 @@ Open **Settings** > **Firmware**. The running version only changes if the update
 | **The update did not finish** or **The download failed** | Try again later, or send the update file |
 
 [How to update](user-guide.md#update-nova) · [Send a file](installation.md#update-the-firmware)
+
+## A language does not arrive
+
+[How languages work](user-guide.md#choose-your-language)
+
+| What you see | What to do |
+|---|---|
+| No language button at the top | The buttons show only when the charger is on your home Wi-Fi and its own `nova-` network is off. If you once pressed **English**, choose under **Settings** > **Language** |
+| **The charger cannot reach the Internet.** | Check that your router has Internet. Just after the charger starts, wait a minute. Without Internet, it stays in English |
+| **Try again after the charge.** | MQTT is on and the car is charging. Wait for the end, or tap **Pause**, then choose the language again |
+| **Remove a language first.** | Three are kept. Remove one under **Settings** |
+| **Too many tries. Try again later.** | Wait up to an hour |
+| **Charger busy. Try again.** or **The download failed.** | Wait a few minutes, and for the end of an update if one is running. Then try again |
+| Some texts are in English after an update | Open the page when no charge is running, with Internet on the charger |
 
 ## The charger is hot
 

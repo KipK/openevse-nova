@@ -46,7 +46,10 @@
   let languageSelect: HTMLSelectElement;
   let removal = $state<string>();
 
-  function pick(code: Lang) {
+  function pick(select: HTMLSelectElement) {
+    // Not `disabled`, which would take the focus away: a choice made during a download is undone.
+    if (running) return void (select.value = languageRequest()!.code);
+    const code = select.value as Lang;
     removal = undefined;
     void chooseLanguage(code, kept.includes(code));
   }
@@ -71,7 +74,7 @@
     <h2>{t('nav.preferences')}</h2>
     <div>
       <label>{t('nav.language')}
-        <select bind:this={languageSelect} value={running ? languageRequest()!.code : getLang()} disabled={running} onchange={event => pick(event.currentTarget.value as Lang)}>
+        <select bind:this={languageSelect} value={running ? languageRequest()!.code : getLang()} aria-disabled={running} onchange={event => pick(event.currentTarget)}>
           {#each languages as code (code)}
             <option value={code} lang={code}>{languageName(code)}</option>
           {/each}
@@ -90,7 +93,7 @@
         </select>
       </label>
       {#if install}
-        <button class="install" type="button" aria-haspopup={install === 'apple' ? 'dialog' : undefined}
+        <button type="button" aria-haspopup={install === 'apple' ? 'dialog' : undefined}
           onclick={event => installPage(event.currentTarget)}>{t('install.button')}</button>
       {/if}
     </div>
@@ -167,6 +170,7 @@
   [role='img'] + :global(svg:last-child) { margin-left: 0; }
   a + a, label + label { border-top: 1px solid var(--line); }
   a:hover { text-decoration: underline; text-underline-offset: .2em; }
+  select[aria-disabled='true'] { color: var(--muted); }
   select { font: inherit; color: var(--ink); background: var(--paper); text-align: right; min-height: var(--target); margin-left: auto; border: 0; font-weight: 500; }
   .status { background: var(--lime); color: var(--limeink); border-radius: var(--radius); min-height: 62px; font-weight: 800; font-size: 1.18rem; letter-spacing: -.025em; }
   .status :global(svg:first-child) { width: 30px; height: 30px; }

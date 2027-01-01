@@ -30,7 +30,7 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 - [x] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech Done 2026-12-31
 - [x] 1.4 `zh`, `ja`, `ko`: same. Check: same Done 2026-12-31
 - [x] 1.6 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed Done 2026-12-31
-- [ ] 1.7 The 25 texts added since `fe4d2d2b` (Firmware page), the five `update.error_*` reworded under the same key, and those of 4.2 to 4.4 and 9.3: the ten languages, same brief and second reading. Last of all the texts before the beta, after the texts of `m6-mqtt-tls` if they are in it. Check: `node web-ui/scripts/locales.mjs --complete`; `git diff fe4d2d2b -- web-ui/src/locales/en.json` read line by line for a text changed under the same key
+- [x] 1.7 The 25 texts added since `fe4d2d2b` (Firmware page), the five `update.error_*` reworded under the same key, and those of 4.2 to 4.4 and 9.3: the ten languages, same brief and second reading. Last of all the texts before the beta, after the texts of `m6-mqtt-tls` if they are in it. Check: `node web-ui/scripts/locales.mjs --complete`; `git diff fe4d2d2b -- web-ui/src/locales/en.json` read line by line for a text changed under the same key. Done 2027-01-01 for the texts of this change: 34 added, five reworded, second reading by a fresh agent, Firmware page seen at 360×640 in the nine languages. The texts of `m6-mqtt-tls` come with it
 
 ## 2. Host crates
 
@@ -49,12 +49,12 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 
 ## 4. Page
 
-- [ ] 4.1 [L1] French out of the image; the language loaded at the start behind the loading screen; a text with other placeholders left in English; `pt-PT` given to `Intl`. Check: scenarios of "The page starts in the right language"; a cut pack in Chromium; `tools/ui-size.sh origin/main`, L2 corrected
-- [ ] 4.2 [L1] One function that adds a language, with its waits (D6); Settings: the eleven names, a button to remove each one kept, failures in plain words, a charge that runs with MQTT. The MQTT state `yielded`, "Paused for a firmware update" today, says that a download may be the cause. Check: its scenarios, keyboard and 320 px; the eleven names in Chromium, Firefox and WebKit
-- [ ] 4.3 [L1] The offer above the page. Check: its scenarios; a browser without a stored choice, with `fr`, with `en`; the whole setup up to the home address, in the captive window too; a step continued on the home network; a charger without Internet; an access point still up
-- [ ] 4.4 [L1] The pack brought to the version of the image (D5). Check: scenarios of "Languages follow an update of Nova"; once per load; nothing while a charge runs, nor during an update
-- [ ] 4.5 [L1] Existing tests in French read the pack; one test of Charge at 360×640 with every warning in the eleven languages, one theme. The Details button needs a width of 44 px in Chinese, Japanese and Korean, where its word is shorter. Check: Chromium green, time of the job noted
-- [ ] 4.6 Code review of the group. Check: no open finding
+- [x] 4.1 [L1] French out of the image; the language loaded at the start behind the loading screen; a text with other placeholders left in English; `pt-PT` given to `Intl`. Check: scenarios of "The page starts in the right language"; a cut pack in Chromium; `tools/ui-size.sh origin/main`, L2 corrected
+- [x] 4.2 [L1] One function that adds a language, with its waits (D6); Settings: the eleven names, a button to remove each one kept, failures in plain words, a charge that runs with MQTT. The MQTT state `yielded`, "Paused for a firmware update" today, says that a download may be the cause. Check: its scenarios, keyboard and 320 px; the eleven names in Chromium, Firefox and WebKit Note 2027-01-01: the eleven names checked in Chromium (the Settings test), and in Firefox 162 and WebKit 27.2 by evaluating the same expression: the builds installed are older than those of Playwright 1.66.1, so the Settings test itself did not run on these two.
+- [x] 4.3 [L1] The offer above the page. Check: its scenarios; a browser without a stored choice, with `fr`, with `en`; the whole setup up to the home address, in the captive window too; a step continued on the home network; a charger without Internet; an access point still up
+- [x] 4.4 [L1] The pack brought to the version of the image (D5). Check: scenarios of "Languages follow an update of Nova"; once per load; nothing while a charge runs, nor during an update
+- [x] 4.5 [L1] Existing tests in French read the pack; one test of Charge at 360×640 with every warning in the eleven languages, one theme. The Details button needs a width of 44 px in Chinese, Japanese and Korean, where its word is shorter. Check: Chromium green, time of the job noted Note 2027-01-01: "Longest texts" in `charge.spec.ts` runs every situation with every warning at 360×640 in each of the eleven languages, light theme; the Details button got a minimum width of 44 px. Chromium: charge, languages and installer-resources specs, 101 tests in 59 s locally.
+- [x] 4.6 Code review of the group. Check: no open finding. Done 2027-01-01: nothing high, two medium and four low findings, all corrected; missing scenarios tested
 
 ## 5. Publication
 
@@ -69,8 +69,8 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 
 ## 7. Guides and merge
 
-- [ ] 7.1 Both guides: add a language, what the charger needs (Internet and the time), languages kept after an update. The French guide: first setup with the English labels beside each step. The screen: its eight languages, and why not the three others. `README.md` names the languages. `firmware/esp32/README.md`: complete the ten files before a version. Check: links and help tests
-- [ ] 7.2 Texts of 1.7 done
+- [x] 7.1 Both guides: add a language, what the charger needs (Internet and the time), languages kept after an update. The French guide: first setup with the English labels beside each step. The screen: its eight languages, and why not the three others. `README.md` names the languages. `firmware/esp32/README.md`: complete the ten files before a version. Check: links and help tests. Done 2027-01-01: help and link checks pass
+- [x] 7.2 Texts of 1.7 done
 - [ ] 7.3 `tools/check.sh` on the merged tree. Check: every job passes; `release esp32` against 1,671,168 B, with the room left noted in D12, for `m6-mqtt-tls`
 
 ## 8. Hardware, owner
@@ -82,7 +82,7 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 
 - [x] 9.1 [L1] Screen: tables of `evse-core` made by its `build.rs` from the `lcd.*` keys of the eight files, one `static` in flash, never a `match` on the language (D11, L11). Check: English and French word for word as before; every state, cause and extreme value in the eight languages, 16 columns, ASCII; each short word read again by a fresh agent beside the screen it stands for; no growth of `.data` in the map file of `release esp32`; size of the image noted in D12. Done 2027-01-01: one text per language instead of a table, which had put 440 B in RAM; `.data` 13,872 B, 13,992 on `main`; figures in D12
 - [x] 9.2 [L1] Language of the screen in `config` and the `display-text` resource, `openapi.yaml`. Check: records of earlier images read the same, `ja` refused, unknown value read as the controller Done 2027-01-01: 3 to 8 are `es`, `de`, `cs`, `nl`, `it`, `pt`; `ja`, `zh`, `ko` refused; 9 and 255 read as the controller, the rule earlier images apply to 3 to 8; each value read by `GET` is stored again by `PUT`, which is what a settings file does
-- [ ] 9.3 [L1] Light and screen: the eight languages, named by the browser, the one proposed, the sentence for Chinese, Japanese and Korean. Check: its scenarios; `tools/ui-size.sh origin/main`
+- [x] 9.3 [L1] Light and screen: the eight languages, named by the browser, the one proposed, the sentence for Chinese, Japanese and Korean. Check: its scenarios; `tools/ui-size.sh origin/main` Note 2027-01-01: done, with the tests of both scenarios. The page's language (or English) is listed first after the charger's own text: one list, no second switch. The nine other files lost `installer.screen_en` and `screen_fr`; `installer.screen_no_cjk` is in `en` and `fr`, the rest in 1.7. Both guides still quote "Nova, in French" (7.1).
 - [ ] 9.4 [L2] Screen in German and Spanish on the simulator, without a pack. Check: lines read from the simulator
 
 ## 10. After the first beta: a charger without Internet

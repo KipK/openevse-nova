@@ -20,20 +20,22 @@ Si une ancienne borne lance la charge toute seule avec une minuterie réglée su
 
 Il vous faut la borne sous tension, un téléphone ou un ordinateur, et le nom et le mot de passe du Wi-Fi de la maison.
 
+Sur une borne neuve, la configuration est **en anglais**. Les étapes ci-dessous donnent les mots affichés, avec leur sens entre parenthèses. Une fois la borne sur le Wi-Fi de la maison, la première page ouverte à son adresse propose [le français](user-guide.md#choisir-sa-langue).
+
 1. Dans la liste des réseaux Wi-Fi de votre téléphone, choisissez le réseau nommé `nova-` suivi de six caractères, par exemple `nova-a1b2c3`. Son mot de passe est `openevse`. C’est le Wi-Fi propre à la borne, appelé **point d’accès**.
-2. Une page s’ouvre souvent toute seule. Appuyez sur **Ouvrir dans le navigateur** ou **Continuer ici**. Si rien ne s’ouvre, tapez `http://192.168.4.1` dans votre navigateur.
-3. Appuyez sur **Commencer la configuration**.
-4. **Créer le mot de passe installateur** : de 6 à 32 caractères, sans accents. Notez-le : [un mot de passe perdu se récupère difficilement](#mot-de-passe-installateur-perdu).
-5. **Mot de passe du point d’accès** : pour remplacer `openevse`, saisissez votre mot de passe d’au moins 8 caractères et appuyez sur **Confirmer le changement de mot de passe**. Ou appuyez sur **Passer cette étape**.
-6. **Maximum installateur** : réglez le **Courant maximal du circuit**, par exemple 16 A. Choisissez **Monophasé** ou **Triphasé** sous **Nombre de phases**. En cas de doute, demandez à l’électricien. Cochez **Je confirme la mise en service.** puis appuyez sur **Enregistrer**.
+2. Une page s’ouvre souvent toute seule. Appuyez sur **Open in browser** (ouvrir dans le navigateur) ou **Continue here** (continuer ici). Si rien ne s’ouvre, tapez `http://192.168.4.1` dans votre navigateur.
+3. Appuyez sur **Start setup** (commencer la configuration).
+4. **Installer password** (mot de passe installateur) : choisissez-en un de 6 à 32 caractères, sans accents. Saisissez-le dans **New password** (nouveau mot de passe) et **Confirm new password** (confirmer le nouveau mot de passe), puis appuyez sur **Create installer password** (créer le mot de passe installateur). Notez-le : [un mot de passe perdu se récupère difficilement](#mot-de-passe-installateur-perdu).
+5. **Access-point password** (mot de passe du point d’accès) : pour remplacer `openevse`, saisissez un mot de passe d’au moins 8 caractères dans **New access-point password** (nouveau mot de passe du point d’accès) et appuyez sur **Confirm password change** (confirmer le changement). Ou appuyez sur **Skip this step** (passer cette étape).
+6. **Installer maximum** (maximum installateur) : réglez **Maximum current of the circuit** (courant maximal du circuit), par exemple 16 A. Sous **Phase count** (nombre de phases), choisissez **Single-phase** (monophasé) ou **Three-phase** (triphasé). En cas de doute, demandez à l’électricien. Cochez **I confirm commissioning.** (je confirme la mise en service), puis appuyez sur **Save** (enregistrer).
 
    Si une voiture est branchée, la charge peut démarrer environ 60 secondes plus tard.
 
-7. **Connecter Nova au Wi-Fi** : appuyez sur **Rechercher des réseaux**, choisissez le réseau de la maison, saisissez son mot de passe et appuyez sur **Connecter**. Pour utiliser la borne sans le Wi-Fi de la maison, appuyez sur **Passer cette étape** : vous y accédez alors seulement par son propre Wi-Fi.
-8. Notez les deux adresses affichées. Puis appuyez sur **Terminer : couper le réseau d’installation et ouvrir Nova sur mon réseau**.
+7. **Connect to Wi-Fi** (connecter au Wi-Fi) : appuyez sur **Scan** (rechercher des réseaux), choisissez le réseau de la maison, saisissez son mot de passe dans **Wi-Fi password** (mot de passe Wi-Fi) et appuyez sur **Connect** (connecter). Pour utiliser la borne sans le Wi-Fi de la maison, appuyez sur **Skip this step** (passer cette étape) : vous y accédez alors seulement par son propre Wi-Fi.
+8. Notez les deux adresses affichées. Puis appuyez sur **Finish: switch off the setup network and open Nova on my network** (terminer : couper le réseau d’installation et ouvrir Nova sur mon réseau).
 9. Si la page ne revient pas toute seule, reconnectez votre téléphone au Wi-Fi de la maison et ouvrez l’une des deux adresses.
 
-![L’étape où l’on règle le courant maximal et le nombre de phases](../images/fr/setup.png)
+![L’étape où l’on règle le courant maximal et le nombre de phases](../images/en/setup.png)
 
 ## Le mot de passe installateur
 
@@ -92,7 +94,7 @@ Dans **Réglages** > **Firmware**, **Fichier des réglages**, vous pouvez garder
 
 ## Repartir de zéro
 
-Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware** sous **Redémarrage et réinitialisation**, efface tous les réglages, mots de passe, badges, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration). Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre**.
+Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware** sous **Redémarrage et réinitialisation**, efface tous les réglages, mots de passe, badges, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Les langues ajoutées restent. Refaites ensuite [la première configuration](#première-configuration). Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre**.
 
 ## Mot de passe installateur perdu
 
@@ -149,7 +151,7 @@ Pour les problèmes du quotidien, voyez le [guide de dépannage](troubleshooting
 | Sur l’écran Réglages | Ce qu’on y trouve | Demande le mot de passe |
 |---|---|---|
 | **État de la borne** | énergie totale, température, [santé de la borne](troubleshooting.md#la-santé-de-la-borne), réseau, versions, avertissements | non |
-| **Préférences** (sur l’écran même) | **Langue** et **Thème** : **Automatique**, **Clair** ou **Sombre** | non |
+| **Préférences** (sur l’écran même) | **Langue** ([en ajouter ou en enlever une](user-guide.md#choisir-sa-langue)) et **Thème** : **Automatique**, **Clair** ou **Sombre** | non |
 | **Charge** > **Programmation** | [charger aux heures que vous choisissez](scheduled-charging.md) | non, au départ |
 | **Charge** > **Solaire** | [charger avec le surplus solaire](solar-charging.md) | oui, au départ |
 | **Charge** > **Délestage** | [protéger le disjoncteur général](load-shedding.md) | oui, au départ |

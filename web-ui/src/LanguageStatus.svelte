@@ -4,8 +4,9 @@
 
   // What becomes of the language the user picked, in the offer and in Settings. Always there, even with nothing to
   // say: a screen reader announces a change of text, not a status that comes filled.
-  let { silent = false }: { silent?: boolean } = $props();
-  const request = $derived(silent ? null : languageRequest());
+  // Each says its own requests only: the offer is above Settings too.
+  let { offer = false }: { offer?: boolean } = $props();
+  const request = $derived(languageRequest()?.offer === offer ? languageRequest() : null);
 </script>
 
 <p role="status">{request ? t(request.error ?? 'lang.downloading') : ''}</p>

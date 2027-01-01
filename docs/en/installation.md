@@ -20,6 +20,8 @@ If an older charger starts charging by itself with a timer set on its own displa
 
 You need the charger powered on, a phone or computer, and the name and password of the home Wi-Fi.
 
+A new charger shows the setup in English. Once it is on your home Wi-Fi, the first page you open there offers [your language](user-guide.md#choose-your-language).
+
 1. In the Wi-Fi list of your phone, choose the network called `nova-` followed by six characters, for example `nova-a1b2c3`. Its password is `openevse`. This is the charger's own Wi-Fi, called the **access point**.
 2. A page often opens by itself. Press **Open in browser** or **Continue here**. If nothing opens, type `http://192.168.4.1` in your browser.
 3. Press **Start setup**.
@@ -92,7 +94,7 @@ Under **Settings** > **Firmware**, **Settings file**, you can keep your settings
 
 ## Start over
 
-If you know the password, **Factory reset**, on the **Firmware** page under **Restart and reset**, erases every setting, password, badge, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again. If the **Charging** screen then shows a pause, tap **Resume**.
+If you know the password, **Factory reset**, on the **Firmware** page under **Restart and reset**, erases every setting, password, badge, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. The added languages stay. Then do [the first setup](#first-setup) again. If the **Charging** screen then shows a pause, tap **Resume**.
 
 ## You lost the installer password
 
@@ -149,7 +151,7 @@ For daily problems, see the [troubleshooting guide](troubleshooting.md).
 | On the Settings screen | What you find there | Asks for the password |
 |---|---|---|
 | **Charger status** | total energy, temperature, [charger health](troubleshooting.md#the-charger-health), network, versions, warnings | no |
-| **Preferences** (on the screen itself) | **Language** and **Theme**: **Automatic**, **Light** or **Dark** | no |
+| **Preferences** (on the screen itself) | **Language** ([add or remove one](user-guide.md#choose-your-language)) and **Theme**: **Automatic**, **Light** or **Dark** | no |
 | **Charge** > **Schedule** | [charge at the hours you choose](scheduled-charging.md) | no, at first |
 | **Charge** > **Solar** | [charge with your solar surplus](solar-charging.md) | yes, at first |
 | **Charge** > **Load shedding** | [protect your main breaker](load-shedding.md) | yes, at first |

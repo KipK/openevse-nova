@@ -192,6 +192,8 @@ Development is offered it: if the **nightly** run then fails on that commit, del
 
 ### 2. Beta
 
+Before a version, complete the ten language files: `node web-ui/scripts/locales.mjs --complete` must pass.
+
 1. On a charger, install the development version from its Firmware page (channel Development) and try it. Note its
    7 characters: they name the commit.
 2. **Actions** > **release** > **Run workflow**, branch `main`: version `v1.3.0-beta.1`, commit = those 7 characters.

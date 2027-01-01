@@ -125,9 +125,9 @@ To change the brightness and the delay before rest, open **Settings** > **Light 
 
 ## The charger's screen
 
-If your charger has a two-line screen, Nova can write on it, in English or in French. It takes a controller of version 8.2.3 or later: see **Controller firmware** in **Settings** > **Charger status**.
+If your charger has a two-line screen, Nova can write on it, in English, French, Spanish, German, Czech, Dutch, Italian or Portuguese, without accents. Nothing is downloaded. The screen cannot show Chinese, Japanese or Korean. It takes a controller of version 8.2.3 or later: see **Controller firmware** in **Settings** > **Charger status**.
 
-Open **Settings** > **Light and screen**, choose **Nova, in English** under **Screen text**, then **Save** just below. **The charger itself** gives the screen back.
+Open **Settings** > **Light and screen**, choose a language under **Screen text**, for example **English**, then **Save** just below. The language of your page comes first in the list, when the screen can show it. This choice is for the screen only. **The charger itself** gives the screen back.
 
 The first line says what the charger is doing, and the current. The second shows in turn the energy of this charge, the next scheduled start or end, and the address of the Nova page. For example, during a charge:
 
@@ -148,7 +148,7 @@ The total since the meter started is in **Settings** > **Charger status**, under
 
 Energy is an estimate. Your car may show a little less because of charging losses.
 
-To change the language or theme, open [Settings](installation.md#settings).
+To change the theme, open [Settings](installation.md#settings).
 
 ## History
 
@@ -165,6 +165,25 @@ On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2
 - **After a power cut**, at most the last 5 minutes of counting are lost. A charge that ended just before the cut may be missing from the list, or show a little less energy.
 - **Anyone on your home network can read the list**, without a password.
 - **Only a factory reset clears it**. Resetting the energy counter does not.
+
+## Choose your language
+
+The page speaks English. You can add French, Spanish, German, Czech, Dutch, Italian, Portuguese, Chinese (simplified), Japanese or Korean.
+
+**From the top of the page.** If your phone is in one of these languages and the charger does not have it yet, two buttons appear at the top, for example **Français** and **English**. Press **Français**: the charger downloads French, then the page changes. Press **English** to stay in English: the buttons do not come back on this browser.
+
+**From Settings.** Open **Settings** and choose under **Language**. To remove a language, press **Remove** with its name, just below, for example **Remove Deutsch**.
+
+- One download is enough for the whole house. Each phone or computer keeps its own choice.
+- The charger keeps **three** added languages. For a fourth, remove one first.
+- No password is needed: anyone on your Wi-Fi can add or remove a language.
+- The charger needs Internet, and the time, which it gets from Internet. Without Internet, it stays in English for now.
+- **With MQTT on**, add a language between two charges, not during one. MQTT stops for 30 seconds at most and comes back by itself.
+- Your languages are kept after an update. The first page opened in a language brings it up to date, when no charge is running. Until then, new texts are in English.
+
+**Was your page in French and now it is in English?** An earlier development version had French built in. Press **Français** at the top, once.
+
+The "?" help windows and these guides are in English and French only. In the other languages, the help is in English. Problem? See [A language does not arrive](troubleshooting.md#a-language-does-not-arrive).
 
 ## Update Nova
 

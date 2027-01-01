@@ -23,6 +23,11 @@ async function send(method: 'PUT' | 'DELETE', code: Lang): Promise<void> {
   if (!response.ok) await decode(response);
 }
 
+/** Reads a pack that Nova keeps. Answers why not, as a text key. */
+async function readPack(code: Lang): Promise<string | undefined> {
+  if (!await loadPack(code)) return 'lang.failed';
+}
+
 const failure = (reason: unknown) => why(reason instanceof ApiError ? reason : new ApiError('network_error', 0));
 
 /**
@@ -33,7 +38,7 @@ export async function addLanguage(code: Lang, wanted = () => true): Promise<stri
   for (let waited = 0; ; waited += 10) {
     try {
       await send('PUT', code);
-      return await loadPack(code) ? undefined : 'lang.failed';
+      return await readPack(code);
     } catch (reason) {
       if (!(reason instanceof ApiError && passing.includes(reason.code)) || waited >= 60) return failure(reason);
     }
@@ -43,23 +48,35 @@ export async function addLanguage(code: Lang, wanted = () => true): Promise<stri
 }
 
 // The latest choice of the user, of the offer or of Settings: running without `error`.
-let request = $state.raw<{ code: Lang; error?: string } | null>(null);
+let request = $state.raw<{ code: Lang; offer: boolean; error?: string } | null>(null);
 
 export const languageRequest = () => request;
 export const downloading = () => !!request && !request.error;
 
 /** The language the user picked: added if Nova does not keep it, and shown once its texts are here. */
-export async function chooseLanguage(code: Lang, kept: boolean): Promise<void> {
+export async function chooseLanguage(code: Lang, kept: boolean, offer = false): Promise<void> {
   if (code === 'en') {
     request = null;
     return setLang(code);
   }
-  const mine = request = { code };
-  const error = kept ? await loadPack(code) ? undefined : 'lang.failed' : await addLanguage(code, () => request === mine);
+  const mine = request = { code, offer };
+  const error = kept ? await readPack(code) : await addLanguage(code, () => request === mine);
   // Another choice was made meanwhile.
   if (request !== mine) return;
-  request = error ? { code, error } : null;
+  request = error ? { code, offer, error } : null;
   if (!error) setLang(code);
+}
+
+export function forgetRequest(): void {
+  request = null;
+}
+
+/** A kept language that could not be read when it was wanted: shown once its texts are here. */
+export async function readKept(code: Lang, wanted: () => boolean): Promise<boolean> {
+  if (!await loadPack(code) || !wanted()) return false;
+  if (request?.code === code) request = null;
+  setLang(code);
+  return true;
 }
 
 /** Answers why not, as a text key. */
@@ -67,7 +84,9 @@ export async function removeLanguage(code: Lang): Promise<string | undefined> {
   try {
     await send('DELETE', code);
   } catch (reason) {
-    return failure(reason);
+    const key = failure(reason);
+    // Nothing was downloaded.
+    return key === 'lang.failed' ? 'auth.failed' : key;
   }
   request = null;
 }

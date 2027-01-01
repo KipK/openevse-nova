@@ -87,3 +87,25 @@ test('Settings names the eleven languages, each in its own', async ({ page }) =>
     ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어']);
   await fits(page);
 });
+
+// The preview server has French only: the other packs are the files.
+for (const code of ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko']) {
+  test(`no page scrolls sideways at 320 px, ${code}`, async ({ page }) => {
+    await page.addInitScript(lang => localStorage.setItem('nova.lang', lang), code);
+    await charger(page, [code]);
+    if (code !== 'en') {
+      const pack = readFileSync(new URL(`../src/locales/${code}.json`, import.meta.url), 'utf8');
+      await page.route(`/api/v1/languages/${code}`, route => route.fulfill({ body: pack, contentType: 'application/json' }));
+    }
+    await page.goto('/#settings');
+    await expect(page.locator('html')).toHaveAttribute('lang', code === 'pt' ? 'pt-PT' : code);
+    const links = await page.locator('main a[href^="#"]').evaluateAll(all => all.map(link => link.getAttribute('href')!));
+    expect(links.length).toBeGreaterThan(10);
+    for (const route of ['#charge', '#history', '#settings', ...links]) {
+      await page.goto('/' + route);
+      await expect(page.locator('main h1')).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(320);
+    }
+  });
+}
