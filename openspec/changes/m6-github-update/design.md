@@ -171,6 +171,8 @@ The admission adds `Memory` to what an update needs. The box of the handshake, 1
 
 `m6-tls-client` D5 gives 23,616 B of 24,576 B, with its test route in the place of the update. Added up again with the real download (2026-12-31): **23,408 B in the release image, 23,536 B in the test image**. The board read 544 B more than the sum with the test route (24,160 B), so about 23,950 B are expected from a release, to be read on the board in 6.1. To keep it: one function opens every connection, the first one and the next ones; the headers and the request are handled by plain functions, never inlined. If it passes the limit: one intermediate certificate for this use instead of two, which is enough for GitHub (22,128 B).
 
+Read on the 4 MB board during whole downloads from a local P-384 site, two event streams open (2027-01-01): main stack 23,280 B, lowest heap 49,824 B, RAPI gap 1,096 ms, a collecting Off stored in 900 ms. 1,595,184 B in 96 s on one connection, restart 96 s after the hold began, new image kept.
+
 ### D6. What makes an image trusted
 
 The server is verified by TLS. The image must then be whole (SHA-256 of the format), made for this chip, be Nova, and carry the version asked for after its `+` (B7). This is the trust of the update by file, plus the origin.
