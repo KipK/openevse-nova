@@ -2,9 +2,9 @@
 
 ## Context
 
-Direction of the owner since 2026-12-15: English in the image, other languages as packs in the data partition. On 2026-12-31: the ten languages, English at the start, three kept at a time, European Portuguese and simplified Chinese, the download by the charger once TLS is there, and the two-line screen translated too. Reviewed on 2027-01-01 against `main` with the TLS client, the download of updates and the three channels: what this review changed is in the last section.
+Direction of the owner since 2026-12-15: English in the image, other languages as packs in the data partition. On 2026-12-31: the ten languages, English at the start, three kept at a time, European Portuguese and simplified Chinese, the download by the charger once TLS is there, and the two-line screen translated too. Reviewed on 2027-01-01 against `main` with the TLS client, the download of updates and the three channels: what this review changed is in the last section, with the safety review and the answers of the owner of the same day.
 
-Crates touched: `api` (codes, routes, admission, address, tested on the host), `nvs-map` (area and format of a place), `firmware/esp32` (download, flash, serving), web UI, publication. `evse-core` and `config` only for the screen, after the first beta.
+Crates touched: `api` (codes, routes, admission, address, tested on the host), `nvs-map` (area and format of a place), `firmware/esp32` (download, flash, serving), web UI, publication; `evse-core` and `config` for the two-line screen.
 
 ## Facts
 
@@ -32,6 +32,12 @@ Crates touched: `api` (codes, routes, admission, address, tested on the host), `
 | L20 | The page reloads by itself when `info.build` changes. An image is confirmed about 30 s after its start, and the clock is unset for some seconds | `web-ui/src/lib/connection.svelte.ts`, `createBuildCheck`; `validity.rs`; `sntp.rs` |
 | L21 | `Intl.DisplayNames` gives each of the ten names in its own language | Node, 2027-01-01. Chromium, Firefox, WebKit: in 4.2 |
 | L22 | The overrun signal is on or off from the last live message. One sent while MQTT is away is lost, and the loss of the broker does not change it | `grid-measurement`, "The overrun signal is on only after a live message" |
+| L23 | **The two-line screen cannot show Chinese, Japanese or Korean.** It is an HD44780 or a compatible part, with one byte per character: its fixed set has Latin letters and signs, and, in one of its two usual versions (A00), the narrow Japanese katakana, never kanji, hiragana, Chinese or Korean. Which version is fitted cannot be asked for, and the codes above 127 differ between them: accents too are out. Eight characters can be drawn, but only the controller does it, at its start, for its own signs: no RAPI command draws one | `open_evse/targets/m328p/LCD.cpp:17`; `open_evse/main.cpp:324–405`, `MakeChar`; `rapi_proc.cpp`, `$F0`, `$FP` and `$FB` only; [Hitachi data sheet](https://hamblen.ece.gatech.edu/UP3/HD44780u.pdf), table 4, not reread here |
+| L24 | **The Wi-Fi is the last step of the setup**: installer password, password of the setup network, electrical installation, Wi-Fi, end page, restart. The end page opens the home address by itself once it answers. A step can only be left on the home network by a unit that lost its electrical settings | `web-ui/src/App.svelte`, `setupStep`; `EndPage.svelte`; `web-ui` spec, "Setup resumes on a claimed unit" |
+| L25 | The setup network stays up after the join as long as a phone is on it, and is off after the restart. `info.network` says both: `station`, `access_point` or `null` | `network` spec, "Provisioning access point starts when the station cannot"; `openapi.yaml` |
+| L26 | `release esp32` is 1,562,864 B with `m6-nvs`, for a limit of 1,572,864 B | coordinator, 2027-01-01 |
+| L27 | The words of the screen: 30 per language, 336 B in English, 350 in French, 2,125 B for the six others together, all plain ASCII within 16 characters. Chinese, Japanese and Korean have none. They are written by hand in `screen.rs` today, and no check compares them with the files | `web-ui/src/locales/`, counted 2027-01-01; `screen.rs`, `WORDS`, `PROMPTS`, `energy_line`, `change_line` |
+| L28 | An update is refused during a charge by `charge_check`: only when the state is recent, the link up and the status `charging`. `heap_now` counts what MQTT holds as free | `crates/api/src/firmware_update.rs:217`; `firmware/esp32/src/http/upload.rs` |
 
 ## Decisions
 
@@ -45,11 +51,11 @@ Portuguese is the one of Portugal and Chinese is simplified, until someone asks 
 
 ### D2. Four places, three languages
 
-The four places follow the history: sectors 2 to 29, seven sectors each, 28,672 B. The last 64 B of a place describe the pack: a mark with a format number, the code, the version, the length, a CRC-32 of the pack and one of the description. So a range of the download is a sector of the place. The same numbers on both flash sizes.
+The four places follow the history: sectors 2 to 29, seven sectors each, 28,672 B. The last 64 B of a place describe the pack: a mark with a format number, the code, the version, **where it comes from** (the site, or an installer, D10), the length, a CRC-32 of the pack and one of the description. So a range of the download is a sector of the place. The same numbers on both flash sizes.
 
-To add: once the first range is accepted and starts as gzip, erase the last sector of a free place, then erase and write each sector of the pack, read the whole back against its CRC, write the description, erase that of the former pack of the same language. A power cut at any point leaves the old one or the new one.
+To add: once the first range is accepted and starts as gzip, erase the last sector of a free place, then erase and write each sector of the pack, read the whole back against its CRC, write the description, erase that of the former pack of the same language. A power cut at any point leaves the old one or the new one. The free place taken is the next one after the last one written since the start, in turn.
 
-At the start the descriptions and the CRCs are read (86 KB at most, time to be noted in 3.2), nothing is erased. If two complete packs of one language are found, the one that has the version of the image wins, else the first; the other counts as a free place.
+The `config` task reads the descriptions and the CRCs (86 KB at most) **once the control loop runs**, one read per turn: the start of the charger does not wait for them. Until then a request waits, and `info` has no `languages`, so the page offers nothing. Nothing is erased. If two complete packs of one language are found, the one that has the version of the image wins, else the first; the other counts as a free place. So does a description whose source the image does not know.
 
 The CRC is against a bad flash, not against an attacker: TLS says where the pack comes from.
 
@@ -61,51 +67,85 @@ The content is always the project's own, which is why no password is asked: a gu
 
 **No try again in the firmware.** A pack is 5 ranges. The first failure ends the request with its reason. `Range`, `Site::range`, `read` and `within` of the update serve both; `Attempts`, the hold, the PIN and the slot stay with the update.
 
-At most 10 downloads in an hour, for the flash and for MQTT, counted when the site is contacted; then 409 `too_soon` with the time left, which exists already. A removal needs an addition before it, so it is not counted. 10 an hour without end would take about two years to wear a place (100,000 erases, the usual figure of these chips).
+At most 10 downloads in an hour, for the flash and for MQTT, each one counted **when it is admitted, before the name is looked up**: neither cuts of MQTT nor slow names can be asked for without end. Then 409 `too_soon` with the time left, which exists already. A refusal at the admission does not count, and a removal needs an addition before it. Wear: an addition and a removal erase the last sector of a place twice. 10 an hour without end would wear one place in 7 months (100,000 erases, the usual figure of these chips); in turn, 14 months with two free places, 28 with four.
 
-### D4. MQTT leaves for the time of the download
+### D4. MQTT leaves for the time of the download, never during a charge
 
 There is no socket for both (L9), and an encrypted session has the only TLS memory. So the session ends in every case, as for an update, with the same token.
 
-The name of the site is looked up **before**: a house without Internet never loses its session for a language. Then, in this order: MQTT's memory, the memory of the connection and one sector above `HEAP_RESERVE_BYTES` (L16), the connection. On any end: socket, memory, then MQTT's token.
+**With MQTT enabled, no download while a charge runs** (safety review, accepted by the owner on 2027-01-01). An overrun signal, a meter value, an Off or a lower limit sent during the cut would be lost. The answer is 409 `charge_in_progress`, from the `charge_check` of an update (L28), asked:
+
+| When | Why |
+|---|---|
+| At the admission, before the name | The user knows at once |
+| Just before MQTT's token, in the same step | The name may take 10 s |
+| While the download runs, where it looks for a restart (every 250 ms) | A car may be plugged in meanwhile: the download ends and MQTT comes back |
+
+Without MQTT nothing can be lost: a language can be added at any time. A removal and a reading never touch MQTT.
+
+**Order.** Refusals of the admission, memory included; counted; name of the site; charge; MQTT's token; memory; connection. On any end: socket, memory, then the token. A house without Internet never loses its session for a language. The token is taken without MQTT too: MQTT could be enabled meanwhile.
+
+**Memory.** At the admission, the free heap and what MQTT holds must cover the whole need, as `heap_now` does for an update: a request that cannot succeed does not cut the session. The memory is taken once MQTT has given its own back. If something else took it in between, the answer is 503 `busy` and MQTT comes back: the one refusal that costs a cut, and it was counted.
 
 | | Bytes |
 |---|---:|
 | Free, two event streams, MQTT gone (L15) | 93,180 |
 | Connection 10,240, sector 4,096, request about 3,000 (estimate) | about 17,300 |
-| **Left**, against 57,496 | **about 75,800** |
+| **Left**, against `HEAP_RESERVE_BYTES`, 57,496 (L16) | **about 75,800** |
 
-With the access point up it does not fit (L17): 503 `busy`. That is why nothing is offered during the setup (D6).
+With the access point up it does not fit (L17): 503 `busy`. That is why nothing is offered until the restart that ends the setup (D6).
 
-*Rejected*: a 13th slot, so that a clear session stays: 352 B of static RAM that the unit no longer has (L14), and two behaviours to test, for a cut that lasts a few seconds. Also rejected: refusing during a charge, which can last a night.
+**Time.** 30 s from the token, looked at before each range and before each flash call: a flash call under way ends. So MQTT is away 30 s at most plus its reconnection, which starts within 2000 ms. An update is refused for 10 s more at worst, the time of the name.
+
+*Rejected*: a 13th slot, so that a clear session stays: 352 B of static RAM that the unit no longer has (L14), and nothing gained with an encrypted session.
 
 ### D5. After an update
 
-The page does it, not the charger. A page that runs in a kept language whose version is not `info.build` asks for it with the same `PUT`, once per load, when no charge runs. Until then, and without Internet, the old pack goes on: new texts are in English, the others stay. A text whose meaning or placeholders change gets a new key, so an old translation is never shown for it.
+The page does it, not the charger. A page that runs in a kept language whose version is not `info.build` asks for it with the same `PUT`, once per load, when no charge runs. Until then, and without Internet, the old pack goes on: new texts are in English, the others stay. An English text that changes gets a new key unless it means the same (D8), so an old translation never says something else.
 
 So the charger still contacts nobody by itself, a language that nobody reads any more is not downloaded, and there is no state machine in the firmware.
 
 ### D6. The page
 
+**Placeholders.** When a pack is read, a text whose `{placeholders}` are not those of the English one is left out, so English is shown: a value is never missing from a sentence.
+
 **Start.** The page wants the language stored by this browser, else the browser's own if it is one of the ten. If it is not English, it asks the charger for the pack behind the loading screen, 3 s at most, then starts in English.
 
-**Offer.** When the wanted language is not kept, a bar above the page has two buttons, `Français` and `English`. Nothing else is written there: each name is in its own language, from the browser (L21), so there is no text to translate. `Français` has the charger add it, then the page changes. `English` stores English, and the bar never comes back. It is not shown during the setup. This one piece serves the first use, the update from an image that had French inside, and a language removed from another phone.
+**Offer.** When the wanted language is not kept, a bar above the page has two buttons, `Français` and `English`. Nothing else is written there: each name is in its own language, from the browser (L21), so there is no text to translate. `Français` has the charger add it, then the page changes. `English` stores English, and the bar never comes back. This one piece serves the first use, the update from an image that had French inside, and a language removed from another phone.
 
-**Adding.** One function for the offer, Settings and D5. While the answer is `busy`, `clock_not_set` or `image_not_confirmed`, it asks again every 10 s for 60 s: these end by themselves after a start (L20). Any other refusal is said at once, or not at all for D5. It does not use the queue that serves the other requests, which a download would block.
+**When** (owner, 2027-01-01): the setup is in English up to the choice of the Wi-Fi, and the offer comes as soon as the charger is on the home network. The Wi-Fi is the last step (L24), so nothing of the setup is left to do after it: the offer is on top of the first page of the home address, where the end page leads by itself. The rule is one line: the page is opened while `info.network` has a `station` and no `access_point` (L25). It also holds if a step of the setup is continued on the home network: the bar is above it.
 
-**Settings.** The list that exists holds the eleven names. Picking one that is not kept adds it. With three kept, the page says to remove one and shows a button for each: there is no other place to remove a language. Nothing tells that a pack is of a former version: the page sees to it.
+| Case | What the page does |
+|---|---|
+| End page, charger just connected | No offer yet: the setup network is still up for this phone, and the memory is short (L17). The button of this page restarts Nova, which solves both |
+| Charger on the Wi-Fi without Internet | The offer is there, since nobody knows yet. Pressed, it shows that it tries, and says after 60 s that the charger cannot reach Internet: without Internet it never got the time, so the answer is `clock_not_set`, as in the first seconds of any start. If the time was known before Internet went, `dns` comes within 10 s. Every page works in English, before, during and after; the bar comes back at the next load until `English` is pressed |
+| Phone not yet back on the home Wi-Fi | The end page waits for the home address, as today, and says after 60 s where to go. Nothing is asked about the language. The offer comes at the first opening, from any device, whenever that is |
+| Wi-Fi step skipped, charger on its own network | English, no offer |
+| Language kept from before a factory reset | The setup itself is in that language, without a download |
+
+**Adding.** One function for the offer, Settings and D5. While the answer is `busy`, `clock_not_set` or `image_not_confirmed`, it asks again every 10 s for 60 s: these end by themselves after a start (L20). On `charge_in_progress` it says in one short text to try again after the charge. The page can be used meanwhile. Any other refusal is said at once, or not at all for D5. It does not use the queue that serves the other requests, which a download would block.
+
+**Settings.** The list that exists holds the eleven names. Picking one that is not kept adds it. Each language that is kept has a button to remove it, always shown. With three kept, the page says to remove one first. Nothing tells that a pack is of a former version: the page sees to it.
 
 ### D7. Memory, flash and static RAM
 
-The request and its answers run in a box of their own, as the update does, so that the connection tasks do not grow. `GET` reads the flash through the `config` task, by pieces of the reply buffer, and sends them: no second buffer.
+The request and its answers run in a box of their own, as the update does, so that the connection tasks do not grow. `GET` reads the flash through the `config` task, by pieces of 2,048 B, and sends each one. The buffer belongs to the request, on the heap; it goes to the `config` task by value and comes back with the answer, as `ota::Block`: no reference into a future that may end.
 
 The `config` task gets one more place where a single flash call may be waiting, looked at after every setting, mode, meter, history and certificate step and before the update's. It is woken by `CONFIG_WAKE`, without a new arm in its `select`. `ConfigManager` does not know the packs.
 
-**Static RAM: 512 B at most**, the list of the packs on the heap. The classic image is at its floor (L14): each firmware task takes what it adds from `MAIN_BYTES`, for both image kinds, and writes the figure in `heap.rs`. 512 B less heap leave about 3,000 B over the limit of 73,728 B with an encrypted session (L15). **Stop**: above 512 B, or if the update's stack passes 24,576 B with the new branch of the router (L19), before the rest is written (tasks 3.1).
+**One flash call is one sector erased, 1,024 B at most written (`OTA_CHUNK`), or one piece read.** The bound of an Off is measured on that (6.2), not assumed: a store that collects already takes 852 to 884 ms on the board (`m6-tls-client` D1b), which leaves no room for a guess of 1,000 ms.
+
+**Sharing the place.** Two readers and a download may want it at once. Whoever asks holds an async lock for one call, from the request to its answer, then gives it back while it sends or receives: the calls mix, and nobody waits for more than one call of each other. A call is always waited for to its end, outside of any time limit or `select`, so an answer never reaches another request. Each read names its pack: the `config` task first looks, in the same turn, that the place still holds it. Otherwise the connection is cut, which a browser reads as a failure, never as a shorter text.
+
+**Static RAM: 512 B at most**: the list of the packs, the place for one call and its lock are on the heap, as the mailbox of the update. The classic image is at its floor (L14): each firmware task takes what it adds from `MAIN_BYTES`, for both image kinds, and writes the figure in `heap.rs`. 512 B less heap leave about 3,000 B over the limit of 73,728 B with an encrypted session (L15). **Stop**: above 512 B, or if the update's stack passes 24,576 B with the new branch of the router (L19), before the rest is written (tasks 3.1).
 
 ### D8. Translations
 
-The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns. The first version of the ten files was made on 2026-12-31 by one agent per language, then read again by another one, with the sensitive texts translated back into English. Left to native speakers: in Czech, Nova declined or not; in Korean, the double particles after a value; in Italian and Spanish, `connettore` and `conector` for the plug of the cable.
+The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns.
+
+**Meaning.** An old pack may serve a newer image (D5), so the same check compares `en.json` with the one of the highest version tag and fails on a text that changed under the same key, unless `web-ui/scripts/reworded.json` holds that key with the new text: somebody has then said that the old translations still fit. Before the first version there is nothing to compare. The `ui` job reads the history with its tags; a checkout without them fails rather than passes.
+
+The first version of the ten files was made on 2026-12-31 by one agent per language, then read again by another one, with the sensitive texts translated back into English. Left to native speakers: in Czech, Nova declined or not; in Korean, the double particles after a value; in Italian and Spanish, `connettore` and `conector` for the plug of the cable.
 
 A missing text is a warning on `main`, where texts change every day, and refuses a beta or a stable version. So the last step before a version is to complete the ten files.
 
@@ -124,17 +164,43 @@ Ten packs weigh 200 KB, so keeping all versions costs nothing (1 GB of site), an
 
 `release.yml` runs `locales.mjs --complete` on the commit of the version, before the toolchain.
 
-### D10. After the first beta
+### D10. After the first beta: the browser as the way out
 
-**The browser as the way out.** When the charger answers that it cannot reach the site, or has no clock, the page offers to do it: it reads the same file from the same site, and sends it to `PUT /api/v1/installer/languages/{code}`. This route takes a body, so it needs an installer session. It takes no TLS, no clock, and leaves MQTT alone. Until it exists, a charger without Internet is in English.
+Until this exists, a charger without Internet is in English (owner, 2027-01-01).
 
-**The two-line screen.** Its words are in the same translation files as the page, under `lcd.*` (owner, 2026-12-31), so one file holds a whole language. The build makes the tables of `evse-core` from them, for the eight languages in Latin letters: English, French, and Spanish, German, Czech, Dutch, Italian, Portuguese. The words are in the image and do not depend on a pack, so the screen keeps its language without Internet, after an update and with any three packs. Accents are dropped, German uses `ae`, `oe`, `ue`. Every language but English writes a decimal comma. The tables stay in flash (L11): 1,440 B of pointers and lengths would not fit in RAM.
+When the charger answers that it cannot reach the site, or has no clock, the page offers to do it: it reads the same file from the same site, and sends it to `PUT /api/v1/installer/languages/{code}`. This route takes a body, so it needs an installer session. It takes no TLS, no clock, and leaves MQTT alone, so it also works during a charge.
 
-The choice stays apart from the page's: the screen is one for the house, the page is each browser's. The page only proposes its own language, or English for Chinese, Japanese and Korean, which are not in the list.
+Its text is the installer's, not the project's. The description says so from the first format (D2), and the first beta reads such a pack as a free place. **A factory reset removes it**: at the start of a unit that has no installer password yet, the packs of an installer are erased before any is listed, and from the order of the reset to the restart none is served. So the order of the reset in `config` does not change, and a power cut in its middle leaves nothing behind.
 
-Both can wait: the screen speaks English and French today, and a charger that downloads its updates has Internet. Neither changes what the first beta stores.
+### D11. The two-line screen, in the first beta
+
+The translations are written (L27), so the screen gets its eight languages at once (owner, 2027-01-01): English, French, Spanish, German, Czech, Dutch, Italian, Portuguese. Chinese, Japanese and Korean homes read it in English: the part cannot show their characters (L23).
+
+- **One file per language**: the words are the keys `lcd.*` of the page's files. `evse-core` gets a small `build.rs`, which reads the eight files and writes the tables; `serde_json` runs on the build machine only; the lock file of the firmware, which is its own, gains it. The words leave `screen.rs`, where they are a second copy today. A word missing on `main` is the English one; a version is refused without it (D8).
+- **In the image, not in the packs**: the screen keeps its language without Internet, after an update, and with any three packs.
+- Plain ASCII: accents dropped, `ae`, `oe`, `ue` in German. Every language but English writes a decimal comma.
+- **The tables stay in flash**: one `static` indexed by word and language, never a `match` on the language, which would be put in RAM (L11). 1,440 B of pointers and lengths more, for a main stack that is at its floor.
+- `DisplayText` gets six more values, 3 to 8 in the record. An image that does not know one reads it as the controller, as today.
+
+The choice stays apart from the page's: the screen is one for the house, the page is each browser's. The page only proposes its own language, or English for the three others, which are not in the list. Its names come from the browser (L21), as in Settings.
 
 *Rejected*: the screen's words read from the packs. The charger does not unpack them, so a second, plain part would be needed, and a removed pack would change the screen, to save 4 KB.
+
+### D12. Room in the image
+
+`release esp32`, estimates but for the first two lines and the words; 3.1 and 9.1 correct them:
+
+| | Bytes |
+|---|---:|
+| With `m6-nvs`, before this change (L26) | 1,562,864 |
+| French texts of the page out (L2) | − 13,100 |
+| New code of the page: offer, Settings, waits, placeholders | + 1,500 to 2,000 |
+| Routes, download, flash, serving | + 6,000 to 9,000 |
+| Words of the screen: 2,125 B of letters, 1,440 B of tables (L27), some code | + 3,600 to 4,000 |
+| **After this change** | **1,560,900 to 1,564,800** |
+| **Left** under 1,572,864 | **8,000 to 12,000** |
+
+So the French texts pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
 ## Failure modes
 
@@ -143,34 +209,42 @@ Both can wait: the screen speaks English and French today, and a charger that do
 | Ask | Unknown code | 404, nothing opened |
 | | Three languages kept already | 409 `languages_full`; the page shows which ones can be removed |
 | | No clock, image not confirmed | 409, MQTT stays; the page asks again by itself |
+| | Charge running, MQTT enabled | 409 `charge_in_progress`, MQTT stays; the page says to try again after the charge |
+| | State of the charger unknown or its link down | Not refused, as an update (L28): Nova can give the controller no order then, received or not |
 | | Update running | 409 `update_in_progress` |
-| | Another language, restart or factory reset asked, access point up, low memory | 503 `busy`, MQTT stays or comes back |
+| | Another language, restart or factory reset asked, access point up, low memory even with MQTT's | 503 `busy`, MQTT stays |
 | | No usable data partition | 503 `storage_error`, English only |
-| | Loop on the network | After 10 downloads in the hour, 409 `too_soon` |
-| Download | Name not found | 502 `download_failed`, `dns`. MQTT never left |
+| | Loop on the network | After 10 admitted requests in the hour, failures included, 409 `too_soon` |
+| Download | Name not found | 502 `download_failed`, `dns`, after 10 s at most. MQTT never left |
+| | Charge that started while the name was looked up, MQTT enabled | 409 `charge_in_progress`, MQTT never left |
+| | **Charge that starts during the cut**, MQTT enabled | The download ends with 409 `charge_in_progress` within 250 ms, or after the computation or the flash call under way; MQTT starts to connect within 2000 ms. Until it is back: the caps in force, and the usual fallback for old values |
+| | Memory gone once MQTT has left | 503 `busy`, MQTT comes back; counted |
 | | Certificate, cut, 404, silence, 30 s passed | 502 with the reason; the free place stays free, what was kept stays |
 | | Larger than a place, not gzip | 502, reason `http`, nothing erased |
 | | Client gone | The download goes on |
-| | Update asked | Refused `busy` before its PIN, for 30 s at most |
+| | Update asked | Refused `busy` before its PIN, for about 42 s at most: name, token, last call |
 | | Restart or factory reset asked | The download ends with `busy`, the place stays free |
-| | Off, mode, setting, meter save | Stored before the next flash call of the pack; within 2000 ms while the connection opens (`tls-client`) |
-| | Meter values by MQTT, 30 s at most | They age; the usual fallback applies if they get too old |
-| | Overrun signal by MQTT sent meanwhile | Lost (L22), as when the broker restarts; it counts again at the next message |
+| | Off, mode, setting, meter save | Stored before the next flash call of the pack; within 2000 ms, the bound of `tls-client`, to be made smaller by the measure of 6.2 |
+| | **Commands sent over MQTT during a cut without a charge**: Off, limit, mode | Lost, as when the broker restarts: Home Assistant shows the charger as unavailable meanwhile, and a later charge follows the former setting. Accepted: 30 s, on a press, or once after an update of Nova, which cuts MQTT itself |
+| | Overrun signal sent meanwhile | Lost (L22), without a charge to lower; it counts again at the next message |
+| | Meter values, 30 s at most | They age; the usual rule applies |
 | Flash | Power cut at any point | The old pack or the new one, never a half |
 | | Write, erase or read back failed | 503 `storage_error`, the place stays free; not tried again by itself |
 | | The former description cannot be erased | Two packs of one language: the rule of D2, at each start |
 | | Sector worn or changed later | The CRC at the start: not listed, and the page offers the language again |
-| Serve | Pack replaced while a page reads it | Its sectors are untouched until the next addition writes, which downloads first: whole. Else the texts do not open, and the page is in English |
+| Serve | Pack replaced or removed while a page reads it | Looked at before each piece: the connection is cut, the page starts in English, the next load has the new one |
 | | Long store meanwhile | The page waits, 3 s at most, then starts in English |
 | Page | Pack missing, damaged, or not an object of texts | English, and the page offers it |
-| | Old pack, new page | Old texts, English for the new ones, until D5 |
+| | Old pack, new page | Old texts, English for the new ones and for those with other placeholders, until D5 |
 | | New pack, older image | Keys that it does not know are left out; D5 brings the right one |
 | Update | From an image with French inside | First page in English with the offer on top; one press. Without Internet: English (D10) |
 | | Charge running | The old pack until the next load without a charge |
 | | New image returns to the former one | The packs are whole: nothing was downloaded before the confirmation |
-| Reset | Factory reset | Languages stay: they hold nothing personal, and the next setup uses them |
+| Reset | Factory reset | The languages of the site stay: they hold nothing personal, and the next setup uses them. Those sent by an installer go (D10) |
 | Site | Text file broken on `main` | The run fails, the site keeps what it has |
-| Screen (D10) | Choice of a newer image that this one does not know | The controller's own text, as today |
+| Setup | Charger on the home Wi-Fi, without Internet | English, nothing held back (D6) |
+| Screen (D11) | Choice of a newer image that this one does not know | The controller's own text, as today |
+| | Word missing in a file | The English one; no version is made of it |
 
 | Always true | Checked in |
 |---|---|
@@ -178,24 +252,32 @@ Both can wait: the screen speaks English and French today, and a charger that do
 | A pack is listed only if every byte of it was read back or checked at the start | 2.2 |
 | No flash call for a pack leaves sectors 2 to 29 | 2.1, 2.2 |
 | The unit never has 13 sockets: MQTT's memory reads 0 before the socket, which is gone before MQTT's token | 3.3, 6.1 |
-| A change of the user never waits for more than one flash call of a pack | 3.2, 6.2 |
+| A change of the user never waits for more than one flash call of a pack: one sector erased or 1,024 B written | 3.2, 6.2 |
+| With MQTT enabled, its session never ends for a language while a charge runs | 2.3, 6.2 |
+| A request that is refused at the admission neither ends MQTT nor looks up a name | 2.3, 6.1 |
+| No answer of the flash reaches another request than its own | 3.2, 3.4 |
 | A page in a charger of today reads `latest.json` after this change | 5.1 |
 
 ## Risks
 
 - Ten languages to keep up to date: each new text needs ten translations before a version. The warning on `main` keeps the daily work fast.
 - Quality of the translations: nobody on the project reads the eight others. The texts about safety and limits get a second reading, and the English text is one choice away.
-- The first setup of a French user is now in English. The French guide gives the English labels beside each step.
+- The first setup of a French user is now in English (accepted by the owner). The French guide gives the English labels beside each step.
+- The image has 8,000 to 12,000 B left after this change, before `m6-mqtt-tls` (D12).
 
 ## What the review of 2027-01-01 changed
 
 | Before | Now | Why |
 |---|---|---|
-| A clear MQTT session stays connected | It ends too | **The unit would have reset** (L9) |
+| A clear MQTT session stays connected | It ends too, and never during a charge | **The unit would have reset** (L9); then the safety review |
 | The charger refreshes the packs after an update | The page asks for it | No state machine, no contact without a page, no cut of MQTT during a charge |
-| Offer at the last step of the setup, in ten languages | A bar with two names, on the normal page | Memory with the access point up (L17), and it also serves the update from an image with French inside |
+| Offer at the last step of the setup, in ten languages | A bar with two names, on the first page after it | Memory with the access point up (L17), and it also serves the update from an image with French inside |
 | `lang/main` published at each change of a text, three versions kept | At each run of the site, all versions kept | No trigger of its own; old versions keep their languages |
 | Reserve of the HTTP floor, 32,768 B | 57,496 B | An Off during a charge keeps its speed (L16) |
-| An update ends a download | It waits for its end | 30 s at most, and no code |
+| An update ends a download | It waits for its end | 42 s at most, and no code |
 | SHA-256, `invalid_pack`, `rate_limited`, `storage_failed`, `storage_unavailable` | CRC-32, errors that exist | Less code; only `languages_full` is new |
-| Browser way out, screen in eight languages: before the beta | After it | D10 |
+| Browser way out: before the beta | After it | D10 |
+
+**Safety review, same day** (two high findings, six medium): no download with MQTT while a charge runs, and a charge ends one (D4); the heap of MQTT counted before it is asked to leave, every admitted request counted (D3, D4); one flash call defined, 30 s counted from the token (D7, D4); source of a pack (D2, D10); texts that change under the same key (D8); how the one place is shared (D7).
+
+**Answers of the owner, same day**: the rule of D4 accepted; a charger without Internet in English for the first beta (D10); the two-line screen in its eight languages in the first beta (D11); the offer as soon as the charger is on the home network (D6).

@@ -13,7 +13,7 @@
 
 #### Scenario: Settings stored meanwhile
 - **WHEN** a pack is read while a store of the settings runs
-- **THEN** the store is not delayed by more than one read of 3,436 B, and the pack arrives whole
+- **THEN** the store is not delayed by more than one read of 2,048 B, and the pack arrives whole
 
 ### Requirement: Languages are added and removed by route
 `PUT /api/v1/languages/{code}` without a body SHALL download the language and answer 200 once it is stored. `DELETE` SHALL remove it and answer 204, also when it was not kept. Neither SHALL need a session; both SHALL keep the Host and Origin rules. The contract SHALL list the routes, without a change of `api_version`.

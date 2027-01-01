@@ -1,53 +1,57 @@
 # Tasks
 
-Groups 1 to 7 make the first beta possible. Group 9 comes after it. The branch goes to `main` in one piece after group 7: French must not leave the image before the charger can bring it back.
+Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. Group 10 comes after it. The branch goes to `main` in one piece after group 7: French must not leave the image before the charger can bring it back. The numbers do not give the order; this table does:
 
 | Order | Groups | Agent | Needs |
 |---|---|---|---|
-| First | 0.4, 3.1 | `safety-reviewer`, `esp-firmware-dev` | This design; 3.1 on a tree with `m6-nvs`, whose static RAM is the starting point (L14) |
-| At the same time | 1, 2, 4, 5 | `web-ui-dev` for 1 and 4, `rust-dev` for 2 and 5 | 4 needs the contract of 2.3, then a simulated charger; 1 and 5 need nothing |
-| Then | 3.2 to 3.5, 6 | `senior-dev` or `esp-firmware-dev`, then `rust-dev` | 2 and 3.1 |
-| End | 7, 8 | Coordinator, owner | Everything above |
+| 1 | 3.1 | `esp-firmware-dev` | A tree with `m6-nvs`, whose static RAM and image size are the starting point (L14, L26) |
+| 2, side by side | 1, 4 | `web-ui-dev` | 4 needs the contract of 2.3, then a simulated charger |
+| | 9.1, 9.2, then 2, 5 | `rust-dev` | Nothing. 9.1 first: its size tells the room that is left |
+| 3 | 9.3 | `web-ui-dev` | 4.2, for the names of the languages, and 9.2 |
+| | 3.2 to 3.5 | `senior-dev` or `esp-firmware-dev` | 2 and 3.1 |
+| 4 | 6 and 9.4 | `rust-dev` | Everything above |
+| 5 | 7, 8 | Coordinator, owner | Everything above |
+| After the first beta | 10, 11 | | |
 
-**Critical path: 0.4 and 3.1, 2, 3.2 to 3.5, 6, 7.3, 8.1.** One agent that builds the firmware at a time. `m6-tls-client` 1.8 and `m6-mqtt-tls` 3.2 touch `tls.rs`, `download.rs` and the same static RAM: never at the same time as group 3. `m6-mqtt-tls` 5.1 waits for 4.1, which gives it the room in the page.
+**Critical path: 3.1, 2, 3.2 to 3.5, 6, 7.3, 8.1.** The screen is beside it. One agent that builds the firmware at a time. `m6-tls-client` 1.8 and `m6-mqtt-tls` 3.2 touch `tls.rs`, `download.rs` and the same static RAM: never at the same time as group 3. `m6-mqtt-tls` 5.1 waits for 4.1, which gives it the room in the page.
 
 ## 0. Before the code
 
 - [x] 0.1 Reconcile this change with `main` and the merged and pending specs. Check: `openspec validate m6-language-packs --strict`, no requirement changed twice but the two of `m6-github-update`, archived before. Done 2027-01-01: facts L1 to L22; the delta of `session-history` was the one of `m6-mqtt-tls`, removed
 - [x] 0.2 [L1] Translate the whole file into Japanese and German first, and measure both packs. Check: at most 28,608 B each, else the way out of the design; sizes noted in L10 Done 2026-12-31
 - [x] 0.3 Design review by a fresh `architect`. Done 2027-01-01: one high finding (a 13th socket would reset the unit), two medium (memory with the access point up, reserve for an Off during a charge); last section of the design
-- [ ] 0.4 `safety-reviewer` on the open routes, the flash writes during a charge, MQTT away for 30 s at most with load shedding and the overrun signal (D4), and the refusal of an update meanwhile. Check: no open high finding
-- [ ] 0.5 Owner: the decisions of this review. MQTT away during a download; group 9 after the first beta; the offer on the normal page in the place of the setup
+- [x] 0.4 `safety-reviewer` on the open routes, the flash writes during a charge, MQTT away for 30 s at most with load shedding and the overrun signal (D4), and the refusal of an update meanwhile. Done 2027-01-01. Verdict: two high findings (commands and signals lost during a charge; a cut of MQTT that could be asked for without end) and six medium, all folded into D2 to D4, D7, D8, D10 and the specs. The code is reviewed in 3.5 and 10.3
+- [x] 0.5 Owner: the decisions of this review. Answered 2027-01-01: (1) with MQTT, no download while a charge runs, the page says to try again after it; without MQTT at any time; (2) a charger without Internet stays in English in the first beta, the way through the browser comes after; (3) the two-line screen in its eight languages in the first beta, not after; (4) the setup is in English up to the choice of the Wi-Fi, and the language is offered as soon as the charger is connected
 
 ## 1. Translations
 
-- [ ] 1.1 [L1] `web-ui/scripts/locales.mjs` (written on 2026-12-31) in `npm run check`, with `pt-PT` for Portuguese and the size measured without `lcd.*`. Check: one failing fixture per rule; a missing text only counted, refused with `--complete`
+- [ ] 1.1 [L1] `web-ui/scripts/locales.mjs` (written on 2026-12-31) in `npm run check`, with `pt-PT` for Portuguese and the size measured without `lcd.*`. Check: one failing fixture per rule; a missing text only counted, refused with `--complete`. Comparison of `en.json` with the highest version tag and `reworded.json` (D8); `ci.yml`: the `ui` job with the whole history. Check: a text changed under the same key, listed, changed again; no version yet; a shallow checkout fails
 - [x] 1.2 `es`, `it`, `pt`: translation and second reading. Check: 1.1 passes without a missing text Done 2026-12-31
 - [x] 1.3 `de`, `nl`, `cs`: same. Check: same, with the plural forms of Czech Done 2026-12-31
 - [x] 1.4 `zh`, `ja`, `ko`: same. Check: same Done 2026-12-31
 - [x] 1.6 Texts about limits, safety and passwords read again in the ten languages by a fresh agent, translated back into English. Check: list of the differences closed Done 2026-12-31
-- [ ] 1.7 The 25 texts added since `fe4d2d2b` (Firmware page), the five `update.error_*` reworded under the same key, and those of 4.2 to 4.4: the ten languages, same brief and second reading. Last of all the texts before the beta, after the texts of `m6-mqtt-tls` if they are in it. Check: `node web-ui/scripts/locales.mjs --complete`; `git diff fe4d2d2b -- web-ui/src/locales/en.json` read line by line for a text changed under the same key
+- [ ] 1.7 The 25 texts added since `fe4d2d2b` (Firmware page), the five `update.error_*` reworded under the same key, and those of 4.2 to 4.4 and 9.3: the ten languages, same brief and second reading. Last of all the texts before the beta, after the texts of `m6-mqtt-tls` if they are in it. Check: `node web-ui/scripts/locales.mjs --complete`; `git diff fe4d2d2b -- web-ui/src/locales/en.json` read line by line for a text changed under the same key
 
 ## 2. Host crates
 
 - [ ] 2.1 [L1] `nvs-map`: area of the packs, sectors 2 to 29, through `find_in_spiffs`. Check: malformed tables, smaller partition, overlap with another one, both flash sizes; 0, 1, 30 and 31 never touched
-- [ ] 2.2 [L1] `nvs-map`: format of a place, scan at the start, choice of the free one, one flash call per step, read back, removal (D2). Check on `RamFlash`: power cut at each flash word and in each erase, damaged byte, write that fails, two packs of one language with the version of the image and without, format of a later image read as free
-- [ ] 2.3 [L1] `api`: routes, codes, refusals in the order of the table "Ask" of the design, hourly bound with a given clock, `languages` in `info`, `languages_full`, `openapi.yaml`. The request of a range for an image or for a pack, `Range::answer` shared. An update refused `busy` while a pack is downloaded, before the PIN. Check: scenarios of `local-api`, "Downloads are bounded", "Address of a version"; random codes and builds never give another address; the longest request stays within 142 bytes; `info` with three packs and the longest versions fits its buffer
+- [ ] 2.2 [L1] `nvs-map`: format of a place, scan at the start, choice of the free one in turn, source of the pack, one flash call per step (one sector erased, 1,024 B written), read back, removal (D2). Check on `RamFlash`: power cut at each flash word and in each erase, damaged byte, write that fails, two packs of one language with the version of the image and without, format of a later image and unknown source read as free; ten additions and removals use each free place
+- [ ] 2.3 [L1] `api`: routes, codes, refusals in the order of the table "Ask" of the design, hourly bound with a given clock, counted at the admission, `charge_in_progress` with MQTT enabled at both moments (D4), `languages` in `info`, `languages_full`, `openapi.yaml` (with what `yielded` means now). The request of a range for an image or for a pack, `Range::answer` shared. An update refused `busy` while a pack is downloaded, before the PIN. Check: scenarios of `local-api`, "Downloads are bounded", "No download with MQTT during a charge", "Address of a version"; random codes and builds never give another address; the longest request stays within 142 bytes; `info` with three packs and the longest versions fits its buffer
 - [ ] 2.4 Code review of the group. Check: no open finding
 
 ## 3. Firmware
 
 - [ ] 3.1 **Probe**, before the rest: the three routes in a box of their own in the router, which answer `busy`, and the place for one flash call in the `config` task, empty. Check: `release esp32` and `test esp32` link with what they add taken from `MAIN_BYTES`; static RAM, size of the image and stack of an update added up again, noted in D7. **Stop**: above 512 B of static RAM or 24,576 B of stack
-- [ ] 3.2 The place for one flash call, behind settings, mode, meter, history and certificate, before the update's; scan at the start. Check: figures of 3.1 still hold; time added to the start noted
-- [ ] 3.3 The download (D3, D4): name, MQTT's memory, connection and sector above `HEAP_RESERVE_BYTES`, ranges, 30 s in all, end on a restart or a reset. `Site` of `download.rs` shared without `Attempts`. Check: the update tests pass unchanged; a refusal at each allocation gives everything back; socket, memory, then MQTT's token on every end
-- [ ] 3.4 `GET` from the flash by pieces of the reply buffer, `ETag`, 304. Check: two pages that load a pack at once, heap noted
-- [ ] 3.5 Code review by a read-only `senior-dev` and safety review of the group. Check: no open finding
+- [ ] 3.2 The place for one flash call, behind settings, mode, meter, history and certificate, before the update's; the lock held for one call (D7); scan of the packs by the `config` task once the control loop runs. Check: figures of 3.1 still hold; the first RAPI command after a start is not later than before; two requests at once each get their own answer
+- [ ] 3.3 The download (D3, D4): memory counted with MQTT's, name, charge, MQTT's token, connection and sector above `HEAP_RESERVE_BYTES`, ranges, 30 s from the token, end on a restart, a reset or a charge with MQTT enabled. `Site` of `download.rs` shared without `Attempts`. Check: the update tests pass unchanged; a refusal at each allocation gives everything back; socket, memory, then MQTT's token on every end
+- [ ] 3.4 `GET` from the flash by pieces of 2,048 B given by value, `ETag`, 304. Check: two pages that load a pack at once during a download, heap noted; pack removed and another one written in its place between two pieces: the connection is cut
+- [ ] 3.5 Code review by a read-only `senior-dev` and safety review of the group, the corrections of 0.4 line by line. Check: no open finding
 
 ## 4. Page
 
-- [ ] 4.1 [L1] French out of the image; the language loaded at the start behind the loading screen; `pt-PT` given to `Intl`. Check: scenarios of "The page starts in the right language"; a cut pack in Chromium; `tools/ui-size.sh origin/main`, L2 corrected
-- [ ] 4.2 [L1] One function that adds a language, with its waits (D6); Settings: the eleven names, three kept, failures in plain words. Check: its scenarios, keyboard and 320 px; the eleven names in Chromium, Firefox and WebKit
-- [ ] 4.3 [L1] The offer above the page. Check: its scenarios; a browser without a stored choice, with `fr`, with `en`; not in the setup nor in the captive window
+- [ ] 4.1 [L1] French out of the image; the language loaded at the start behind the loading screen; a text with other placeholders left in English; `pt-PT` given to `Intl`. Check: scenarios of "The page starts in the right language"; a cut pack in Chromium; `tools/ui-size.sh origin/main`, L2 corrected
+- [ ] 4.2 [L1] One function that adds a language, with its waits (D6); Settings: the eleven names, a button to remove each one kept, failures in plain words, a charge that runs with MQTT. The MQTT state `yielded`, "Paused for a firmware update" today, says that a download may be the cause. Check: its scenarios, keyboard and 320 px; the eleven names in Chromium, Firefox and WebKit
+- [ ] 4.3 [L1] The offer above the page. Check: its scenarios; a browser without a stored choice, with `fr`, with `en`; the whole setup up to the home address, in the captive window too; a step continued on the home network; a charger without Internet; an access point still up
 - [ ] 4.4 [L1] The pack brought to the version of the image (D5). Check: scenarios of "Languages follow an update of Nova"; once per load; nothing while a charge runs, nor during an update
 - [ ] 4.5 [L1] Existing tests in French read the pack; one test of Charge at 360×640 with every warning in the eleven languages, one theme. The Details button needs a width of 44 px in Chinese, Japanese and Korean, where its word is shorter. Check: Chromium green, time of the job noted
 - [ ] 4.6 Code review of the group. Check: no open finding
@@ -59,31 +63,34 @@ Groups 1 to 7 make the first beta possible. Group 9 comes after it. The branch g
 
 ## 6. Emulator
 
-- [ ] 6.1 [L2] Local site through `/debug/update-site`: add, replace, remove, fourth language, too large, not gzip, 404, silent site, name not found with MQTT still there, client gone, restart, restart asked during a download, language during an update and the reverse. Check: scenarios of `language-packs`; history and certificate unchanged; heap back after each end
-- [ ] 6.2 [L2] During a charge with MQTT and load shedding: Off while writing and while the connection opens, RAPI gap, MQTT back within 2000 ms, two event streams, lowest heap and stack, on two cores and on one. Check: bounds of "A language never holds up the charger"; D4 and D7 filled in
+- [ ] 6.1 [L2] Local site through `/debug/update-site`: add, replace, remove, fourth language, too large, not gzip, 404, silent site, name not found with MQTT still there, ten names not found then `too_soon`, `busy` in a loop without a cut of MQTT, client gone, restart, restart asked during a download, language during an update and the reverse. Check: scenarios of `language-packs`; history and certificate unchanged; heap back after each end
+- [ ] 6.2 [L2] With MQTT and load shedding: asked for in a loop during a charge, the session stays, and the overrun signal and an Off sent over MQTT act in their usual time; a charge that starts during a download ends it; overrun signal and Off sent during a cut without a charge. Without MQTT, during a charge: Off at every moment of the download, a store that collects included, RAPI gap. MQTT back within 2000 ms, two event streams, lowest heap and stack, on two cores and on one. Check: scenarios of "A language never holds up the charger", "No download with MQTT during a charge" and "MQTT leaves"; the longest Off measured replaces the 2000 ms of the spec if it is shorter; D4 and D7 filled in
 - [ ] 6.3 [L2] Update from one version to the next with a page that asks, with and without the site; factory reset; an image with French inside, then this one. Check: scenarios
 
 ## 7. Guides and merge
 
-- [ ] 7.1 Both guides: add a language, what the charger needs (Internet and the time), languages kept after an update. The French guide: first setup with the English labels beside each step. `README.md` names the languages. `firmware/esp32/README.md`: complete the ten files before a version. Check: links and help tests
+- [ ] 7.1 Both guides: add a language, what the charger needs (Internet and the time), languages kept after an update. The French guide: first setup with the English labels beside each step. The screen: its eight languages, and why not the three others. `README.md` names the languages. `firmware/esp32/README.md`: complete the ten files before a version. Check: links and help tests
 - [ ] 7.2 Texts of 1.7 done
-- [ ] 7.3 `tools/check.sh` on the merged tree. Check: every job passes; `release esp32` against 1,572,864 B, with the room left noted for `m6-mqtt-tls`
+- [ ] 7.3 `tools/check.sh` on the merged tree. Check: every job passes; `release esp32` against 1,572,864 B, with the room left noted in D12, for `m6-mqtt-tls`
 
 ## 8. Hardware, owner
 
-- [ ] 8.1 [L3] 4 MB dev board, from the development version of today with its French page: update from the Firmware page, offer of French, one press. Then a factory reset and a first setup from an Android phone. Check: French back after one press; after the reset the setup is in French
-- [ ] 8.2 [L3] Test charger: a language added during a charge with MQTT connected. Check: the charge does not change, MQTT back by itself, time of the cut noted here
+- [ ] 8.1 [L3] 4 MB dev board, from the development version of today with its French page: update from the Firmware page, offer of French, one press. Then a factory reset and a setup from an Android phone; then French removed, a second reset and a setup again. Check: French back after one press; the first setup in French; the second one in English, with French offered on the first page of the home address
+- [ ] 8.2 [L3] Test charger, controller connected, MQTT connected, no car: a language added. Check: RAPI errors, timeouts and missed heartbeats the same before and after the whole download; MQTT back by itself, time of the cut noted here. At the next real charge, a language asked for: refused with the text that says to try again after the charge
 
-## 9. After the first beta
+## 9. Two-line screen, in the first beta
 
-- [ ] 9.1 [L1] Screen: tables of `evse-core` made from the `lcd.*` keys of the translation files, eight languages, 16 columns, ASCII, as one `static` in flash (L11). Check: every state, cause and extreme value in the eight languages; each short word read again by a fresh agent beside the screen it stands for; no growth of `.data` in the map file
+- [ ] 9.1 [L1] Screen: tables of `evse-core` made by its `build.rs` from the `lcd.*` keys of the eight files, one `static` in flash, never a `match` on the language (D11, L11). Check: English and French word for word as before; every state, cause and extreme value in the eight languages, 16 columns, ASCII; each short word read again by a fresh agent beside the screen it stands for; no growth of `.data` in the map file of `release esp32`; size of the image noted in D12
 - [ ] 9.2 [L1] Language of the screen in `config` and the `display-text` resource, `openapi.yaml`. Check: records of earlier images read the same, `ja` refused, unknown value read as the controller
-- [ ] 9.3 [L1] Light and screen: the eight languages, the one proposed, the sentence for Chinese, Japanese and Korean. Check: its scenarios
+- [ ] 9.3 [L1] Light and screen: the eight languages, named by the browser, the one proposed, the sentence for Chinese, Japanese and Korean. Check: its scenarios; `tools/ui-size.sh origin/main`
 - [ ] 9.4 [L2] Screen in German and Spanish on the simulator, without a pack. Check: lines read from the simulator
-- [ ] 9.5 [L1] Installer route that takes a pack. Check: scenarios of "An installer can send a pack" and "An installer route takes a pack"; [L2] sent during a charge, body cut
-- [ ] 9.6 [L1] The browser as the way out. Check: its scenarios
-- [ ] 9.7 Code and safety review, both guides, `tools/check.sh`. Check: no open finding, every job passes
 
-## 10. End
+## 10. After the first beta: a charger without Internet
 
-- [ ] 10.1 Archive after `m6-github-update` and `m6-mqtt-tls`, with `README.md` in the same commit
+- [ ] 10.1 [L1] Installer route that takes a pack, its source in the description, its removal at the start of a unit without a password (D10). Check: scenarios of "An installer can send a pack", "An installer route takes a pack" and "A factory reset removes the packs of an installer"; [L2] sent during a charge, body cut, power cut in the middle of a reset
+- [ ] 10.2 [L1] The browser as the way out. Check: its scenarios
+- [ ] 10.3 Code and safety review, both guides, `tools/check.sh`. Check: no open finding, every job passes
+
+## 11. End
+
+- [ ] 11.1 Archive after `m6-github-update` and `m6-mqtt-tls`, with `README.md` in the same commit

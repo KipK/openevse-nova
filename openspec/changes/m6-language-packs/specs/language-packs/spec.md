@@ -64,7 +64,7 @@ Nova SHALL keep up to 3 packs of at most 28,608 B each, over restarts and update
 - **THEN** both are listed and served, and no sector was erased at boot
 
 ### Requirement: A language is replaced whole or not at all
-A pack SHALL be listed and served only once it is complete and its checksum is right, which SHALL be verified after it is written and at each start. The former pack of the same language SHALL stay until then.
+A pack SHALL be listed and served only once it is complete and its checksum is right, which SHALL be verified after it is written and at each start. The former pack of the same language SHALL stay until then. Additions SHALL use the free places in turn.
 
 #### Scenario: Power cut at any point
 - **WHEN** power is lost at any point while the pack of `fr` is replaced
@@ -73,6 +73,10 @@ A pack SHALL be listed and served only once it is complete and its checksum is r
 #### Scenario: Damaged pack
 - **WHEN** one byte of a stored pack is changed and Nova restarts
 - **THEN** that language is not listed, and the page is in English
+
+#### Scenario: Pack replaced while it is read
+- **WHEN** `fr` is replaced or removed while a page reads it
+- **THEN** the connection is cut before a byte of another pack is sent
 
 #### Scenario: Write that fails
 - **WHEN** a sector of a new pack cannot be written or does not read back the same
@@ -98,49 +102,72 @@ A page that runs in a language kept in another version than that of the image SH
 - **THEN** the response is 409 `image_not_confirmed`, and nothing is opened or erased
 
 ### Requirement: A language never holds up the charger
-Adding or removing a language SHALL be possible during a charge and SHALL NOT change a current, a pause, a mode or a command. A write or an erase SHALL start only when no setting, mode, meter, history or certificate write is due, one flash operation at a time.
+Adding, reading or removing a language SHALL NOT change a current, a pause, a mode or a command. A flash operation for a language SHALL be one sector erased, at most 1,024 B written or at most 2,048 B read, and SHALL start only when no setting, mode, meter, history or certificate write is due.
 
 #### Scenario: Off during a download
-- **WHEN** a user sets mode Off while a pack is being written
-- **THEN** the Off is stored within 1000 ms and the charge stops as usual
-
-#### Scenario: Off while the connection opens
-- **WHEN** a user sets mode Off while Nova verifies the site
-- **THEN** the Off is stored within 2000 ms
+- **WHEN** a user sets mode Off at any moment of a download
+- **THEN** the Off is stored before the next flash operation of the pack, within 2000 ms, and the charge stops as usual
 
 #### Scenario: Restart asked during a download
 - **WHEN** a restart or a factory reset is asked for while a pack is downloaded
 - **THEN** the download ends, its place is left free, and the restart follows its usual rules
 
-#### Scenario: Update asked during a download
-- **WHEN** an installer asks for an update of Nova while a pack is downloaded
-- **THEN** the response is 503 `busy` before the PIN is checked, no pause is taken, and the download goes on
-
 #### Scenario: Language asked during an update
 - **WHEN** a language is asked for while an update of Nova runs
 - **THEN** the response is 409 `update_in_progress` and the update goes on
 
-#### Scenario: Low memory
-- **WHEN** the connection would leave less than what a store of the settings needs to keep its speed
-- **THEN** the response is 503 `busy`, nothing is written, and MQTT comes back
+### Requirement: No download with MQTT during a charge
+While MQTT is enabled and a charge runs, a request to add a language SHALL be refused with 409 `charge_in_progress`, before the name of the site is looked up and again before the MQTT session ends. A charge that starts during the download SHALL end it with the same answer. Without MQTT, Nova SHALL accept a language at any time of a charge.
+
+#### Scenario: Charge running
+- **WHEN** MQTT is enabled, a car charges and `de` is asked for
+- **THEN** the response is 409 `charge_in_progress`, no name is looked up, and the MQTT session stays open
+
+#### Scenario: Overrun signal during a charge
+- **WHEN** languages are asked for again and again during a charge, and the overrun signal comes on over MQTT
+- **THEN** the signal lowers the charge in its usual time
+
+#### Scenario: Charge that starts during the download
+- **WHEN** MQTT is enabled and a charge starts while a pack is downloaded
+- **THEN** the download ends within 2000 ms with 409 `charge_in_progress`, its place is left free, and MQTT starts to connect within 2000 ms of that end
+
+#### Scenario: MQTT disabled
+- **WHEN** MQTT is disabled, a car charges and `de` is asked for
+- **THEN** the pack is stored and the charge does not change
 
 ### Requirement: MQTT leaves for the time of a download
-The MQTT session, encrypted or not, SHALL end before the connection to the site opens, and a new attempt SHALL start within 2000 ms of the end of the download if the station has an address. It SHALL NOT end when the download is refused, or when the name of the site is not found.
+The MQTT session, encrypted or not, SHALL end before the connection to the site opens, with the state `yielded`. The download SHALL end within 30 s of that moment, but for a flash operation under way, and a new MQTT attempt SHALL start within 2000 ms of its end if the station has an address. The session SHALL NOT end for a request refused at the admission, nor when the name of the site is not found.
 
 #### Scenario: Meter values by MQTT
-- **WHEN** load shedding follows a meter over MQTT and a download takes 30 s
+- **WHEN** load shedding follows a meter over MQTT, no charge runs and a download takes 30 s
 - **THEN** the last value ages, the usual rule for old values applies, and no value is taken as new
 
 #### Scenario: House without Internet
 - **WHEN** a language is asked for and the name of the site cannot be found
 - **THEN** the response is 502 `download_failed` with the reason `dns`, and the MQTT session stayed open
 
+#### Scenario: Low memory
+- **WHEN** the free heap and what MQTT holds cannot cover the download beside what a store of the settings needs to keep its speed
+- **THEN** the response is 503 `busy`, and the MQTT session stayed open
+
+#### Scenario: Memory taken meanwhile
+- **WHEN** the memory was there at the admission and is missing once the MQTT session has ended
+- **THEN** the response is 503 `busy`, nothing is written, MQTT comes back, and the request counts among the 10 of the hour
+
+#### Scenario: Command sent during the cut
+- **WHEN** no charge runs, and the overrun signal and a mode Off are sent over MQTT during the download, then again once MQTT is back
+- **THEN** Nova acts on the second ones
+
 ### Requirement: Downloads are bounded
-Nova SHALL contact the site for at most 10 languages per hour, all clients together, and SHALL refuse the next ones with 409 `too_soon` and the seconds left.
+Nova SHALL admit at most 10 requests to add a language per hour, all clients together, and SHALL refuse the next ones with 409 `too_soon` and the seconds left. A request SHALL count from its admission, before the name of the site is looked up, whatever its end; one refused at the admission SHALL NOT count.
 
 #### Scenario: Loop on the network
 - **WHEN** a client adds and removes a language without pause
 - **THEN** the eleventh addition within the hour gets 409 `too_soon`, no connection is opened and no sector is erased
+
+#### Scenario: Names that fail
+- **WHEN** ten admitted requests ended because the name of the site was not found
+- **THEN** the eleventh within the hour gets 409 `too_soon` without a lookup
 
 ### Requirement: Packs stay in their own sectors
 Packs SHALL use only sectors 2 to 29 of the data partition, counted from 0. When the partition is missing, too small or overlaps another one, Nova SHALL answer 503 `storage_error` and work in English.
@@ -153,8 +180,8 @@ Packs SHALL use only sectors 2 to 29 of the data partition, counted from 0. When
 - **WHEN** the partition holds a file system of the original firmware
 - **THEN** no language is listed, and the first one is added after an erase of its own place only
 
-### Requirement: A factory reset keeps the languages
-A factory reset SHALL leave the packs in place.
+### Requirement: A factory reset keeps the languages of the site
+A factory reset SHALL leave the packs downloaded from the site in place. Nova SHALL keep with each pack whether it came from the site or from an installer, and SHALL NOT list a pack whose origin it does not know.
 
 #### Scenario: Setup after a reset
 - **WHEN** a charger with `fr` kept is reset to factory settings and a phone in French opens its page
@@ -171,6 +198,17 @@ The project check SHALL fail when a language file has a key that English does no
 - **WHEN** `v1.0.0-beta.1` is asked for on a commit where a text is missing in Korean
 - **THEN** nothing is built, no tag exists, and the same version can be asked for again
 
+### Requirement: A text that changes its meaning changes its key
+The project check SHALL fail when an English text differs from that of the same key in the highest version tag, unless the change is listed with its new text as one that leaves the translations right. It SHALL fail when it cannot read the version tags.
+
+#### Scenario: Text changed under the same key
+- **WHEN** a text says "Maximum per phase" in the last version and "Maximum for the house" on `main` under the same key
+- **THEN** the check fails and names the key
+
+#### Scenario: Typing error corrected
+- **WHEN** the key is listed with the corrected text
+- **THEN** the check passes, and fails again if that text changes once more
+
 ### Requirement: An installer can send a pack
 With an installer session, Nova SHALL accept a pack in the body of a request, without a connection to the site, without the time and without ending MQTT. It SHALL give it the version of the image that runs. A pack that is larger than 28,608 B SHALL be refused with 413 `body_too_large`, and one that does not start as gzip data with 400 `invalid_body`, before any erase.
 
@@ -185,3 +223,10 @@ With an installer session, Nova SHALL accept a pack in the body of a request, wi
 #### Scenario: Body that stops
 - **WHEN** the connection is cut in the middle of the body
 - **THEN** the former pack is still served and the place is free
+
+### Requirement: A factory reset removes the packs of an installer
+After a factory reset, Nova SHALL neither list nor serve a pack sent by an installer, also when power was lost during the reset.
+
+#### Scenario: Pack of a former owner
+- **WHEN** `it` was sent by an installer, `fr` came from the site, and the charger is reset to factory settings
+- **THEN** after the restart only `fr` is listed, and `it` does not come back once the unit has a new password

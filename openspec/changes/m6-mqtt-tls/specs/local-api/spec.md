@@ -48,7 +48,7 @@ A PUT or DELETE of the broker certificate SHALL be refused, changing nothing, wi
 ## MODIFIED Requirements
 
 ### Requirement: MQTT status names its connection state and last error
-The `status` of the installer MQTT resource SHALL give the connection state as one of `disabled`, `waiting_network`, `connecting`, `connected`, `backoff` or `yielded` (a firmware upload ended the session), and the last error as one of `dns`, `tcp`, `timeout`, `refused_auth`, `refused`, `protocol`, `no_memory`, `tls_certificate`, `tls_handshake` or `clock_not_set`.
+The `status` of the installer MQTT resource SHALL give the connection state as one of `disabled`, `waiting_network`, `connecting`, `connected`, `backoff` or `yielded` (a firmware upload or the download of a language ended the session), and the last error as one of `dns`, `tcp`, `timeout`, `refused_auth`, `refused`, `protocol`, `no_memory`, `tls_certificate`, `tls_handshake` or `clock_not_set`.
 
 #### Scenario: Status during an upload
 - **WHEN** an installer session reads the MQTT resource while a firmware upload runs

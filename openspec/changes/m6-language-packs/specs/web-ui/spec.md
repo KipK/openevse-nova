@@ -19,8 +19,15 @@ The page SHALL use the language that this browser chose, else the browser's own 
 - **WHEN** a text of a pack holds `<b>`
 - **THEN** the page shows these characters and creates no element
 
+### Requirement: A translation has the values of the English text
+The page SHALL show the English text in the place of a text of a pack whose placeholders are not the same.
+
+#### Scenario: Placeholder of a former version
+- **WHEN** the pack has `Max {amps} A` for a text that holds `{current}` in English
+- **THEN** the English text is shown, with its value
+
 ### Requirement: The page offers the language of the browser
-Outside the setup, when the language that this browser chose, else its own, is one of the ten and Nova does not keep it, the page SHALL show two buttons above its content, the name of that language and `English`. The first one SHALL add the language and change the page to it; the second one SHALL store English, and the offer SHALL NOT come back in this browser. The rule that Charge fits without scrolling SHALL NOT count this offer.
+When the language that this browser chose, else its own, is one of the ten and Nova does not keep it, the page SHALL show two buttons above its content, the name of that language and `English`. The first one SHALL add the language and change the page to it; the second one SHALL store English, and the offer SHALL NOT come back in this browser. The rule that Charge fits without scrolling SHALL NOT count this offer.
 
 #### Scenario: Update from an image that had French inside
 - **WHEN** Nova is updated to an image without French and a browser in French opens the page
@@ -34,12 +41,31 @@ Outside the setup, when the language that this browser chose, else its own, is o
 - **WHEN** this browser chose `de` and `de` was removed from another phone
 - **THEN** the next start is in English, with the offer of German
 
-#### Scenario: During the setup
-- **WHEN** a phone in French goes through the first setup of a charger without any language
-- **THEN** no offer is shown, and the first page opened after the restart shows it
+### Requirement: The offer comes once Nova is on the home network
+The page SHALL make the offer of a language as soon as it is open while Nova is connected to the home network and its own access point is off, before anything else that the page asks, a step of the setup included. Before that it SHALL make none. The offer, a download under way and its failure SHALL hold back no step and no page.
+
+#### Scenario: First setup
+- **WHEN** a phone in French goes through the first setup of a charger without any language, up to the end page
+- **THEN** every step is in English without an offer, and the first page opened at the home address after the restart has `Français` and `English` on top
+
+#### Scenario: Step continued on the home network
+- **WHEN** Nova is on the home network and the page asks to set the electrical installation again
+- **THEN** the offer is above that step, and the step can be done without answering it
+
+#### Scenario: Home network without Internet
+- **WHEN** the charger joined a Wi-Fi without Internet and the user presses `Français`
+- **THEN** the page shows that it tries, says within 75 s that the charger cannot reach Internet, and every page works in English meanwhile and after
+
+#### Scenario: Phone still on another network
+- **WHEN** Nova restarts at the end of the setup and the phone does not return to the home Wi-Fi
+- **THEN** the end page shows the home address and the `.local` name after 60 s, says nothing of the language, and the first page opened there later has the offer
+
+#### Scenario: Charger on its own network
+- **WHEN** the Wi-Fi step was skipped and a page in French is opened through the access point
+- **THEN** the page is in English without an offer
 
 ### Requirement: Languages are added from Settings
-Settings SHALL list English and the ten languages, each named in its own language. Choosing one that is not kept SHALL say that the charger downloads it, then change the page to it without a reload. With three kept, the page SHALL ask which one to remove, and only then. No password SHALL be asked for these actions.
+Settings SHALL list English and the ten languages, each named in its own language. Choosing one that is not kept SHALL say that the charger downloads it, then change the page to it without a reload. Each language kept SHALL have a button that removes it. With three kept, the page SHALL ask to remove one first. No password SHALL be asked for these actions.
 
 #### Scenario: German added
 - **WHEN** the user picks "Deutsch" and the charger stores it
@@ -47,7 +73,15 @@ Settings SHALL list English and the ten languages, each named in its own languag
 
 #### Scenario: Three kept
 - **WHEN** `fr`, `de` and `it` are kept and the user picks "Español"
-- **THEN** the page shows one button for each of the three, and adds Spanish once one is removed
+- **THEN** the page says to remove one first, and Spanish can be added once one is removed
+
+#### Scenario: One language kept
+- **WHEN** only `fr` is kept and the user removes it while the page is in French
+- **THEN** the page goes to English
+
+#### Scenario: Charge running with MQTT
+- **WHEN** the charger answers `charge_in_progress` to an addition
+- **THEN** the page says to try again after the charge, and does not ask again by itself
 
 #### Scenario: Charger just started
 - **WHEN** the charger answers `clock_not_set`, `image_not_confirmed` or `busy` to an addition
