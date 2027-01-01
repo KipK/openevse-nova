@@ -65,13 +65,13 @@ over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account
   nothing of the hardware or the network, so thousands of situations are replayed on a PC in seconds, and the very same
   code then runs in the charger. On all but the oldest ESP32 chips it has a processor core of its own, away from the
   web page and the network.
-- **Memory is planned, not hoped for.** Tasks and their stacks are sized when the firmware is built, and the build fails
+- **Memory is planned in advance.** Tasks and their stacks are sized when the firmware is built, and the build fails
   if the stack or the image no longer fits. When memory runs short, the web page or an update is told to try again; the
   charge goes on.
 - **Whole families of crashes are gone.** Apart from a few marked lines that touch the hardware, Rust refuses to build
-  a program that uses freed memory, or in which two tasks change the same data at once. Writing past the end of a buffer stops the program
-  instead of silently corrupting something else. Nova then restarts by itself, and the controller protects the charge
-  meanwhile.
+  a program that uses freed memory, or in which two tasks change the same data at once. Writing past the end of a
+  buffer stops the program instead of silently corrupting something else. Nova then restarts by itself, and the
+  controller protects the charge meanwhile.
 
 Espressif's Wi-Fi driver is still C, and some bugs are possible in any language.
 **[The details, and the limits](#why-bare-metal-async-rust)**
