@@ -381,6 +381,47 @@ impl Live {
     pub fn number(&self) -> u32 {
         self.number
     }
+
+    /// The next sector, written and read back; the block comes back either way, unless
+    /// the `config` task lost it (then `None` and an error).
+    pub async fn sector(
+        &self,
+        total_bytes: u32,
+        offset: u32,
+        len: u32,
+        block: Block,
+    ) -> (Option<Block>, Result<(), ApiError>) {
+        let request = ToConfig::Sector {
+            upload: self.number,
+            total_bytes,
+            offset,
+            len,
+            block,
+        };
+        match self.mailbox.ask(request).await {
+            ToHttp::Sector { block, result, .. } => (block, result),
+            ToHttp::Switch { .. } => (None, Err(ApiError::StorageError)),
+        }
+    }
+
+    /// The switch, run by the `config` task to its outcome (module doc).
+    pub async fn switch(
+        &self,
+        admitted: Upload<'static>,
+        resume: ResumeToken,
+        vehicle_check: bool,
+    ) -> Result<Held, ApiError> {
+        let request = ToConfig::Switch {
+            upload: self.number,
+            admitted,
+            resume,
+            vehicle_check,
+        };
+        match self.mailbox.ask(request).await {
+            ToHttp::Switch { result, .. } => result,
+            ToHttp::Sector { .. } => Err(ApiError::StorageError),
+        }
+    }
 }
 
 impl Drop for Live {
@@ -421,49 +462,6 @@ impl Mailbox {
     /// time, so any older one went away) and not dropped yet.
     fn live(&self, upload: u32) -> bool {
         upload == self.uploads.get() && upload != self.ended.get()
-    }
-
-    /// The upload's next sector, written and read back; the block comes back either way, unless
-    /// the `config` task lost it (then `None` and an error).
-    pub async fn sector(
-        &self,
-        upload: u32,
-        total_bytes: u32,
-        offset: u32,
-        len: u32,
-        block: Block,
-    ) -> (Option<Block>, Result<(), ApiError>) {
-        let request = ToConfig::Sector {
-            upload,
-            total_bytes,
-            offset,
-            len,
-            block,
-        };
-        match self.ask(request).await {
-            ToHttp::Sector { block, result, .. } => (block, result),
-            ToHttp::Switch { .. } => (None, Err(ApiError::StorageError)),
-        }
-    }
-
-    /// The switch, run by the `config` task to its outcome (module doc).
-    pub async fn switch(
-        &self,
-        upload: u32,
-        admitted: Upload<'static>,
-        resume: ResumeToken,
-        vehicle_check: bool,
-    ) -> Result<Held, ApiError> {
-        let request = ToConfig::Switch {
-            upload,
-            admitted,
-            resume,
-            vehicle_check,
-        };
-        match self.ask(request).await {
-            ToHttp::Switch { result, .. } => result,
-            ToHttp::Sector { .. } => Err(ApiError::StorageError),
-        }
     }
 
     /// Sends `request` and waits for the reply to its upload.

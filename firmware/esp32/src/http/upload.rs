@@ -59,7 +59,7 @@ use super::{Api, UNUSABLE, Wanted, error_reply};
 use crate::assets::{self, Payload};
 use crate::auth::with_auth;
 use crate::mqtt::{self, ResumeToken};
-use crate::ota::{self, Block, ProgressShown};
+use crate::ota::{self, Block, Live, ProgressShown};
 use crate::reset_path::Held;
 use crate::shared::{CORE1_WAKE, SLOTS, SNAPSHOT, status_reading};
 
@@ -155,13 +155,22 @@ pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
     response_writer: W,
 ) -> Result<ResponseSent, W::Error> {
     let mut buf = [0u8; ACCEPTED_BUF];
-    let (reply, held) = match receive(api, &parts, &mut body, &mut buf).await {
-        Ok(accepted) => accepted,
-        Err(e) => {
-            info!("ota: upload refused ({} {})", e.status(), e.code());
-            (error_reply(e, &mut buf), Held::none())
-        }
-    };
+    let result = receive(api, &parts, &mut body, &mut buf).await;
+    answer(api, body, response_writer, result, &mut buf).await
+}
+
+/// Writes the end of an update: its 202, rendered in `buf`, or the refusal.
+async fn answer<R: Read, W: ResponseWriter<Error = R::Error>>(
+    api: Api,
+    body: RequestBodyConnection<'_, R>,
+    response_writer: W,
+    result: Result<(Reply, Held), ApiError>,
+    buf: &mut [u8],
+) -> Result<ResponseSent, W::Error> {
+    let (reply, held) = result.unwrap_or_else(|e| {
+        info!("ota: upload refused ({} {})", e.status(), e.code());
+        (error_reply(e, buf), Held::none())
+    });
     // Every answer of this route ends the connection (module doc); after a 202 the unit restarts.
     api.conn.close_after_response();
     let len = reply.len.min(buf.len());
@@ -202,7 +211,7 @@ pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
     sent
 }
 
-/// Admission, PIN, body and switch; the 202 rendered into `buf` with its restart token.
+/// Admission, body and switch; the 202 rendered into `buf` with its restart token.
 async fn receive<R: Read>(
     api: Api,
     parts: &RequestParts<'_>,
@@ -212,14 +221,11 @@ async fn receive<R: Read>(
     let wanted = Wanted::of(parts.headers());
     let content_length = if wanted.framing_is_bad() {
         ContentLength::Malformed
+    } else if wanted.content_length.value.is_none() {
+        ContentLength::Absent
     } else {
-        match wanted.content_length.get(None) {
-            None => ContentLength::Absent,
-            Some(v) => core::str::from_utf8(v)
-                .ok()
-                .and_then(|s| s.parse::<u64>().ok())
-                .map_or(ContentLength::Malformed, ContentLength::Bytes),
-        }
+        // The very length that picoserve reads up to: the framing is good.
+        ContentLength::Bytes(body.content_length() as u64)
     };
     let request = fw::Request {
         method: parts.method().as_bytes(),
@@ -232,7 +238,6 @@ async fn receive<R: Read>(
         installer_pin: wanted.installer_pin.get(Some(UNUSABLE)),
         content_length,
     };
-    let mailbox = api.shared.ota;
     // The snapshot and the unit that borrows it end with this block: neither is kept across the
     // `.await`s below.
     let (check, admitted) = {
@@ -246,11 +251,58 @@ async fn receive<R: Read>(
             charger: view(&snapshot),
             slots: &SLOTS,
             hub: api.shared.hub,
-            latch: mailbox.latch(),
+            latch: api.shared.ota.latch(),
         };
         api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??
     };
 
+    let ready = ready(api, check, admitted).await?;
+    let total = ready.upload.fits(body.content_length() as u64)?;
+    // In a block: the image and its parser end before the switch.
+    let written = {
+        // No `.await` since the MQTT session was seen holding nothing.
+        let mut image = Image::new(&ready)?;
+        image.announce(total, &ready);
+        let mut reader = body.body().reader().with_different_timeout(TOTAL_TIMEOUT);
+        while !image.complete() {
+            let n = match with_timeout(IDLE_TIMEOUT, reader.read(image.room()?)).await {
+                Ok(Ok(n)) if n > 0 => n,
+                // The peer closed, stalled 10 s, or the 300 s ran out: nothing is switched.
+                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
+                    info!(
+                        "ota: upload {}: the body stopped at {} of {total} B",
+                        ready.live.number(),
+                        image.received
+                    );
+                    return Err(ApiError::InvalidBody);
+                }
+            };
+            image.got(n, &ready).await?;
+        }
+        image.written()?
+    };
+    switch(ready, written, buf).await
+}
+
+/// An admitted update that may write: what it holds until its end. Declared before what uses it, so
+/// that the hold and MQTT's token drop last, on an error too.
+struct Ready {
+    /// MQTT stays away while this lives.
+    resume: ResumeToken,
+    /// The hold, the update latch and the hub slot.
+    upload: fw::Upload<'static>,
+    live: Live,
+    /// The heap to leave free: the held reserve if the pause is proven, else the full one.
+    reserve: usize,
+}
+
+/// The step-up PIN, the hold and its proof, then the memory of the MQTT session (module doc). Returns
+/// with no `.await` after that memory was seen free: the caller takes its own in the same step.
+async fn ready(
+    api: Api,
+    check: UploadCheck,
+    admitted: fw::Held<'static>,
+) -> Result<Ready, ApiError> {
     let proof: UploadProof = match check {
         // The page was open at admission: an upload that began goes on (`m3-settings-by-subject`
         // D6), with no PIN to hash.
@@ -274,7 +326,7 @@ async fn receive<R: Read>(
     // and `matched`, which checks the charge again on the latest snapshot and raises the hold.
     // The number is dropped with this future, however it ends: the `config` task then frees what
     // is left. `next_upload` never returns 0.
-    let live = mailbox.next_upload();
+    let live = api.shared.ota.next_upload();
     let number = live.number();
     let upload = {
         let snapshot = latest();
@@ -282,12 +334,6 @@ async fn receive<R: Read>(
     };
     // Core 1 applies the hold at once, not at its next deadline.
     CORE1_WAKE.signal(());
-    let ContentLength::Bytes(length) = content_length else {
-        // Not reachable: the admission took a length only.
-        return Err(ApiError::LengthRequired);
-    };
-    let total = upload.fits(length)?;
-    let target = upload.target();
     // Design D7: with the proof the held reserve, else the full one. A foreign-confirmed upload
     // took no hold: nothing to prove, the full reserve.
     let proven = !upload.foreign_confirmed() && wait_for_proof(number).await;
@@ -300,87 +346,166 @@ async fn receive<R: Read>(
             "hold not proven, full heap reserve"
         },
     );
-    // Design D9: after the proof wait. Dropped on every return below; moved into the switch
-    // request at the end.
+    // Design D9: after the proof wait.
     let resume = mqtt_yield().await?;
-    // No `.await` since the session was seen holding nothing: the safety check on the real heap.
-    let block = Block::take(reserve).ok_or(ApiError::Busy)?;
-    let progress = ProgressShown::new(number, total);
+    Ok(Ready {
+        resume,
+        upload,
+        live,
+        reserve,
+    })
+}
 
-    let revision = esp_hal::efuse::chip_revision();
-    let mut parser = ImageParser::new(
-        ChipTarget {
+/// The image being received, one sector of it in RAM.
+struct Image {
+    /// Away while the `config` task writes the sector.
+    block: Option<Block>,
+    announced: Option<Announced>,
+    received: u32,
+    /// How much of the sector is in `block`, and its place in the flash.
+    filled: usize,
+    offset: u32,
+    identified: bool,
+}
+
+/// What needs the size of the image.
+struct Announced {
+    total: u32,
+    parser: ImageParser,
+    progress: ProgressShown,
+}
+
+impl Image {
+    /// Takes the work block, the check on the real heap included.
+    fn new(ready: &Ready) -> Result<Image, ApiError> {
+        Ok(Image {
+            block: Some(Block::take(ready.reserve).ok_or(ApiError::Busy)?),
+            announced: None,
+            received: 0,
+            filled: 0,
+            offset: ready.upload.target().offset,
+            identified: false,
+        })
+    }
+
+    /// The size of the image, before the first [`Self::got`].
+    fn announce(&mut self, total: u32, ready: &Ready) {
+        let revision = esp_hal::efuse::chip_revision();
+        let target = ChipTarget {
             chip_id: CHIP_ID,
             revision_full: u16::from(revision.major) * 100 + u16::from(revision.minor),
-        },
-        total,
-    );
-    let mut reader = body.body().reader().with_different_timeout(TOTAL_TIMEOUT);
-    let mut block = Some(block);
-    let mut identified = false;
-    let mut received = 0u32;
-    let mut filled = 0usize;
-    let mut offset = target.offset;
-    while received < total {
-        let Some(b) = block.as_mut() else {
+        };
+        self.announced = Some(Announced {
+            total,
+            parser: ImageParser::new(target, total),
+            progress: ProgressShown::new(ready.live.number(), total),
+        });
+    }
+
+    fn complete(&self) -> bool {
+        self.announced
+            .as_ref()
+            .is_some_and(|image| self.received >= image.total)
+    }
+
+    /// Where the next bytes go: what is left of the sector, or of the image.
+    fn room(&mut self) -> Result<&mut [u8], ApiError> {
+        let left = self
+            .announced
+            .as_ref()
+            .and_then(|image| usize::try_from(image.total - self.received).ok())
+            .unwrap_or(SECTOR);
+        let end = SECTOR.min(self.filled.saturating_add(left));
+        self.block
+            .as_mut()
+            .and_then(|block| block.sector_mut().get_mut(self.filled..end))
+            .ok_or(ApiError::StorageError)
+    }
+
+    /// `n` more bytes are in [`Self::room`]. They are checked, and a sector that is full, or the last
+    /// one, goes to the flash.
+    async fn got(&mut self, n: usize, ready: &Ready) -> Result<(), ApiError> {
+        let (Some(mut block), Some(image)) = (self.block.take(), self.announced.as_mut()) else {
             return Err(ApiError::StorageError);
         };
-        let left = usize::try_from(total - received).unwrap_or(usize::MAX);
-        let end = SECTOR.min(filled.saturating_add(left));
-        let Some(room) = b.sector_mut().get_mut(filled..end) else {
-            return Err(ApiError::StorageError);
-        };
-        let n = match with_timeout(IDLE_TIMEOUT, reader.read(room)).await {
-            Ok(Ok(n)) if n > 0 => n,
-            // The peer closed, stalled 10 s, or the 300 s ran out: nothing is switched.
-            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
-                info!("ota: upload {number}: the body stopped at {received} of {total} B");
-                return Err(ApiError::InvalidBody);
-            }
-        };
-        let fresh = room.get(..n).unwrap_or(&[]);
-        parser.feed(fresh).map_err(invalid_image)?;
-        filled += n;
-        received = received.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
-        progress.received(received);
+        let end = self.filled.saturating_add(n);
+        let fresh = block.sector_mut().get(self.filled..end).unwrap_or(&[]);
+        image.parser.feed(fresh).map_err(invalid_image)?;
+        self.filled = end;
+        self.received = self
+            .received
+            .saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+        image.progress.received(self.received);
         // The parser knows the descriptor by byte 112 or has refused the image (nvs-map
         // proptest), so this runs before the first sector goes out at byte 4096 or at the end.
-        if !identified && let Some(d) = parser.descriptor() {
-            identify(d, &upload)?;
-            identified = true;
+        if !self.identified
+            && let Some(d) = image.parser.descriptor()
+        {
+            identify(d, &ready.upload)?;
+            self.identified = true;
         }
-        if filled == SECTOR || received >= total {
-            if received >= total {
-                // The image's verdict before its last sector is written.
-                parser.finish().map_err(invalid_image)?;
-            }
-            let Some(full) = block.take() else {
-                return Err(ApiError::StorageError);
-            };
-            let len = u32::try_from(filled).unwrap_or(u32::MAX);
-            let (back, result) = mailbox.sector(number, total, offset, len, full).await;
-            block = back;
-            result?;
-            offset = offset.saturating_add(len);
-            filled = 0;
+        let last = self.received >= image.total;
+        if last {
+            // The image's verdict before its last sector is written.
+            image.parser.finish().map_err(invalid_image)?;
+        } else if self.filled < SECTOR {
+            self.block = Some(block);
+            return Ok(());
         }
+        let len = u32::try_from(self.filled).unwrap_or(u32::MAX);
+        let (back, result) = ready
+            .live
+            .sector(image.total, self.offset, len, block)
+            .await;
+        self.block = back;
+        result?;
+        self.offset = self.offset.saturating_add(len);
+        self.filled = 0;
+        Ok(())
     }
-    // The work block goes back to the heap before the switch.
-    drop(block);
-    // The verdict again (`finish` only reads), for its descriptor; an empty body
-    // (`Content-Length: 0`) never entered the loop and gets its verdict here: `length`.
-    let descriptor = parser.finish().map_err(invalid_image)?.descriptor;
+
+    /// The verdict, once every sector is in the slot. The work block goes back to the heap.
+    fn written(self) -> Result<Written, ApiError> {
+        let Some(image) = self.announced else {
+            return Err(ApiError::StorageError);
+        };
+        // Again (`finish` only reads), for its descriptor. An empty image never came to `got` and
+        // has its verdict here: `length`.
+        let verified = image.parser.finish().map_err(invalid_image)?;
+        Ok(Written {
+            descriptor: verified.descriptor,
+            progress: image.progress,
+        })
+    }
+}
+
+/// A whole and valid image in the slot, not switched to yet.
+struct Written {
+    descriptor: AppDescriptor,
+    progress: ProgressShown,
+}
+
+/// The switch, then the 202 rendered into `buf` with its restart token.
+async fn switch(ready: Ready, written: Written, buf: &mut [u8]) -> Result<(Reply, Held), ApiError> {
+    let Written {
+        descriptor,
+        progress,
+    } = written;
     let foreign = !descriptor.is_nova();
     // The no-vehicle final check also runs for a Nova image sent with `confirm=foreign-image`:
     // that upload took no hold (design D3).
-    let vehicle_check = foreign || upload.foreign_confirmed();
-    let held = mailbox
-        .switch(number, upload, resume, vehicle_check)
+    let vehicle_check = foreign || ready.upload.foreign_confirmed();
+    let held = ready
+        .live
+        .switch(ready.upload, ready.resume, vehicle_check)
         .await?;
     drop(progress);
     let project = printable(descriptor.project());
     let version = printable(descriptor.version());
-    info!("ota: upload {number} switched to {project} {version}");
+    info!(
+        "ota: upload {} switched to {project} {version}",
+        ready.live.number()
+    );
     let reply = render_accepted(&project, &version, foreign, buf).map_err(|_| ApiError::Busy)?;
     Ok((reply, held))
 }
