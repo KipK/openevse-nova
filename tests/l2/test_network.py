@@ -50,6 +50,7 @@ OWNER_WIFI_PSK = "owner-net-psk-1"
 ESP_EMU_PSK = "mypassword"  # esp-emu's own public fixture
 AP_UP = re.compile(r"wifi: access point '([^']+)' up \(WPA2\)")
 JOINED = "wifi: AP client joined"
+STATION_LEASE = "net: station address 10.0.2."
 FW_LINE = re.compile(r"^\s*(\d+) (INFO|WARN|ERROR)\s+(\S+): (.*)$")
 
 
@@ -87,15 +88,16 @@ def workdir() -> Path:
     return base
 
 
-def _run(chip: str, flash: Path, log: Path, ap_password: str | None, *, timeout_s: int, exit_on: str | None,
-         save_state: bool = False) -> str:
-    """One esp-emu run; `ap_password` is what the emulated station uses to join the firmware's own AP."""
+def _run(chip: str, flash: Path, log: Path, ap_password: str | None, *, timeout_s: int,
+         exit_on: str | None = None, until: tuple[str, ...] = (), save_state: bool = False) -> str:
+    """One esp-emu run; `ap_password` is what the emulated station uses to join the firmware's own AP. `exit_on` and
+    `until`: see `nvs_support.boot`."""
     extra = ["--timeout", f"{timeout_s}s"]
     if exit_on:
         extra += ["--exit-on", exit_on]
     if ap_password is not None:
         extra += ["--wifi-fw-ap-password", ap_password]
-    return boot(chip, flash, log, *extra, save_state=save_state)
+    return boot(chip, flash, log, *extra, until=until, save_state=save_state)
 
 
 # esp-emu's own notice (e.g. `[INFO  cli::run] Exit-on string '...' found in output`) can land on the end of an unfinished
@@ -217,7 +219,7 @@ def test_scenario_owners_network_gone(image, chip, workdir):
     appear late. Whether an attempt drops a real client (the channel move) is L3, task 9.2."""
     nvs = nova_nvs_image(workdir, "gone", ["--wifi-ssid", "no-such-net"], secrets={"wifi_psk": OWNER_WIFI_PSK})
     flash = copy_with_nvs(image, workdir, "gone", nvs)
-    text = _run(chip, flash, workdir / "gone.log", DEFAULT_AP_PSK, timeout_s=135, exit_on=None)
+    text = _run(chip, flash, workdir / "gone.log", DEFAULT_AP_PSK, timeout_s=135)
     lines = _lines(text)
     assert "wifi: station network stored: true, AP password is the default: true" in text
 
@@ -256,7 +258,7 @@ def test_scenario_station_joins_the_emulated_access_point_from_the_nvs_fixture(i
     esp-emu's access point and gets a lease; with a station up there is no provisioning access point."""
     nvs = nova_nvs_image(workdir, "l2", ["--fixture", "l2"])
     flash = copy_with_nvs(image, workdir, "l2", nvs)
-    text = _run(chip, flash, workdir / "l2.log", None, timeout_s=40, exit_on="net: station address 10.0.2.")
+    text = _run(chip, flash, workdir / "l2.log", None, timeout_s=40, until=(STATION_LEASE,))
     assert "wifi: station network stored: true, AP password is the default: true" in text
     assert _first_ms(text, "wifi: station connected") <= _first_ms(text, "net: station address 10.0.2.")
     assert re.search(r"net: station address 10\.0\.2\.\d+", text)
@@ -269,7 +271,6 @@ def test_scenario_station_joins_the_emulated_access_point_from_the_nvs_fixture(i
 # esp-emu's own trace of each frame the radio sends, and its DHCP server's reply (host log lines, not firmware).
 TX_FRAME = re.compile(r"WiFi TX DMA: .* len=(\d+) ")
 DHCP_REPLY = "user-net: DHCP reply"
-STATION_LEASE = "net: station address 10.0.2."
 
 
 def _dhcp_frame_lengths(text: str) -> list[int]:
@@ -304,7 +305,7 @@ def test_scenario_hostname_sent_in_the_lease_request(image, chip, workdir, monke
         # The traces of esp-emu cut the lines of the unit anywhere: its own text is what is left without them.
         unit = re.sub(r"\[(?:TRACE|DEBUG|INFO) [\w: ]+\] [^\n]*\n", "", text)
         assert f"net: DHCP hostname (option 12) {name}" in unit
-        assert re.search(r"net: station address 10\.0\.2\.\d+", unit), "no lease"
+        assert STATION_LEASE in unit, "no lease"  # the run ends on these words: the last digits can be missing
         frames = _dhcp_frame_lengths(text)
         assert len(frames) >= 2, f"no DISCOVER and REQUEST before the DHCP replies: {frames}"
         lengths[name] = frames[:2]
@@ -342,7 +343,7 @@ def test_scenario_password_stays_private(image, chip, workdir):
     nvs = nova_nvs_image(workdir, "private", ["--wifi-ssid", "no-such-net"],
                          secrets={"wifi_psk": OWNER_WIFI_PSK, "ap_psk": CUSTOM_AP_PSK})
     flash = copy_with_nvs(image, workdir, "private", nvs)
-    text = _run(chip, flash, workdir / "private.log", None, timeout_s=25, exit_on=None)
+    text = _run(chip, flash, workdir / "private.log", None, timeout_s=25)
     assert "wifi: station connecting" in text, "the run must have exercised the station path"
     logs = [p.read_text(errors="replace") for p in workdir.glob("*.log")]
     assert len(logs) >= 1
@@ -435,7 +436,8 @@ def test_scenario_name_lookup_responder_starts_after_the_address(image, chip, wo
     check is on the address and not on the order of the log lines). Which datagrams it answers is
     `test_scenario_name_lookup`; resolution on a real LAN is L3 (tasks 9.2, 9.5)."""
     flash = copy_with_nvs(image, workdir, "mdns-start", _mdns_nvs(workdir))
-    text = _run(chip, flash, workdir / "mdns-start.log", None, timeout_s=40, exit_on="net: station address 10.0.2.")
+    text = _run(chip, flash, workdir / "mdns-start.log", None, timeout_s=40,
+                until=(STATION_LEASE, "mdns: announcing"))
     address = re.search(r"net: station address (10\.0\.2\.\d+)", text)
     assert address, "no station address"
     announce = re.search(rf"mdns: announcing {MDNS_HOSTNAME}\.local at (\S+)", text)
@@ -446,11 +448,11 @@ def test_scenario_name_lookup_responder_starts_after_the_address(image, chip, wo
 
     # No station address: the provisioning access point only (no SSID), and a network that is not there.
     fresh = copy_with_nvs(image, workdir, "mdns-ap", b"\xFF" * nv.nvs_row()[1])
-    text = _run(chip, fresh, workdir / "mdns-ap.log", None, timeout_s=15, exit_on=None)
+    text = _run(chip, fresh, workdir / "mdns-ap.log", None, timeout_s=15)
     assert AP_UP.search(text) and "mdns: announcing" not in text
     nvs = nova_nvs_image(workdir, "mdns-gone", ["--wifi-ssid", "no-such-net", "--hostname", MDNS_HOSTNAME])
     gone = copy_with_nvs(image, workdir, "mdns-gone", nvs)
-    text = _run(chip, gone, workdir / "mdns-gone.log", None, timeout_s=20, exit_on=None)
+    text = _run(chip, gone, workdir / "mdns-gone.log", None, timeout_s=20)
     assert "wifi: station connecting" in text and "mdns: announcing" not in text
 
 

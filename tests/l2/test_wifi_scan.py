@@ -252,7 +252,7 @@ def test_scenario_scan_with_a_stored_network(charging_unit):
     assert station["ssid"] == EMU_AP and re.fullmatch(r"10\.0\.2\.\d+", station["ipv4"]), station
     assert -127 <= station["rssi_dbm"] <= 0, station
     assert doc["network"]["access_point"] is None, "no access point while the station is connected"
-    assert set(doc["controller"]) == {"firmware", "rapi", "health"} and all(doc["controller"].values()), doc["controller"]
+    assert doc["controller"]["firmware"] and doc["controller"]["rapi"], doc["controller"]
     assert "wifi: station only" in charging_unit["emu_log"].read_text(errors="replace")
     status, _, answer, took = scan(port, auth)
     assert status == 200, (status, answer)

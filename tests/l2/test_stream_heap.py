@@ -23,21 +23,14 @@ The upload is the unit's own `test` image, cut after 100,000 B with its full `Co
 accepted, writes the inactive slot, and ends 400 `invalid_body` after the 10 s stall; `otadata` is never switched.
 Switched on by NOVA_L2_HTTP=1, esp32s3 only.
 
-Since `m2-ota-not-while-charging` (tasks 6.7, design D7, D9, R7) the station ladder above runs on a unit with no
+Since `m2-ota-not-while-charging` (tasks 6.7, design D7, D9) the station ladder above runs on a unit with no
 controller, so the link is down, no hold can be proven and the full reserve applies: its rows stay as they were. The
 held rows run on the chain (`test_reset.chain_unit`: the simulator behind nova-rapi-relay `--augment`, no vehicle
 connected, so the hold is proven):
 - 2 streams + a held upload: accepted, `min_free` at or above 32,768 B;
 - 3 streams + a held upload, no other request in flight: accepted (the free heap sits between the held need of 50,752 B
   and the full need of 63,040 B); with other traffic a 503 `busy` is allowed, not promised (probe 0.2);
-- 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset;
-and the R7 comparison (design R7 decision rule): 2 streams + an upload + 4 extra sequential requests during a
-collecting store, 12 runs on `main` at 0b89ac66 and 12 on this change, the lowest `min_free` and the number of runs under
-32,768 B of each, then the rule. A one-off comparison made at merge time, not a regression test (owner decision
-2026-12-20): about 35 minutes of host time for the 48 runs, and an image of `main` that CI has no business building. Manual
-only, like the soaks: it needs `NOVA_L2_R7_MAIN=1` (never set by `ci-run.sh` or a workflow, `check-no-soak.sh` fails CI
-if one does) and the image of `ci-run.sh nova baseline`; it skips otherwise. The 12-run loops on this change are part
-of it (they are half of the comparison; the single-run rows above and below stay in the suite).
+- 3 streams + an upload with the link cut: 503 `busy`, the streams kept, no reset.
 
 With MQTT (change `m2-mqtt-client` task 6.5, design D2, D5, R8; NOVA_L2_MQTT=1): a station unit whose `nvs` holds an
 enabled MQTT record for a Mosquitto broker on the host (`mqtt_support.Broker`), with commands accepted and Home Assistant
@@ -108,16 +101,17 @@ def _heap(port: int, host: str, clients: int, running: socket.socket | None = No
     (open streams and a running upload, D19), measured here, never assumed. The row is refused when the unit counts
     another number than `clients` (the figure would belong to another row), when `min_free` is under
     `MIN_FREE_FLOOR`, or, given the socket of a running upload, when the unit has answered it by the time the figures
-    were read (the upload ended: they would be the idle figures, not the upload's). The stats read is bounded by
+    were read (the upload was refused at its first sector, or it ended: they would be the idle figures, not the
+    upload's). That answer is looked at first, for it explains a wrong count. The stats read is bounded by
     `http_request_retry`."""
     time.sleep(SETTLE_S)
     doc = _stats(port, host)
     row = {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "long_lived": doc["ws"]["clients"]}
+    if running is not None:
+        early = _answer(running, 0.3)
+        assert early is None, f"the unit answered the upload before its figures were read: {early[:400]!r}; {row}"
     assert row["long_lived"] == clients, f"{clients} long-lived clients expected, the unit counts {row['long_lived']}: {row}"
     assert row["min_free"] >= MIN_FREE_FLOOR, f"min_free under {MIN_FREE_FLOOR} B: {row}"
-    if running is not None:
-        late = _answer(running, 0.3)
-        assert late is None, f"the upload ended before its figures were read: {late[:120]!r}"
     return row
 
 
@@ -329,11 +323,6 @@ def test_scenario_one_long_lived_slot_on_the_access_point(image, chip, workdir):
 
 HELD_NEED = 50_752  # work block 5,544 B + the held reserve 45,208 B (design D7)
 FULL_NEED = 63_040  # work block 5,544 B + the full reserve 57,496 B
-R7_RUNS = int(os.environ.get("NOVA_L2_R7_RUNS", "12"))
-R7_SEED = 20261220
-# The comparison with `main` is manual (about 35 min, needs the baseline image of `ci-run.sh nova baseline`).
-r7_manual = pytest.mark.skipif(os.environ.get("NOVA_L2_R7_MAIN") != "1",
-                               reason="manual one-off R7 comparison with main: NOVA_L2_R7_MAIN=1 and `ci-run.sh nova baseline`")
 
 
 class _Logged:
@@ -392,7 +381,8 @@ def _mqtt_state(unit: dict) -> str:
 
 def _running_upload(port: int, host: str, token: str, own_image: bytes) -> socket.socket:
     """An upload admitted and fed its first 100,000 B: not answered before its body (an answer within 5 s is a
-    refusal, e.g. 503 `busy` from a yield that did not free the heap in time)."""
+    refusal, e.g. 503 `busy` from a yield that did not free the heap in time). A refusal at the first sector comes
+    after the body: `_heap` reports it."""
     sock = _upload(port, host, token, own_image)
     first = _answer(sock, 5)  # a refusal comes after the proof wait (3 s, no controller here) and the yield (0.5 s)
     assert first is None, f"the upload was answered before its body: {first[:200] if first else first!r}"
@@ -465,81 +455,6 @@ def test_scenario_held_upload_beside_event_streams(image, chip, workdir):
         rows["after"] = _heap(port, STATION, 0)
         assert not forbidden_frames(_log(emu))
         _record(workdir, "held", _Logged(unit), rows)
-
-
-def _r7(which: str, merged: Path, app: Path, workdir: Path, streams: int) -> dict:
-    import random
-
-    import ota_store
-    rng = random.Random(R7_SEED)
-    label = f"r7-{which}-{streams}s"
-    rows = [ota_store.one_run(merged, app, workdir / label, rng, run=i + 1, lines=None, streams=streams)
-            for i in range(R7_RUNS)]
-    return ota_store.record(workdir / f"{label}.json", rows, f"R7 {which}, {streams} streams")
-
-
-@r7_manual
-@pytest.mark.parametrize("streams", [2, 1])
-def test_scenario_r7_min_free_under_traffic_on_main(chip, workdir, streams):
-    """The baseline of design R7 on `main` (0b89ac66, version suffix `base`): `streams` streams + an upload (the full
-    reserve) + 4 extra sequential requests during a collecting installer store, `R7_RUNS` runs, the same seeds. Records
-    the lowest `min_free` and the number of runs under 32,768 B. With 2 streams `main` answers 503 `busy` to every upload
-    (the full need 61,773 B does not fit beside 2 streams and the upload's own connection: that refusal is the
-    capacity this change adds), so the comparable baseline is 1 stream, which `main` admits."""
-    from ota_chain import baseline_images
-    if chip != "esp32s3":
-        pytest.skip("esp32 emu image: no network task")
-    base = baseline_images()
-    summary = _r7("main", base["base_merged"], base["base"], workdir, streams)
-    if streams == 1:
-        assert summary["admitted"] >= R7_RUNS - 2, summary
-
-
-@r7_manual
-@pytest.mark.parametrize("streams", [2, 1])
-def test_scenario_r7_min_free_under_traffic_on_this_change(image, chip, workdir, streams):
-    """The same runs on this change (the held reserve: the vehicle parked, the hold proven)."""
-    if chip != "esp32s3":
-        pytest.skip("esp32 emu image: no network task")
-    summary = _r7("this", image, _app_path(image), workdir, streams)
-    assert summary["admitted"] >= R7_RUNS - 2, summary
-
-
-def _app_path(merged: Path) -> Path:
-    """The app image next to a merged one (`nova-test-esp32s3.merged.bin` -> `nova-test-esp32s3.bin`)."""
-    app = merged.with_name(merged.name.replace(".merged.bin", ".bin"))
-    assert app.is_file(), app
-    return app
-
-
-@r7_manual
-def test_scenario_r7_decision_rule(workdir):
-    """Design R7 decision rule: group 4 stops for an architect and owner decision if main never dips under 32,768 B
-    while this change does, or this change has 3 or more runs under the floor than main, or its lowest `min_free` is more
-    than 1,024 B below main's. Applied to each stream count; with 2 streams `main` admits no upload, so it never dips
-    and any dip of this change triggers the first condition. The figures are recorded in design D7 and D9 whatever the
-    outcome."""
-    import json
-    triggers = []
-    for streams in (2, 1):
-        mine, base = workdir / f"r7-this-{streams}s.json", workdir / f"r7-main-{streams}s.json"
-        if not (mine.is_file() and base.is_file()):
-            pytest.skip("the R7 runs did not all run")
-        a = json.loads(mine.read_text())["summary"]
-        b = json.loads(base.read_text())["summary"]
-        under_a, under_b = a.get("runs_under_floor", 0), b.get("runs_under_floor", 0)
-        low_a, low_b = a.get("min_free_lowest"), b.get("min_free_lowest")
-        found = []
-        if under_b == 0 and under_a > 0:
-            found.append("main never dips while this change does")
-        if under_a - under_b >= 3:
-            found.append("3 or more runs under the floor than main")
-        if low_a is not None and low_b is not None and low_a < low_b - 1024:
-            found.append("lowest min_free more than 1,024 B below main's")
-        print(f"R7 {streams} streams: this change lowest {low_a} B, {under_a} of {a['admitted']} under the floor; "
-              f"main lowest {low_b} B, {under_b} of {b['admitted']} admitted under the floor; triggers {found}")
-        triggers += [f"{streams} streams: {t}" for t in found]
-    assert not triggers, f"R7 decision rule triggered: {triggers} (STOP group 4, report)"
 
 
 def test_scenario_heap_rows_with_mqtt_on_the_station(image, chip, workdir):

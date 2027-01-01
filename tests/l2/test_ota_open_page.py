@@ -22,7 +22,7 @@ from ota_chain import (ARTIFACTS, NOTE_BOOT, ChainEmu, after_last_banner, banner
                        wait_confirmed_boot, wait_lock_released, wait_status, _log)
 from test_http import STATION, http_request, wait_until
 from test_ota import ROUTE, curl_upload
-from test_ota_refusals import CONFIRM, _other, _plug, _refused, _snapshot, foreign  # noqa: F401 (fixture)
+from test_ota_refusals import CONFIRM, _other, _refused, _snapshot, _unplug_and_save, foreign  # noqa: F401 (fixture)
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="NOVA_L2_HTTP not set"),
@@ -133,7 +133,7 @@ def test_scenario_open_page_foreign_image_accepted(unit, foreign):  # noqa: F811
     """"A foreign image on an open page", accepted: confirmed and with no vehicle, without a session or a password:
     202 `foreign: true`, and the foreign image boots."""
     _set_pages(unit, login_token(unit), ["schedule", "firmware"])
-    _plug(unit, "disconnect")
+    _unplug_and_save(unit)
     start = len(_log(unit))
     r = _upload(unit, foreign, query=CONFIRM)
     assert r["status"] == 202 and r["doc"]["foreign"] is True, r

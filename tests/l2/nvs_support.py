@@ -8,6 +8,7 @@ import os
 import shutil
 import struct
 import subprocess
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -67,16 +68,35 @@ def copy_with_nvs(image: Path, workdir: Path, name: str, nvs: bytes | Path | Non
     return flash
 
 
-def boot(chip: str, flash: Path, log: Path, *extra: str, save_state: bool = False, wall_s: int = 180) -> str:
+def boot(chip: str, flash: Path, log: Path, *extra: str, until: tuple[str, ...] = (), save_state: bool = False,
+         wall_s: int = 180) -> str:
     """One esp-emu run of `flash`, alone (no relay, no simulator); returns the console text.
-    `save_state` makes esp-emu write the final flash content back over `flash`. `wall_s` bounds the
+    `until` ends the run once every one of these strings stands in a complete line, in any order. esp-emu's own
+    `--exit-on` ends it at the first sight of one string, which can cut the line that holds it or leave out a line
+    the other core was about to print: use it only when the test reads nothing after that string.
+    `save_state` makes esp-emu write the final flash content back over `flash`; such a run ends by itself
+    (`--exit-on`, `--timeout`), never by `until`: the flash is read as it was at the string. `wall_s` bounds the
     process (raise it above the `--timeout` of a long run)."""
+    assert not (until and save_state), "a saved run ends by --exit-on or --timeout"
     cmd = ["esp-emu", "--chip", chip, "--firmware", str(flash), "--net", "user,net=10.0.2.0/24", *extra]
     if save_state:
         cmd.append("--save-state")
     with log.open("wb") as out:
-        subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, timeout=wall_s,
-                       env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+        emu = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
+                               env={**os.environ, "ESP_EMU_DISABLE_AUTOUPDATES": "1"})
+        try:
+            deadline = time.monotonic() + wall_s
+            while until and emu.poll() is None and time.monotonic() < deadline:
+                complete = log.read_text(errors="replace").rpartition("\n")[0]
+                if all(needle in complete for needle in until):
+                    emu.terminate()
+                    break
+                time.sleep(0.1)
+            emu.wait(timeout=max(deadline - time.monotonic(), 5))
+        finally:
+            if emu.poll() is None:
+                emu.kill()
+                emu.wait()
     return log.read_text(errors="replace")
 
 

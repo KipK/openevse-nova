@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|baseline|pull|smoke|smoke-shard|smoke-pr|all> [pytest test ids, smoke only]
-#   baseline  nova only, MANUAL (never run by `build`, `all`, a workflow): builds the image of `main` at 0b89ac66 for the
-#             one-off R7 comparison of test_stream_heap.py (see build_baseline and tests/l2/README.md)
+# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|pull|smoke|smoke-shard|smoke-pr|all> [pytest test ids, smoke only]
 #   smoke     every test the flags below switch on (the nightly job on the esp32s3 test image, the whole suite;
 #             on the classic-chip emu image that is the 13 radio-free tests, so the push job runs it too)
 #   smoke-shard <i>/<n>  nova only: part i of the whole suite cut in n (tests/l2/shard.py), one nightly runner each
 #   smoke-pr  nova only: scenarios 1, 2, 3 and 6 of design D15 (PR_SMOKE below), the push job's smoke on esp32s3
-# Never sets NOVA_L2_SOAK, NOVA_L2_WEAR or NOVA_L2_R7_MAIN: the long soaks and the R7 comparison with `main` are manual
-# (owner decisions 2026-12-11 and 2026-12-20, enforced by tests/l2/check-no-soak.sh in ci.yml).
+# Never sets NOVA_L2_SOAK or NOVA_L2_WEAR: the long soaks are manual (owner decision 2026-12-11, enforced by
+# tests/l2/check-no-soak.sh in ci.yml).
 #   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
 # test_image_validity and the six test_ota*.py files (11 builds plus the foreign spike, see build()); the sixth is the
@@ -18,7 +16,7 @@
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
 # Chromium (test_ui_smoke.py).
 set -euo pipefail
-spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|baseline|pull|smoke|smoke-shard|smoke-pr|all}
+spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|pull|smoke|smoke-shard|smoke-pr|all}
 case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
@@ -33,45 +31,6 @@ else
 fi
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-
-# MANUAL, `ci-run.sh nova baseline` only (owner decision 2026-12-20: nothing of `main` belongs in CI). The `test esp32s3`
-# image of `main` at 0b89ac66, the merge of this change's design (m2-ota-not-while-charging 6.7), version suffix `base`: the
-# R7 baseline ("this change vs main at 0b89ac66") of test_stream_heap.py, a one-off comparison made at merge time with
-# NOVA_L2_R7_MAIN=1. Pinned, never derived from HEAD: once this change is merged `main` is no longer that image, and a
-# shallow checkout has no origin/main. A commit missing locally (shallow clone) is fetched by its sha. Built in a scratch
-# worktree with its own CARGO_TARGET_DIR, both removed afterwards (a cold build is several GB and about 10 minutes); the
-# two images land in `dist/` next to the others, with the commit in `dist/nova-test-esp32s3-base.commit`, so a second run
-# skips it (L2_BASE_REBUILD=1 forces it). Fails (exit 1) when the commit cannot be fetched or built: the run asked for it.
-L2_BASE_COMMIT=${L2_BASE_COMMIT:-0b89ac66e7b69e4c6c25a634531adeefef24f9ae}
-build_baseline() {
-  local base=$L2_BASE_COMMIT dist="$root/firmware/esp32/dist" scratch
-  if [ -z "${L2_BASE_REBUILD:-}" ] && [ "$(cat "$dist/nova-test-esp32s3-base.commit" 2>/dev/null)" = "$base" ] \
-     && [ -f "$dist/nova-test-esp32s3-m.bin" ] && [ -f "$dist/nova-test-esp32s3-m.merged.bin" ]; then
-    echo "baseline image of $base already built"; return
-  fi
-  if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null \
-     && ! git -C "$root" fetch --no-tags --depth=1 origin "$base"; then
-    echo "baseline: commit $base not found and not fetched: no baseline image" >&2; return 1
-  fi
-  scratch=$(mktemp -d "$(dirname "$root")/nova-base.XXXXXX")
-  # Explicit cleanup, no `trap ... RETURN`: that trap is not local to the function, it fired again when `build` returned,
-  # where the removed worktree made `git worktree remove` fail and `set -e` end the build with 128 (nightly 50684710487).
-  local built=
-  if git -C "$root" worktree add --detach "$scratch/tree" "$base" \
-     && (cd "$scratch/tree/firmware/esp32" && CARGO_TARGET_DIR="$scratch/target" ./build.sh test esp32s3 --version-suffix base); then
-    mkdir -p "$dist"
-    cp "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-base.bin" "$scratch/tree/firmware/esp32/dist/nova-test-esp32s3-base.merged.bin" "$dist/"
-    echo "$base" > "$dist/nova-test-esp32s3-base.commit"
-    built=1
-  fi
-  git -C "$root" worktree remove --force "$scratch/tree" >/dev/null 2>&1 || true
-  git -C "$root" worktree prune || true
-  rm -rf "$scratch"
-  if [ -z "$built" ]; then
-    echo "baseline: build of $base failed: no baseline image" >&2
-    return 1
-  fi
-}
 
 build() {
   # shellcheck disable=SC1091
@@ -225,10 +184,6 @@ smoke() {
 
 case "$step" in
   build) build ;;
-  baseline) # nova only, manual: just the image of `main` for the R7 comparison (see build_baseline)
-    [ "$spike" = nova ] || { echo "baseline is nova only" >&2; exit 2; }
-    # shellcheck disable=SC1091
-    . "$HOME/export-esp.sh"; build_baseline ;;
   pull) pull ;;
   smoke) smoke "${@:3}" ;;   # extra arguments are pytest arguments (test ids, -k, -x)
   smoke-shard)
@@ -241,5 +196,5 @@ case "$step" in
     [ "$spike" = nova ] || { echo "smoke-pr is nova only" >&2; exit 2; }
     smoke "${PR_SMOKE[@]}" ;;
   all) build; pull; smoke ;;
-  *) echo "unknown step: $step (build|baseline|pull|smoke|smoke-shard|smoke-pr|all)" >&2; exit 2 ;;
+  *) echo "unknown step: $step (build|pull|smoke|smoke-shard|smoke-pr|all)" >&2; exit 2 ;;
 esac

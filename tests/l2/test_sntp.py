@@ -34,6 +34,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_SNTP") != "1", reason="N
 PORT = int(os.environ.get("NOVA_L2_SNTP_PORT", "12123"))
 GATEWAY = "10.0.2.1"
 ACCEPTED = "control: wall clock set"
+SYNCED = "sntp: clock Some(Synced { last_sync_age_s: 0 })"
 
 
 def _missing(reason: str) -> None:
@@ -71,15 +72,16 @@ def workdir() -> Path:
 
 
 def _run(image: Path, chip: str, workdir: Path, name: str, behaviours: list[str], *, timeout_s: int,
-         exit_on: str | None = ACCEPTED, server: str = GATEWAY):
+         until: tuple[str, ...] = (ACCEPTED,), server: str = GATEWAY):
     """One boot of the station fixture with `server` stored as the SNTP server and the responder scripted with
-    `behaviours`. Returns the console text, the responder's requests (host monotonic s, nonce, behaviour) and
+    `behaviours`; it ends when every line of `until` is there (`nvs_support.boot`), or after `timeout_s`. Returns the
+    console text, the responder's requests (host monotonic s, nonce, behaviour) and
     the host clock (s) when the run ended."""
     nvs = nova_nvs_image(workdir, name, ["--fixture", "l2", "--sntp-server", server])
     flash = copy_with_nvs(image, workdir, name, nvs)
-    extra = ["--timeout", f"{timeout_s}s"] + (["--exit-on", exit_on] if exit_on else [])
     with SntpServer(PORT, behaviours) as srv:
-        text = boot(chip, flash, workdir / f"{name}.log", *extra, wall_s=timeout_s + 60)
+        text = boot(chip, flash, workdir / f"{name}.log", "--timeout", f"{timeout_s}s", until=until,
+                    wall_s=timeout_s + 60)
         requests = srv.snapshot()
     ended = time.time()
     if server:
@@ -120,10 +122,8 @@ def _assert_clock_unset_until(text: str, ms: int) -> None:
 
 @pytest.fixture(scope="module")
 def first_sync(image, chip, workdir):
-    # Wait for the clock status line itself: the run ends as soon as the exit string is seen, and the status
-    # line is logged just after "control: wall clock set", so exiting on that one can cut it in half.
-    return _run(image, chip, workdir, "first", ["good"], timeout_s=40,
-                exit_on="Synced { last_sync_age_s: 0 }), refused replies")
+    # The tests read both lines, and the two cores print them in either order.
+    return _run(image, chip, workdir, "first", ["good"], timeout_s=40, until=(ACCEPTED, SYNCED))
 
 
 def test_scenario_first_sync_after_network_up(first_sync):
@@ -169,7 +169,7 @@ def test_scenario_kiss_o_death(image, chip, workdir):
     """A reply with stratum 0 is ignored and the next query waits at least 3600 s (`wall-clock` "Kiss-o'-death",
     m1-config 6.4 "stratum 0"). The 30 s retry of an ordinary failure does not happen: the run lasts 45 s, and the
     log gives the schedule (an hour is not waited out)."""
-    text, requests, _ = _run(image, chip, workdir, "kod", ["kod", "good"], timeout_s=45, exit_on=None)
+    text, requests, _ = _run(image, chip, workdir, "kod", ["kod", "good"], timeout_s=45, until=())
     assert "reply refused: KissODeath" in text
     m = re.search(r"sntp: kiss-o'-death, next query in (\d+) s", text)
     assert m and 3595 <= int(m[1]) <= 3600, _sntp_lines(text)
@@ -183,7 +183,7 @@ def test_scenario_kiss_o_death(image, chip, workdir):
 def test_scenario_unsynchronised_server(image, chip, workdir):
     """A reply with leap indicator 3 is ignored (`wall-clock` "Unsynchronised server"): the clock stays unset and
     nothing reaches the charging core. The run ends at the status line after the refusal."""
-    text, requests, _ = _run(image, chip, workdir, "li3", ["li3"], timeout_s=30, exit_on="refused replies 1")
+    text, requests, _ = _run(image, chip, workdir, "li3", ["li3"], timeout_s=30, until=("refused replies 1",))
     assert "reply refused: Unsynchronised" in text
     assert "clock Some(Unset), refused replies 1" in text
     assert "sntp: sample accepted" not in text and not _all_ms(text, ACCEPTED)
@@ -196,7 +196,7 @@ def test_scenario_time_in_1970(image, chip, workdir):
     """An otherwise valid reply with a time before the firmware build time is refused and counted as implausible
     (`wall-clock` "Time in 1970"; the responder sends 2020-01-01); the clock stays unset."""
     text, requests, _ = _run(image, chip, workdir, "old", ["old_time"], timeout_s=30,
-                             exit_on="refused replies 1, implausible 1")
+                             until=("refused replies 1, implausible 1",))
     assert "reply refused: Implausible" in text
     assert "clock Some(Unset), refused replies 1, implausible 1" in text
     assert "sntp: sample accepted" not in text and not _all_ms(text, ACCEPTED)
@@ -211,11 +211,11 @@ NEXT_S = [25, 55, 115, 235, 295]
 
 
 def _unreachable(image, chip, workdir, queries: int) -> None:
-    # `--exit-on` is a plain substring, so drop the last digit: the firmware prints whole seconds and a query
-    # sent 1 ms late reads 234 for 235, which an exact trigger never matches (the run then timed out).
+    # A plain substring, so drop the last digit: the firmware prints whole seconds and a query sent 1 ms late reads
+    # 234 for 235, which the exact number never matches (the run then timed out).
     # No earlier line of the schedule shares these prefixes (`2`, `5`, `11`, `23`, `29` in that order).
     text, requests, _ = _run(image, chip, workdir, f"silent{queries}", ["silent"], timeout_s=40 + 120 * queries,
-                             exit_on=f"no reply, next query in {str(NEXT_S[queries - 1])[:-1]}")
+                             until=(f"no reply, next query in {str(NEXT_S[queries - 1])[:-1]}",))
     sent = _all_ms(text, "sntp: query sent to 10.0.2.1")
     assert len(sent) == queries, _sntp_lines(text)
     gaps = [(b - a) / 1000 for a, b in zip(sent, sent[1:])]
@@ -248,7 +248,7 @@ def test_scenario_server_unreachable_full_schedule(image, chip, workdir):
 
 def test_scenario_empty_server_disables_sntp(image, chip, workdir):
     """An empty SNTP server setting disables queries (`wall-clock` "SNTP retry and refresh schedule", `network`)."""
-    text, requests, _ = _run(image, chip, workdir, "empty", ["good"], timeout_s=15, exit_on=None, server="")
+    text, requests, _ = _run(image, chip, workdir, "empty", ["good"], timeout_s=15, until=(), server="")
     assert "sntp: disabled, no server stored" in text
     assert "sntp: query sent" not in text and not requests
     assert re.search(r"net: station address 10\.0\.2\.\d+", text), "the station was up, so the silence is the setting"
@@ -289,7 +289,7 @@ def test_scenario_real_server_through_dns(chip, workdir):
     image = Path(os.environ["NOVA_L2_SNTP_REAL_IMAGE"])
     nvs = nova_nvs_image(workdir, "real", ["--fixture", "l2"])
     flash = copy_with_nvs(image, workdir, "real", nvs)
-    text = boot(chip, flash, workdir / "real.log", "--timeout", "60s", "--exit-on", ACCEPTED)
+    text = boot(chip, flash, workdir / "real.log", "--timeout", "60s", until=(ACCEPTED, SYNCED))
     assert "sntp: server 'pool.ntp.org' port 123" in text, _sntp_lines(text)
     assert re.search(r"sntp: query sent to \d+\.\d+\.\d+\.\d+:123", text), "the name was resolved"
     assert "Synced { last_sync_age_s: 0 }" in text, _sntp_lines(text)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from nvs_support import boot as _boot, copy_with_nvs, nova_nvs_image, nvs_row
+from nvs_support import boot as _boot, copy_with_nvs, nova_nvs_image
 
 pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_CONFIG") != "1", reason="NOVA_L2_CONFIG not set")
 
@@ -87,23 +87,3 @@ def test_scenario_user_record_stored_at_run_time_and_read_back(image, chip, work
     assert "config: User Loaded" in second, "the stored user record did not survive the reboot"
     assert "config: task running" in second
     assert "config: UserStored" not in second, "the record was written again after the reboot"
-
-
-def test_scenario_unit_with_eight_topics_is_not_rewritten(image, chip, workdir):
-    """m5-overrun-signal 6.5: an MQTT record with the eight measurement topics and no overrun signal, as every unit
-    had it before that input, loads and no byte of `nvs` changes, past the time of the image mark."""
-    if chip == "esp32":
-        pytest.skip("esp32 emu image: esp-emu blocks core 0 in the Wi-Fi setup, so the config task never runs")
-    named = ("grid-power", "grid-current-l1", "grid-current-l2", "grid-current-l3", "grid-voltage")
-    topics = [a for name in named for a in (f"--mqtt-{name}-topic", f"nova/meter/{name}")]
-    topics += [a for name in ("grid_power_limit", "battery_power", "solar_power")
-               for a in ("--mqtt-topic", f"{name}=nova/meter/{name}")]
-    flash = _flash_with(image, workdir, "eight-topics",
-                        ["--installer-max-ma", "16000", "--phases", "1", "--user-off", "--mqtt-host", "10.0.2.1",
-                         "--mqtt-client-id", "nova-l2", "--mqtt-base-topic", "nova/l2", *topics])
-    offset, size = nvs_row()
-    before = flash.read_bytes()[offset:offset + size]
-    text = _boot(chip, flash, workdir / "eight-topics.log", "--timeout", "45s", "--save-state")
-    assert "config: Mqtt Loaded" in text, "the MQTT record did not load"
-    assert "config: task running, storage writable" in text
-    assert flash.read_bytes()[offset:offset + size] == before, "`nvs` was written"

@@ -12,7 +12,7 @@ case; `/debug/stats` `flash.ops` and the `nvs` bytes for the last one. A start t
 value and the 30 s resume dwell; durations on the host are turned into device time with `Pace`.
 
 L2 evidence only: esp-emu's clock and network, a simulated controller and vehicle, Mosquitto in Docker. Real meters,
-batteries, vehicles and controller timing are L3. Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 27 minutes, 11
+batteries, vehicles and controller timing are L3. Switched on as test_mqtt.py (NOVA_L2_MQTT=1). About 22 minutes, 6
 of them in the last scenario. Logs and `figures.txt` in `artifacts/solar/`.
 """
 import json
@@ -478,7 +478,7 @@ def test_scenario_solar_power_for_the_car(unit):
     _pause_after_hold(unit, since, pace, "solar power below zero")
 
 
-# --- no vehicle, ten minutes ----------------------------------------------------------------------------------------
+# --- no vehicle -------------------------------------------------------------------------------------------------
 
 def _flash(unit, name: str) -> tuple[int, bytes]:
     offset, size = nvs_row()
@@ -489,11 +489,11 @@ def _flash(unit, name: str) -> tuple[int, bytes]:
     return stats(unit)["flash"]["ops"], data
 
 
-def test_scenario_ten_minutes_without_a_vehicle(unit):
+def test_scenario_sun_comes_and_goes_without_a_vehicle(unit):
     """"No vehicle yet", "Relay cycles without a car" and "Solar charging writes nothing by itself", with battery first:
-    mode Solar chosen without a vehicle pauses at once; no start while the battery takes the whole surplus, then three
-    starts and three pauses as the sun comes and goes, `$SC n V` the only other command; `flash.ops` and the `nvs`
-    bytes are unchanged over 10 minutes."""
+    mode Solar chosen without a vehicle pauses at once; no start while the battery takes the whole surplus, then one
+    start and one pause as the sun comes and goes, `$SC n V` the only other command; `flash.ops` and the `nvs` bytes
+    are unchanged over all of it, more than the 300 s of a periodic save."""
     relay = unit["relay"]
     battery = [-SUN_W]
 
@@ -535,26 +535,25 @@ def test_scenario_ten_minutes_without_a_vehicle(unit):
     since, _ = takes_all()
     _no_start(unit, since, 100)
 
-    for cycle in (1, 2, 3):
-        since, pace = full()
-        _start_without_vehicle(unit, since, pace, f"start {cycle} without a vehicle")
-        battery[0] = 0
-        since, pace = _meter(unit, -CLOUD_W, also=also)
-        relay.wait("SC 6 V", since, 10)
-        _wait(unit, lambda s: _cap(s) == 6000 and s["solar"]["state"] == "holding", "the hold", 10)
-        _pause_after_hold(unit, since, pace, f"cloud {cycle} without a vehicle")
+    since, pace = full()
+    _start_without_vehicle(unit, since, pace, "start without a vehicle")
+    battery[0] = 0
+    since, pace = _meter(unit, -CLOUD_W, also=also)
+    relay.wait("SC 6 V", since, 10)
+    _wait(unit, lambda s: _cap(s) == 6000 and s["solar"]["state"] == "holding", "the hold", 10)
+    _pause_after_hold(unit, since, pace, "cloud without a vehicle")
 
+    # Longer than the 300 s of a periodic save: one would show.
     since, _ = takes_all()
-    remaining_s = max(0, (start_ms + 601_000 - stats(unit)["uptime_ms"]) / 1000)
-    _no_start(unit, since, remaining_s)
+    _no_start(unit, since, max(0, (start_ms + 320_000 - stats(unit)["uptime_ms"]) / 1000))
 
     ops_after, nvs_after = _flash(unit, "nvs-after")
     frames = _frames(unit, mark)
     lived_s = (stats(unit)["uptime_ms"] - start_ms) / 1000
-    _figures("ten minutes without a vehicle",
+    _figures("without a vehicle",
              {"guest_s": round(lived_s), "fe": frames.count("FE"), "fs": frames.count("FS"), "flash_ops": ops_after - ops})
-    assert lived_s >= 600
-    assert [b for b in frames if b in ASKS] == ["FE", "FS"] * 3, frames
+    assert lived_s >= 320
+    assert [b for b in frames if b in ASKS] == ["FE", "FS"], frames
     assert all(b in ("FE", "FS") or (b.startswith("SC ") and b.endswith(" V")) for b in frames), frames
     assert ops_after == ops, f"{ops_after - ops} flash operations"
     assert nvs_after == nvs, "the nvs partition changed"

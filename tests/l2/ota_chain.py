@@ -438,19 +438,6 @@ def older_image() -> Path:
     return _image("NOVA_L2_OLDER_APP", "nova-test-esp32s3-m.bin")
 
 
-def baseline_images() -> dict:
-    """The R7 baseline, manual only (NOVA_L2_R7_MAIN=1, see test_stream_heap.py): the `test esp32s3` image of `main` at
-    0b89ac66 (version suffix `base`), built in a scratch worktree by `ci-run.sh nova baseline` (never by `build`): merged
-    (the unit boots it) and its app image (an update uploads it). Paths: NOVA_L2_BASE_MERGED, NOVA_L2_BASE_APP; defaults
-    under `dist/`. The run asked for it, so a missing image fails."""
-    found = {"base_merged": Path(os.environ.get("NOVA_L2_BASE_MERGED", DIST / "nova-test-esp32s3-base.merged.bin")),
-             "base": Path(os.environ.get("NOVA_L2_BASE_APP", DIST / "nova-test-esp32s3-base.bin"))}
-    missing = [str(path) for path in found.values() if not path.is_file()]
-    if missing:
-        pytest.fail(f"NOVA_L2_R7_MAIN=1 but the baseline image is not built ({', '.join(missing)}): run `tests/l2/ci-run.sh nova baseline`")
-    return found
-
-
 def wake_controller(emu: ChainEmu, timeout_s: float = 180) -> None:
     """The controller awake: a sleeping one (a user pause, the hand-over's wait) is resumed through the
     API as soon as Nova allows it, retried every 5 s."""

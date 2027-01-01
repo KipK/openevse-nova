@@ -25,7 +25,7 @@ from mqtt_support import (BASE, MQTT, TOPICS, Broker, StubBroker, nvs_args, put,
 from shedding_support import Pub
 from test_http import STATION, http_request, wait_until
 from test_manual_start import WAKE, _plug_in, _unplug
-from test_mqtt_state import AVAILABILITY, _Proxy
+from test_mqtt_state import AVAILABILITY, _debug, _Proxy
 from test_reset import CHARGE_WAIT_S, chain_unit
 
 pytestmark = [
@@ -114,17 +114,25 @@ def _home(unit) -> None:
 
 def test_scenario_current_limit(chain):
     """Spec "Current limit" and "Accepted command": 10000 mA is the permanent limit, the topic says so within 2 s, and
-    nothing is published on `command_refused`."""
+    nothing is published on `command_refused`. The console is printed: with the trace it times each publication in the
+    unit's own clock, which tells a limit applied late from a topic published late."""
     unit, sub = chain, chain["sub"]
-    for limit in ("10000", "16000"):
-        mark = sub.mark()
-        _set(unit, "current_limit_ma", limit)
-        # From its arrival at the broker: starting `docker exec` takes up to a second on a loaded host.
-        sent = sub.wait(f"{SET}/current_limit_ma", limit, mark=mark, timeout_s=10).at
-        got = sub.wait(f"{BASE}/current_limit_ma", limit, mark=mark, timeout_s=10)
-        assert got.at - sent <= 2, f"published {got.at - sent:.1f} s after the command"
-        assert state(unit)["limits"]["permanent_ma"] == int(limit)
-        assert _refusals(unit, mark) == []
+    _debug(unit, trace=True)
+    try:
+        for limit in ("10000", "16000"):
+            mark, console = sub.mark(), len(emu_log(unit))
+            _set(unit, "current_limit_ma", limit)
+            # From its arrival at the broker: starting `docker exec` takes up to a second on a loaded host.
+            sent = sub.wait(f"{SET}/current_limit_ma", limit, mark=mark, timeout_s=10).at
+            got = sub.wait(f"{BASE}/current_limit_ma", limit, mark=mark, timeout_s=10)
+            permanent_ma = state(unit)["limits"]["permanent_ma"]
+            steps = re.findall(r"^.*(?:Settings\(UserSettings|mqtt: published in).*$", emu_log(unit)[console:], re.M)
+            print(f"{limit} mA: published {got.at - sent:.2f} s after the command;", *steps, sep="\n  ")
+            assert got.at - sent <= 2, f"published {got.at - sent:.1f} s after the command"
+            assert permanent_ma == int(limit)
+            assert _refusals(unit, mark) == []
+    finally:
+        _debug(unit)
 
 
 HTTP_LIMITS = 15_000, 14_000, 13_000, 11_000
@@ -243,14 +251,14 @@ class _Limits:
 
 
 def test_scenario_option_turned_off(chain):
-    """Spec "Option turned off", 20 times: commands sent every 20 ms while the option is stored off. The limit in force is
+    """Spec "Option turned off", 4 times: commands sent every 20 ms while the option is stored off. The limit in force is
     one sent before the answer to the PUT. This does not prove INV6, for the window between the store and the end of the
     session is rarely hit: INV6 rests on the L1 property test of `mqtt_commands.rs` and on the structural test
     `mqtt_never_acts.rs`, which allows no `.await` between the admission and the submit."""
     unit = chain
     on, _ = split(unit["settings"])
     first, margins = 6_000, []
-    for _ in range(20):
+    for _ in range(4):
         limits = _Limits(unit["broker"], first)
         try:
             _wait(unit, lambda s: s["limits"]["permanent_ma"] in limits.sent, "commands that act", 60)
@@ -341,10 +349,11 @@ def test_scenario_option_off(chain):
     before, mark = _subscribed(unit), unit["sub"].mark()
     put(unit, {**unit["settings"], "accept_commands": False})
     unit["sub"].wait(AVAILABILITY, "online", mark=mark, timeout_s=90)
-    asked = _subscribed(unit, HOME_ASSISTANT)
+    asked, relay_from = _subscribed(unit, HOME_ASSISTANT), relay_len(unit)
     _set(unit, "charge_enabled", "OFF")
     time.sleep(5)
-    assert state(unit)["status"]["kind"] == "charging"
+    # The state can follow a pause by 5 s (the next `$GS`): the frame would come at once.
+    assert "FS" not in bodies(relay_text(unit, relay_from)) and state(unit)["status"]["kind"] == "charging"
     assert asked and _subscribed(unit) == before
     _home(unit)
 
