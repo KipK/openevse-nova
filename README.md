@@ -1,8 +1,7 @@
 # OpenEVSE Nova
 
-**Your [OpenEVSE](https://www.openevse.com/) charger, reborn.** Nova is a new firmware for its Wi-Fi board: a fast
-web page made for your phone, charging that follows your home, your panels and your off-peak hours, and nothing in the
-cloud.
+**An alternative firmware for the Wi-Fi board of [OpenEVSE](https://www.openevse.com/) chargers.** Nearly all the
+features you know from the original firmware, rebuilt from scratch in Rust.
 
 **[Install it](docs/en/switch-to-nova.md) · Guides: [English](docs/en/README.md) | [Français](docs/fr/README.md) · [Home Assistant card](https://github.com/KipK/openevse-nova-card) · [API](api/README.md)**
 
@@ -14,51 +13,60 @@ cloud.
   <a href="https://github.com/KipK/openevse-nova-card"><img src="docs/images/home-assistant-card.png" alt="The Home Assistant card: charging from the sun at 2.5 kW, car battery at 64 % with a limit of 80 %, current slider, mode, pause and Boost" width="250"></a>
 </p>
 
-- **Local.** No account, no cloud. Your charger talks to your home, and keeps charging without the Internet.
-- **Simple.** What matters is on one screen, in English or French. Each option stays out of sight until you turn it on.
-- **Careful.** The lowest limit always wins, and old data is never trusted.
-- **Reversible.** Install it from your browser without opening the charger, and go back the same way.
 
 > **The first release is in preparation.** Nova is an independent community project, not affiliated with or endorsed by
 > OpenEVSE Inc.
 
-## What Nova does
+## Where Nova comes from
 
-### Charge the way you want
+The [original OpenEVSE WiFi firmware](https://github.com/OpenEVSE/openevse_esp32_firmware) already does most of what you
+will find here, and it runs on more hardware. Solar charging, load management, schedules, Boost: these ideas, and
+years of experience with real chargers, come from it and from its contributors. Thank you to them.
 
-- **[Off-peak hours](docs/en/scheduled-charging.md)**: weekly slots, an energy goal, and a random start so that a whole street does not switch on together
-- **[Solar](docs/en/solar-charging.md)**: the car takes what your panels would send to the grid, home battery included
-- **[Boost](docs/en/scheduled-charging.md#i-need-the-car-now)**: need the car now? One tap
-- **[Limits](docs/en/user-guide.md#stop-this-charge-after-a-time-or-an-energy)**: stop after a time, an energy, at 80 % of battery or at a range
-- **[Manual start](docs/en/user-guide.md#start-each-charge-yourself)**: the car waits for your go-ahead
-- **[Badges](docs/en/badges.md)**: keep the charger for the people you choose, even without a network
+Nova is not a fork. It asks another question: what would this firmware look like if it were designed today, from an
+empty page? The code, the web page, the API and the way charging decisions are made are all new.
+**[What that means inside](#why-bare-metal-async-rust)**
 
-### Look after your home
+## The same essentials
 
-- **[Load shedding](docs/en/load-shedding.md)**: oven on? The car slows down, then speeds up again, on one or three phases
-- **[Any meter](docs/en/home-meter.md)**: values over MQTT or HTTP, and the "limit exceeded" signal of meters that have one
-- **[Cable detection](docs/en/charger-settings.md#cable-detection)**: a smaller cable lowers the current by itself
-- **[Charger health](docs/en/troubleshooting.md#the-charger-health)**: heat, faults and safety checks, in plain words
+If you use the original firmware, you will feel at home:
+[solar charging](docs/en/solar-charging.md), [load shedding](docs/en/load-shedding.md) (the current shaper),
+[weekly schedules](docs/en/scheduled-charging.md), [Boost](docs/en/scheduled-charging.md#i-need-the-car-now),
+[limits](docs/en/user-guide.md#stop-this-charge-after-a-time-or-an-energy) in time, energy, battery or range,
+[your car's battery](docs/en/vehicle.md), [badges](docs/en/badges.md), [history](docs/en/user-guide.md#history), values
+over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account and no cloud, as before.
 
-### Know what is going on
+[What each feature is called in Nova](docs/en/switch-to-nova.md#what-changes)
 
-- A **live screen** that fills up with your car's battery and always says why charging waits or slows down
-- **[Your car's battery](docs/en/vehicle.md)**, range and time left, from Home Assistant, TeslaMate or any other source
-- **[History](docs/en/user-guide.md#history)** of the last 50 charges, and a total energy counter
-- The **[light](docs/en/user-guide.md#the-light-on-the-charger)** and the **[screen](docs/en/user-guide.md#the-chargers-screen)** of the charger, in your language, dark at rest if you like
+## What is different
 
-### Connect it
+- **One screen for the daily use.** It always says why charging waits or slows down. An option that you do not use stays
+  out of sight.
+- **The lowest limit wins.** The original firmware ranks its features by priority, and the first one decides. Nova
+  applies every limit at once: circuit, cable, house, sun, your own choice. None can raise the current above another.
+- **[Load shedding](docs/en/load-shedding.md) phase by phase**, when your meter gives the current of each one. Nova also
+  takes the [limit exceeded](docs/en/home-meter.md#send-the-limit-exceeded-signal) signal of the meters that have one.
+- **[Solar charging with a home battery](docs/en/solar-charging.md#home-battery)**: you choose whether the battery or the
+  car comes first.
+- **[Home Assistant](docs/en/home-assistant.md) without an integration to install**: the charger appears by itself over
+  MQTT, with a [dashboard card](https://github.com/KipK/openevse-nova-card) of its own.
+- **[A password where you want it](docs/en/installation.md#choose-which-pages-ask-for-the-password)**: you choose the
+  pages that ask for it.
+- **[A new API](api/README.md)**, documented from end to end: HTTP, WebSocket and [MQTT](api/mqtt.md)
+  ([browse it](https://redocly.github.io/redoc/?nocors&url=https://raw.githubusercontent.com/KipK/openevse-nova/main/api/openapi.yaml)).
 
-- **[Home Assistant](docs/en/home-assistant.md)**: the charger appears by itself over MQTT, with a [dashboard card](https://github.com/KipK/openevse-nova-card) of its own
-- **[On your phone](docs/en/https-access.md)**: installs like an app when you open it over HTTPS
-- **[An open API](api/README.md)**: HTTP, WebSocket and [MQTT](api/mqtt.md), fully documented ([browse it](https://redocly.github.io/redoc/?nocors&url=https://raw.githubusercontent.com/KipK/openevse-nova/main/api/openapi.yaml))
+## What Nova does not do
 
-### Live with it
+Keep the original firmware if you need one of these:
 
-- **Guided first setup** from your phone, over the charger's own Wi-Fi
-- **[Safe updates](docs/en/installation.md#update-the-firmware)** from the browser: if a new version does not start, the previous one comes back
-- **Power cuts** are planned for: your settings, limits and counters are kept
-- **[An installer password](docs/en/installation.md#choose-which-pages-ask-for-the-password)** on the pages you choose, and [your settings in a file](docs/en/installation.md#save-and-restore-the-settings)
+- OCPP, Emoncms, a Tesla account, current sharing between several chargers;
+- encrypted connections (HTTPS, MQTT over TLS), updates straight from GitHub;
+- wired Ethernet, a TFT screen, a badge reader other than the PN532;
+- daily, monthly and yearly energy charts, or the history as a CSV file;
+- your present automations as they are: the former API, MQTT topics and Home Assistant integration do not work with Nova.
+
+Some of it is [planned](#what-comes-next). You can [go back](docs/en/switch-to-nova.md#go-back-to-the-original-firmware)
+to the original firmware from your browser.
 
 ## Get Nova
 
@@ -85,15 +93,13 @@ controller that has just restarted from charging before Nova is ready.
 
 </details>
 
-## Safety first
+## Safety
 
 An OpenEVSE charger has two processors. The **controller** owns electrical safety: pilot signal, relays, ground fault and
-stuck-relay checks, temperature. The **Wi-Fi board** brings the network and the comfort. **Nova replaces only the
-firmware of the Wi-Fi board.** The controller keeps its own, unchanged, and has the last word.
+stuck-relay checks, temperature. The **Wi-Fi board** brings the network and the comfort. **Nova, like the original
+firmware, runs on the Wi-Fi board only.** The controller keeps its own firmware, unchanged, and has the last word.
 
-- **The lowest limit wins.** Circuit, cable, load shedding, your own choice, solar: no source can raise the current above
-  another one's limit.
-- **Old data expires.** A meter or a car that goes silent is never taken at its last word.
+- **Old data expires.** A meter or a car that goes silent is not trusted for ever.
 - **Failure is planned for.** If Nova stops or loses the controller, the controller lowers the charge to 6 A by itself.
 - **Charging rules are tested** on a PC, then on an emulated ESP32 facing a simulated controller, and tried with a real
   car on a real charger.
