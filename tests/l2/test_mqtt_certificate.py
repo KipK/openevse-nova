@@ -408,14 +408,17 @@ def test_scenario_certificate_removed(unit):
     alike. Before it, "A PUT SHALL also get 503 without the memory": a store that would leave less than the reserve of
     an update is refused and changes nothing, and the removal is not."""
     wait_state(unit, "connected", 30)
-    status, doc = api(unit, "POST", "/debug/heap-leave", {"bytes": RESERVE - 4096})  # clear of what the requests hold
+    # Well below the reserve: this request holds 4 KB or more while it measures, free again when the PUT comes.
+    status, doc = api(unit, "POST", "/debug/heap-leave", {"bytes": RESERVE - 12_288})
     assert status == 200, (status, doc)
-    held = _place(unit)
-    assert _code(_send(unit, "PUT", P256)) == (503, "busy")
-    assert _place(unit) == held == _on_flash(unit["long"])
-    mark = unit["sub"].mark()
-    assert _send(unit, "DELETE") == (200, {"certificate_set": False})
-    assert api(unit, "POST", "/debug/heap-leave", {"bytes": 0})[0] == 200
+    try:
+        held = _place(unit)
+        assert _send(unit, "PUT", P256) == (503, {"error": {"code": "busy"}})
+        assert _place(unit) == held == _on_flash(unit["long"])
+        mark = unit["sub"].mark()
+        assert _send(unit, "DELETE") == (200, {"certificate_set": False})
+    finally:  # else every later store is refused too
+        assert api(unit, "POST", "/debug/heap-leave", {"bytes": 0})[0] == 200
     _new_session(unit, mark)
     assert get(unit)["certificate_set"] is False and _place(unit) == b"\xff" * SECTOR
     assert _send(unit, "DELETE") == (200, {"certificate_set": False})

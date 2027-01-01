@@ -331,10 +331,11 @@
   <div class={['controls', stacked && 'stacked']}>
     <div>
       <div class="mode-label" id="charge-mode-label">{t('charge.mode')}</div>
+      <!-- The Off of lost settings is stored only once asked for. -->
       <div class="modes" role="group" aria-labelledby="charge-mode-label">
         {#each modes as mode (mode)}
           {@const command = { kind: 'mode' as const, mode }}
-          <button type="button" aria-pressed={snapshot?.mode === mode} class={{ unavailable: !health.chargeCommands }} disabled={!runner.enabled(command) || snapshot?.mode === mode}
+          <button type="button" aria-pressed={snapshot?.mode === mode} class={{ unavailable: !health.chargeCommands }} disabled={!runner.enabled(command) || snapshot?.mode === mode && !(mode === 'off' && snapshot.warnings.includes('user_settings_lost'))}
             onclick={() => runner.run(command)}>{t(`charge.mode.${mode}`)}</button>
         {/each}
       </div>

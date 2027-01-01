@@ -87,7 +87,7 @@ mod link_support;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use charger_support::crash::{Blind, STOP_DURING_WAKE, WAKE_SENT_AGAIN};
+use charger_support::crash::{Blind, STOP_DURING_WAKE, UNSEEN_STOP, WAKE_SENT_AGAIN};
 use charger_support::{by_nova, config, normal, ChargerHarness, Grid, CLOCK_END_MS};
 use evse_core::charger::{
     Command, Mode, PauseCause, UserSettings, MIN_LIMIT_MA, MIN_OFF_MS, PLAUSIBLE_UNIX_S,
@@ -1818,6 +1818,56 @@ fn scenario_nova_crashes_never_end_a_stop_that_is_not_novas() {
     ] {
         let n = c.crashes.get(what).copied().unwrap_or(0);
         assert!(n >= min, "{what}: {n} cases < {min}");
+    }
+}
+
+/// R7 of `m2-pause-across-restart` (CI 53155113939, "pause offered at 30250"): the controller woke and
+/// stopped by itself between two `$GS`, and the report of the wake is lost. Every reading says 0xFE:
+/// Nova takes the sleep for its own pause, and ends it after a crash too. The `$SB` that released the
+/// boot lock before that wake tells Nova nothing of it ([`UNSEEN_STOP`]). One reading of the wake, its
+/// 0x00 is enough, and the stop is held, over the crash too.
+#[test]
+fn only_a_stop_whose_wake_no_reading_shows_is_taken_for_novas_pause() {
+    for locked in [false, true] {
+        // The 0x00 of the wake lasts 250 ms.
+        for (before_poll_ms, read) in [(5_000, false), (251, false), (249, true), (1, true)] {
+            let case = format!("locked: {locked}, woken {before_poll_ms} ms before a `$GS`");
+            let mut ctl = FakeController::charging_v9();
+            ctl.at_events = true;
+            ctl.boot_lock_enabled = locked;
+            ctl.button = FrontButton::Obeys;
+            let mut h = harness(ctl, false, 0);
+            h.judge_crashes();
+            h.start();
+            let _ = h.command(Command::SetMode(Mode::Off));
+            if locked {
+                let boot = h.ctl.boot(h.now, false);
+                h.inject(&boot);
+            }
+            h.advance(MIN_OFF_MS + READ_MS);
+            assert_eq!(h.count(0, "SB"), usize::from(locked), "{case}");
+            advance_to_poll(&mut h, before_poll_ms);
+            h.set_installer_max(0);
+            let _ = h.command(Command::SetMode(Mode::Normal));
+            assert!(h.ch.own_pause_to_hand_over(), "{case}");
+
+            h.ctl.drop_next_at = true;
+            assert!(h.ctl.wake_locally(h.now, Cause::Own), "{case}");
+            h.advance(250);
+            assert_eq!(h.ctl.state, 0x03, "{case}");
+            // The harness judges the offer after each exchange, and the `$FE`.
+            let stop = h.ctl.sleep_by_itself(h.now, Cause::Own);
+            h.inject(&stop);
+            assert_eq!(h.unexplained_sleep_held(), read, "{case}");
+
+            let from = h.sent.len();
+            assert_eq!(h.crash_nova(), !read, "{case}");
+            h.set_installer_max(32_000);
+            h.advance(2 * MIN_OFF_MS);
+            assert_eq!(h.count(from, "FE"), usize::from(!read), "{case}");
+            let hits = h.crashes.map(|c| c.hits).unwrap_or_default();
+            assert_eq!(hits.contains(UNSEEN_STOP), !read, "{case}");
+        }
     }
 }
 

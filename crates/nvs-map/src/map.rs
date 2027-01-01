@@ -15,11 +15,27 @@
 //! before the mark"): until the running image is marked valid, the kinds the image it may roll
 //! back to knows ([`config::ROLLBACK_KINDS`]). Before the mark, a kind outside them gets no
 //! item it does not already have: no tombstone, no poison, and its erase while it has no
-//! intact item writes nothing. That older image reads a copy of an unknown kind on a page
-//! whose collection a cut interrupted as no copy, and latches read-only (design A10). So the
-//! MQTT and vehicle kinds may have no item at all, before the mark and until the first store after
-//! it; the first recovery rule below therefore asks for them only where the map shows an item
-//! of them.
+//! intact item writes nothing. An image older than "Kinds of a later image" below reads a copy of an
+//! unknown kind on a page whose collection a cut interrupted as no copy, and latches read-only
+//! (design A10). So the MQTT and vehicle kinds may have no item at all, before the mark and until the
+//! first store after it; the first recovery rule below therefore asks for them only where the map
+//! shows an item of them.
+//!
+//! # Kinds of a later image (m6-github-update 2.8)
+//! An image installed over a later one finds items of kinds that it does not know. They are of the
+//! same scheme: the same frame, one of the 28 codes of two bits ([`map_code`]), at most
+//! [`MAX_RECORD_LEN`] bytes. The check then counts them as any other: their copies are copies, the
+//! page that holds their newest version is not erased, and damage that names one of them names no
+//! known kind. So they never make the known records unreadable, and the later image finds its own
+//! again. Nothing is written for them: `load` does not give them, no tombstone, no poison.
+//! Residuals: damage to the last item written, if of such a kind, is forgotten once a collection ran,
+//! and the later image then reads the version before; with a flash fault, where a page whose erase
+//! did not take alone holds the newest item of such a kind, that item is lost (the known kinds would
+//! latch).
+//!
+//! For whoever adds a kind: by these residuals its record may read as an older one, or as absent,
+//! after a stay on an image that does not know it. One that limits charging or access must not
+//! take either for a permission.
 //!
 //! # Corruption and the crate's auto-repair (sequential-storage 8.0.2, checked in its source)
 //! - The variant is `Error::Corrupted { .. }` (a struct variant).
@@ -61,11 +77,14 @@
 //!     [`map_code`]). With the trailer 0x00 and both key bytes damaged, every record whose
 //!     code bits both hold (damage that only set bits), all of them if none (one bit flipped
 //!     in each byte names its record either way); with a trailer partly written, only a
-//!     record a key byte names. Residuals: damage that turns the trailer into 0xFF (8 bit
-//!     flips) reads as torn; damage to both key bytes and the trailer names no record; two or
-//!     more bits flipped in each key byte, a cleared one among them, can name other records
-//!     only. These rules depend on the codes only; `check::tests` proves them over the
-//!     codes in use (m2-mqtt-client task 0.4).
+//!     record a key byte names. These rules depend on the codes only; `check::tests` proves them
+//!     over the codes in use (m2-mqtt-client task 0.4) and the free ones. Damage to both key bytes,
+//!     two or more bits in one of them, can name other records only, those of a later image
+//!     included; so the record of this image for whose code the CRC passes, in both key bytes, is
+//!     named too. Erasing the item (below) loses that CRC: the map remembers the record until its
+//!     poison is written. Residuals: damage that turns the trailer into 0xFF (8 bit flips) reads
+//!     as torn; damage to both key bytes and elsewhere in the item, or a power cut between that
+//!     erase and the poison, can leave the record as its previous version.
 //!
 //!   Before the next store a torn or damaged item becomes an erased item (header CRC 0),
 //!   writing the flash directly (the crate keeps item positions only inside one store call,
@@ -231,6 +250,10 @@ const fn largest_items() -> usize {
 }
 /// A page holds them all: it has 4,088 B for items (evolve-nvs-config D7).
 const _: () = assert!(largest_items() <= 4088);
+/// An image reads no longer item, of any kind, and one makes its whole map read-only: once a version
+/// is published, a longer record would cost the units that go back to it every setting (module doc,
+/// "Kinds of a later image").
+const _: () = assert!(MAX_RECORD_LEN <= 560, "no published image reads it");
 
 /// The code that stands for `key` in the map (its `u8` key, repeated as the first value
 /// byte): two of eight bits set, so that no code's bits hold another's. A key byte that a cut
@@ -241,7 +264,8 @@ const _: () = assert!(largest_items() <= 4088);
 /// kind, the MQTT settings, takes 0x11, which keeps every damage rule beside them
 /// (m2-mqtt-client task 0.4); any other two-of-eight code would too. The vehicle topics take 0x60,
 /// the access settings and badges 0x90, and the verifier of the input token 0xC0, which shares a bit
-/// with those two only (m3-http-inputs D3). `check::Keys` holds keys up to 16.
+/// with those two only (m3-http-inputs D3). Every image counts on two of eight bits for the kinds
+/// that it does not know (module doc).
 pub const fn map_code(key: RecordKey) -> u8 {
     match key {
         RecordKey::User => 0x03,
@@ -516,11 +540,13 @@ pub struct RecordMap<F: NorFlash> {
     /// The kinds that keep an item (module doc): [`config::ROLLBACK_KINDS`] until
     /// [`RecordMap::keep_every_kind`].
     kept: Keys,
-    /// The kinds the check reads: every kind, except to emulate an older image's check
-    /// ([`RecordMap::as_older_image`], tests only).
+    /// The kinds of the older image to emulate ([`RecordMap::as_older_image`]).
+    #[cfg(feature = "test-util")]
     known: Keys,
-    /// The check in progress found an item that names the RFID record exactly.
+    /// The last check found an item that names the RFID record exactly.
     rfid_named: bool,
+    /// The record a damaged item's CRC vouches for, until its poison is written (module doc).
+    vouched: Keys,
     #[cfg(feature = "key-cache-switch")]
     key_cache: bool,
     #[cfg(feature = "key-cache-switch")]
@@ -549,8 +575,10 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             read_only: false,
             storage_fault: false,
             kept: Keys::of(config::ROLLBACK_KINDS),
+            #[cfg(feature = "test-util")]
             known: Keys::all(),
             rfid_named: false,
+            vouched: Keys::NONE,
             #[cfg(feature = "key-cache-switch")]
             key_cache: true,
             #[cfg(feature = "key-cache-switch")]
@@ -607,6 +635,14 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
     #[cfg(feature = "test-util")]
     pub fn as_older_image(&mut self, kinds: &[RecordKey]) {
         (self.known, self.kept) = (Keys::of(kinds), Keys::of(kinds));
+    }
+
+    /// The kinds the check reads: every kind of this image.
+    fn known(&self) -> Keys {
+        #[cfg(feature = "test-util")]
+        return self.known;
+        #[cfg(not(feature = "test-util"))]
+        Keys::all()
     }
 
     /// Refuse every later store and erase (boot read-only mode, design D7).
@@ -675,7 +711,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             Some(Torn::Unfinished { at, length }) => self.unfinished_record(at, length).await?,
             _ => None,
         };
-        for key in self.known.iter() {
+        for key in self.known().iter() {
             let record = match unfinished.take_if(|(k, _)| *k == key) {
                 _ if survey.suspects.contains(key) => Some(RecordBytes::new()),
                 Some((_, record)) => record,
@@ -739,7 +775,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         // doc), not even the repairs: the next store makes them.
         if value.is_empty() && !self.kept.contains(key) {
             let survey = self.check(None).await?;
-            let damaged_rfid = key == RecordKey::Rfid && survey.rfid_named;
+            let damaged_rfid = key == RecordKey::Rfid && self.rfid_named;
             if !survey.present.contains(key) && !damaged_rfid {
                 return Ok(Newest::default());
             }
@@ -751,7 +787,7 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
         let mut writable = self.kept.union(survey.present).with(key);
         // Also the RFID record that damage names exactly (module doc): never through the broad
         // rules, which would give a unit that never had badges a poisoned record.
-        if survey.rfid_named {
+        if self.rfid_named {
             writable = writable.with(RecordKey::Rfid);
         }
         // `key` included: its own store would not clear it (module doc).
@@ -867,8 +903,9 @@ impl<F: MultiwriteNorFlash> RecordMap<F> {
             Err(e) => return Err(e),
         }
         let value = self.frame.get(..len).unwrap_or_default();
-        let crc = item_crc(core::iter::once(code).chain(value.iter().copied()));
+        let crc = item_crc(&[code], value);
         newest.set(key, crc, (1 + len) as u16, 0);
+        self.vouched = self.vouched.minus(Keys::of(&[key]));
         Ok(())
     }
 

@@ -90,12 +90,15 @@ pub struct UserExtra {
     pub session_limit: Option<SessionLimitView>,
     /// The start given to the connected car (`m5-manual-start` D7).
     pub start_given: bool,
+    /// `Charger::settings_asked` (`m6-github-update` 2.7).
+    pub settings_asked: bool,
 }
 
 /// The [`UserExtra`] of the same publish, as `SHEDDING_VIEW`.
 static USER_EXTRA: Mutex<CS, Cell<UserExtra>> = Mutex::new(Cell::new(UserExtra {
     session_limit: None,
     start_given: false,
+    settings_asked: false,
 }));
 
 /// What the schedule and the Boost do, of the same publish (`m2-schedule-boost` D9), as

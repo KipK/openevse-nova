@@ -873,6 +873,7 @@ impl Charger {
                 false
             }
         };
+        self.user.asked |= cmd.is_stored();
         if changed {
             self.settings_changed();
         }
@@ -2027,6 +2028,13 @@ impl Charger {
     /// once it was given to a car that Nova saw. The gate tells whether a car waits.
     pub fn start_given(&self) -> bool {
         self.user.start_given()
+    }
+
+    /// A command about the stored settings was accepted since the boot, even one that asked for what
+    /// they already were: an Off over the Off of an unreadable record must still be stored
+    /// (`m6-github-update` 2.7). Never undone.
+    pub fn settings_asked(&self) -> bool {
+        self.user.asked
     }
 
     // ---- button (D6) ------------------------------------------------------------------

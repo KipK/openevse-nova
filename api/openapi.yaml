@@ -8766,7 +8766,10 @@ components:
           `installer_config_invalid` gate is closed.
         - `installer_config_not_saved`: an accepted installer decrease is not stored yet.
         - `user_settings_lost`: the user record was absent or unreadable on a commissioned
-          unit; Nova started in mode Off at 6000 mA.
+          unit; Nova started in mode Off at 6000 mA. Held until the restart. A record written by a
+          newer firmware stays in the storage for it until this firmware has confirmed itself, or
+          until a command sets the mode, a limit or the schedule, even to the value in force: to
+          keep that Off over a restart, send it.
         - `settings_not_saved`: a user settings write failed and is being retried.
         - `system_config_unreadable`: the system record was unreadable and the nominal voltage in
           use is the default. A restart, a new host name or a Wi-Fi join does not clear it:

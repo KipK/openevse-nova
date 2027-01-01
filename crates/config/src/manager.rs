@@ -16,6 +16,12 @@
 //! again after `image_confirmed`), or refused by a factory reset like any queued job. The user
 //! record is never deferred: it carries the Off.
 //!
+//! An image installed over a newer one may find a user record of a newer format
+//! (m6-github-update 2.7). It runs on the fail-safe values, and leaves the record as it is for the
+//! newer image, until the user asks for a change ([`ConfigManager::user_settings_asked`], the
+//! schedule, the first installer maximum), a factory reset, or the image is confirmed. The record is
+//! then replaced like any unreadable one. A start given to the car alone does not replace it.
+//!
 //! The manager owns the installer verdict (design D6): the accepted maximum, whether it is
 //! saved, and whether a failed write is a decrease. The `m1-api-v1` applier keeps only its
 //! generation counter, the commissioning flag and the submit path to the charger, and
@@ -717,8 +723,11 @@ struct UserWriter {
     /// The schedule in force, always valid: the one at boot, then the last one accepted.
     schedule: Schedule,
     /// Last value known complete in flash (on a fresh unit: the boot settings, which an
-    /// absent record gives again); `None` when absent or unreadable.
+    /// absent record gives again); `None` when absent or unreadable. The fail-safe values while
+    /// `newer_kept`, so that they are not written.
     stored: Option<UserRecord>,
+    /// The flash holds a record of a newer format, left as it is (module doc).
+    newer_kept: bool,
     in_flight: Option<UserRecord>,
     /// The installer maximum is below 6000 mA (absent or unreadable): the charger's clamp
     /// is not the user's choice, so only mode changes are stored, with the stored limits.
@@ -816,6 +825,13 @@ impl UserWriter {
             _ => observed,
         };
         Some(self.as_written(settings))
+    }
+
+    /// From now on a record of a newer format is replaced like any unreadable one.
+    fn release_newer(&mut self) {
+        if core::mem::take(&mut self.newer_kept) {
+            self.stored = None;
+        }
     }
 
     /// The candidate, if it differs from the reference.
@@ -1227,6 +1243,7 @@ impl ConfigManager {
             Some(Err(_)) => (0, 1, Shedding::UNREADABLE, Solar::DEFAULT),
             None => (0, 1, Shedding::DISABLED, Solar::DEFAULT),
         };
+        let newer_kept = matches!(user, Some(Err(DecodeError::NewerVersion(_))));
         let (stored_user, user_lost) = match (user, present) {
             (Some(Ok(u)), _) => (Some(u), false),
             // Fresh: Normal; the limit follows the installer maximum (0, so 6000 mA). An
@@ -1282,7 +1299,12 @@ impl ConfigManager {
                 limit: boot_limit,
                 start_given: boot_start,
                 schedule,
-                stored: stored_user,
+                stored: if newer_kept {
+                    Some(boot.into())
+                } else {
+                    stored_user
+                },
+                newer_kept,
                 in_flight: None,
                 hold_limits: accepted_ma < MIN_LIMIT_MA,
                 dirty_since_ms: None,
@@ -1452,6 +1474,7 @@ impl ConfigManager {
     /// Idempotent.
     pub fn image_confirmed(&mut self) {
         self.confirmed = true;
+        self.user.release_newer();
     }
 
     pub fn is_image_confirmed(&self) -> bool {
@@ -1897,8 +1920,16 @@ impl ConfigManager {
         }
         self.user.observed = Some(*settings);
         self.user.limit = limit;
-        self.user.start_given = start_given;
+        // No command about the settings: it does not replace the record of a newer image by itself.
+        self.user.start_given = start_given && !self.user.newer_kept;
         self.user.refresh_dirty(now_ms);
+    }
+
+    /// The user gave a command about the stored settings since the boot, even one that changes nothing
+    /// (`Charger::settings_asked`): an Off given over the fail-safe Off must reach the flash. Call it
+    /// before the [`ConfigManager::observe_user`] of the same state. Idempotent.
+    pub fn user_settings_asked(&mut self) {
+        self.user.release_newer();
     }
 
     /// The user's schedule, whole: in force at once ([`ConfigManager::schedule`]) and stored with
@@ -1913,6 +1944,7 @@ impl ConfigManager {
         if !schedule.enabled && self.live_mode() == Mode::Scheduled {
             return Err(ScheduleError::ScheduledModeActive);
         }
+        self.user.release_newer();
         self.user.schedule = *schedule;
         self.user.refresh_dirty(now_ms);
         Ok(())
@@ -2884,6 +2916,8 @@ impl ConfigManager {
             self.user.retry_at_ms = Some(now_ms.saturating_add(RETRY_MS));
             return None;
         };
+        // Should this write fail, going back to the fail-safe values is still to be stored.
+        self.user.release_newer();
         let mode = value.settings.mode;
         let normal_at_ms =
             (self.user.mode_changed(mode) && mode.allows_charging()).then_some(now_ms);

@@ -249,8 +249,9 @@ export function createCommandRunner(connection: ReturnType<typeof createConnecti
         fail(control, attempt, new ApiError('bad_response', 200));
         return;
       }
-      // A reached limit of the car asked again changes nothing: no new state would come to confirm it.
-      if (command.kind === 'session-limit' && connection.latest && confirms(connection.latest, command, revision)) {
+      // A reached limit of the car or the mode in force asked again changes nothing: no new state would come to
+      // confirm it.
+      if ((command.kind === 'session-limit' || command.kind === 'mode') && connection.latest && confirms(connection.latest, command, revision)) {
         attempts.delete(control);
         update(control, { phase: 'confirmed', command });
         return;

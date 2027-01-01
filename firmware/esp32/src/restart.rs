@@ -320,6 +320,9 @@ impl Waited {
 /// latest published state is observed in the same step as it is read.
 fn user_write_due(c: &mut ConfigManager) -> bool {
     let latest = published_user();
+    if latest.is_some_and(|(_, user)| user.settings_asked) {
+        c.user_settings_asked();
+    }
     let latest = latest
         .as_ref()
         .map(|(s, user)| (&s.state.settings, user.session_limit, user.start_given));

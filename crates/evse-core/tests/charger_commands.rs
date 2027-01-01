@@ -133,6 +133,25 @@ fn scenario_repeated_mode_command() {
     assert_eq!(h.settings_events(), before + 1);
 }
 
+/// `m6-github-update` 2.7: a command about the stored settings is told even when it changes nothing;
+/// one that is refused or for the moment only is not.
+#[test]
+fn a_command_about_the_settings_is_told_even_without_a_change() {
+    let mut h = charging(16_000);
+    assert!(h
+        .command(Command::SetPermanentLimit { limit_ma: 5_000 })
+        .is_err());
+    for transient in [Command::Pause, Command::Resume, Command::StopBoost] {
+        let _ = h.command(transient);
+    }
+    assert!(!h.ch.settings_asked());
+    let before = h.settings_events();
+    h.command(Command::SetPermanentLimit { limit_ma: 16_000 })
+        .expect("accepted");
+    assert_eq!(h.settings_events(), before);
+    assert!(h.ch.settings_asked());
+}
+
 #[test]
 fn scenario_resume_with_a_closed_gate() {
     let mut ctl = FakeController::charging_v9();

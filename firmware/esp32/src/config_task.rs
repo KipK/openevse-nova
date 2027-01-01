@@ -307,6 +307,9 @@ fn observe() {
     let observation = with_config(|c| {
         let now = now_ms();
         let limit = user.session_limit.map(|view| view.limit);
+        if user.settings_asked {
+            c.user_settings_asked();
+        }
         c.observe_user(now, &snapshot.state.settings, limit, user.start_given);
         // Core 1's counters (m2-phases-energy-meter D1): a snapshot not later than the last
         // one is ignored by the meter, so observing one twice is harmless here too.
