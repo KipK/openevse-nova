@@ -45,6 +45,7 @@ HOOK_ROUTES = [
     ("POST", "/debug/update-site", b"{}"),
     ("POST", "/debug/button", b'{"hold_ms":0}'),
     ("POST", "/debug/ap-window", b'{"s":300}'),
+    ("POST", "/debug/network-lost", b"{}"),
     ("POST", "/debug/stats-reset", b""),
     ("GET", "/debug/stats", b""),
     ("GET", "/debug/log", b""),

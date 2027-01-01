@@ -359,9 +359,25 @@ fn apply_radio(
     set_radio(controller, radio, creds.station(), creds)
 }
 
+/// Whether the stored network is there: a test image can hide it (`/debug/network-lost`).
+fn in_range() -> bool {
+    #[cfg(feature = "test-hooks")]
+    let lost = crate::hooks::network_lost();
+    #[cfg(not(feature = "test-hooks"))]
+    let lost = false;
+    !lost
+}
+
 /// One station connection attempt, bounded by `ATTEMPT_TIMEOUT`. True when associated.
 async fn attempt(controller: &mut WifiController<'static>) -> bool {
     info!("wifi: station connecting");
+    #[cfg(feature = "test-hooks")]
+    if !in_range() {
+        // The first attempt after the loss ends the connection, which the radio still has.
+        let _ = with_timeout(Duration::from_secs(2), controller.disconnect_async()).await;
+        warn!("wifi: station connect failed: out of range");
+        return false;
+    }
     match with_timeout(ATTEMPT_TIMEOUT, controller.connect_async()).await {
         Ok(Ok(info)) => {
             info!("wifi: station connected, channel {}", info.channel);
@@ -420,7 +436,7 @@ async fn wait(
     };
     loop {
         // A loss between the attempt's success and the subscription.
-        if policy.station_up() && !controller.is_connected() {
+        if policy.station_up() && !(controller.is_connected() && in_range()) {
             info!("wifi: station lost");
             policy.station_failed(now_ms());
             return None;

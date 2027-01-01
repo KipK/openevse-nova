@@ -27,6 +27,7 @@
 //! | `POST /debug/join-restart-delay {"s":5..=300}` | the unattended restart after a setup join comes that long after the joins that follow instead of 300 s (`m1-setup-network` task 3.5, for L2 4.2 and 4.4) |
 //! | `POST /debug/button {"hold_ms":0..=30000}` | only in the images without the board's button (404 on a classic ESP32 test image, which reads GPIO0): the simulated button is down until that long from now (`m4-physical-recovery` D1); the answer comes at once |
 //! | `POST /debug/ap-window {"s":5..=300}` | the access point asked for from the board's button stays that long after the requests that follow instead of 300 s (`m4-physical-recovery` 2.2) |
+//! | `POST /debug/network-lost {"s":0..=300}` | the `wifi` task finds its stored network out of range for that long, from up to 10 s after the request (`0` ends an outage): esp-emu cannot take its network away |
 //! | `POST /debug/rfid {"badge":"<hex>"\|null,"reader":"ok"\|"failed"\|"stalled"}` | only in the images with the simulated reader (`rfid::sim`; 404 on a classic ESP32 test image, which has the real one): replaces what is in front of the reader and how it behaves. `badge` is a number of 4, 7 or 10 bytes in hex, absent or `null` for an empty field; `reader` is `ok` when absent, `failed` fails every poll as a stuck bus line does (with its 50 ms of blocking), `stalled` never ends the poll. The number is not logged and not echoed |
 //! | `POST /debug/mqtt {"ack_delay_ms":0..=2000,"trace":0\|1}` | the MQTT task waits that long after each publish, as behind a broker that acknowledges late (`m3-mqtt-discovery` A23); with `trace` 1 it logs each publish's time (`mqtt: published in <us> us`) and each measurement message as it is decoded (`mqtt: decoded <payload>`) |
 //! | `POST /debug/tls {"address":"<IPv4>","port":1..=65535,"host":"<name>","authority":0..=2,"send":0..=65536,"read":0..=65536}` | one connection of `tls.rs` to that address, verified as `host` against the authorities of that number (0 the four of the release, 1 the RSA root and 2 the P-384 root of `tests/l2/fixtures/tls/`); `send` bytes are sent, then `read` bytes read. MQTT gives its memory up first, as for an update. Answers once it is over with `{"error":null\|"<name>","reason":..,"signatures":..,"connect_ms":..,"handshake_ms":..,"exchange_ms":..,"sent":..,"received":..,"box":<bytes of the handshake's box>,"heap_before":..,"heap_low":<free while the box was held>,"heap_after":..,"stack":<main stack high water>,"stack_size":..,"second":<what a second `Memory::take` said while connected, "busy">\|null}`. 10 s to connect, 15 s for the handshake, 5 s for each write and for the flush, 10 s for each read, 60 s in all (`timeout`). 503 `busy` at once when the reply buffer is too small for the answer, as under low heap (`m6-tls-client` D11) |
@@ -134,6 +135,23 @@ pub fn join_restart_delay_ms() -> u64 {
         0 => config::wifi::SETUP_RESTART_MS,
         s => u64::from(s) * 1000,
     }
+}
+
+/// `/debug/network-lost`, in seconds: what was asked for and not begun ([`NOT_ASKED`]: nothing), then
+/// the end of the outage under way.
+static NETWORK_LOST_S: AtomicU32 = AtomicU32::new(NOT_ASKED);
+static NETWORK_BACK_MS: AtomicU32 = AtomicU32::new(0);
+const NOT_ASKED: u32 = u32::MAX;
+const NETWORK_LOST_MAX_S: u32 = 300;
+
+/// Whether the stored network is out of range for the `wifi` task. An outage begins when that task
+/// asks, up to 10 s after the request.
+pub fn network_lost() -> bool {
+    let asked = NETWORK_LOST_S.swap(NOT_ASKED, Relaxed);
+    if asked != NOT_ASKED {
+        NETWORK_BACK_MS.store(now_ms().saturating_add(asked * 1000), Relaxed);
+    }
+    now_ms() < NETWORK_BACK_MS.load(Relaxed)
 }
 
 // Config-side requests (read by `config_task.rs`).
@@ -622,10 +640,16 @@ pub fn cache_admit(free: usize, held: usize, more: usize) -> bool {
         || held + more <= cap * nvs_map::CACHE_LINE
 }
 
+/// A computation of a handshake is above it, a store's flash calls are below.
+const CORE0_HELD_LOGGED: Duration = Duration::from_millis(100);
+
 /// How late the core-0 probe tick ran (`heap::heap_task`). The tick runs on the core-0 executor's
 /// thread: the thread core 0 runs now is that thread, for `Trace`.
 pub fn note_core0_lag(late: Duration) {
     CORE0_LAG_WORST_US.fetch_max(clamp_u32(late.as_micros()), Relaxed);
+    if late >= CORE0_HELD_LOGGED {
+        info!("hooks: core 0 held for {} ms", late.as_millis());
+    }
     let running = RUNNING[0].load(Relaxed);
     if running != 0 {
         let _ = MAIN0.compare_exchange(0, running, Relaxed, Relaxed);
@@ -1240,6 +1264,7 @@ pub fn serve(
         | b"/debug/cache-lines"
         | b"/debug/heap-leave"
         | b"/debug/join-restart-delay"
+        | b"/debug/network-lost"
         | b"/debug/ap-window"
         | b"/debug/mqtt"
         | b"/debug/update-site"
@@ -1423,6 +1448,12 @@ pub fn serve(
             info!("hooks: setup restart delay {} s for the next joins", s);
             json(200, buf, |o| write!(o, "{{\"join_restart_delay_s\":{s}}}"))
         }
+        b"/debug/network-lost" => {
+            let s = required(body, "s", 0, NETWORK_LOST_MAX_S)?;
+            NETWORK_LOST_S.store(s, Relaxed);
+            info!("hooks: the network is out of range for {s} s");
+            json(200, buf, |o| write!(o, "{{\"network_lost_s\":{s}}}"))
+        }
         #[cfg(not(button_driver))]
         b"/debug/button" => {
             let ms = required(body, "hold_ms", 0, BUTTON_HOLD_MAX_MS)?;
@@ -1540,12 +1571,17 @@ static TLS_SIGNATURES: AtomicU8 = AtomicU8::new(0);
 
 /// The box of a handshake was just taken.
 pub fn note_handshake(box_bytes: usize) {
+    if box_bytes > 0 {
+        info!("hooks: handshake begins");
+    }
     TLS_BOX_BYTES.store(box_bytes as u32, Relaxed);
     TLS_HEAP_LOW.store(crate::heap::free() as u32, Relaxed);
     TLS_SIGNATURES.store(0, Relaxed);
 }
 
+/// The handshake ended, as it succeeded or failed; not when it was out of time.
 pub fn note_signatures(count: u8) {
+    info!("hooks: handshake over, {count} signatures");
     TLS_SIGNATURES.store(count, Relaxed);
 }
 
