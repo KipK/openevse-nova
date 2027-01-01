@@ -4,8 +4,10 @@
 // An old pack may serve a newer image: an English text that changed under the same key since the highest version tag
 // fails, unless `reworded.json` holds the key with the new text (the old translations still fit).
 // A missing text is only counted, unless `--complete` is given. Usage: node scripts/locales.mjs [--complete] [code…]
+// `--pack <dir> <name>…` checks nothing: it writes the packs of the site (tools/release.sh) in <dir>/<name>/, from the
+// files of the repository of the current folder, at the version tag <name>, or at the checked out commit for `main`.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const codes = ['fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko'];
@@ -23,12 +25,45 @@ const en = read('en');
 const plural = /\.(one|other)$/;
 const git = (...command) => execFileSync('git', command, { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
 
-/** The highest version tag (the names of tools/release.sh: a beta is below its version), if there is one. */
-function lastVersion() {
-  if (git('rev-parse', '--is-shallow-repository').trim() !== 'false') {
+/** What a charger stores and serves: without the words of its screen, which are in the image. The same bytes for the same texts: the header of gzip holds no time. */
+const packOf = texts => gzipSync(JSON.stringify(Object.fromEntries(Object.entries(texts).filter(([key]) => !key.startsWith('lcd.')))), { level: 9 });
+
+function wholeHistory(...where) {
+  if (git(...where, 'rev-parse', '--is-shallow-repository').trim() !== 'false') {
     console.error('locales: shallow checkout, the version tags cannot be read: fetch the whole history (`git fetch --unshallow --tags`)');
     process.exit(1);
   }
+}
+
+if (args[0] === '--pack') {
+  const [, out, ...names] = args;
+  const here = ['-C', process.cwd()];
+  wholeHistory(...here);
+  for (const name of names) {
+    const ref = name === 'main' ? 'HEAD' : `refs/tags/${name}`;
+    // A version from before a language has no file of it, and so no pack.
+    const files = git(...here, 'ls-tree', '--full-tree', '--name-only', ref, 'web-ui/src/locales/').split('\n');
+    for (const code of codes) {
+      const file = `web-ui/src/locales/${code}.json`;
+      if (!files.includes(file)) continue;
+      let texts;
+      try {
+        texts = JSON.parse(git(...here, 'show', `${ref}:${file}`));
+        if (texts?.constructor !== Object) throw new Error('not an object of texts');
+      } catch (error) {
+        console.error(`locales: ${name}: ${file}: ${error.message}`);
+        process.exit(1);
+      }
+      mkdirSync(`${out}/${name}`, { recursive: true });
+      writeFileSync(`${out}/${name}/${code}.json.gz`, packOf(texts));
+    }
+  }
+  process.exit(0);
+}
+
+/** The highest version tag (the names of tools/release.sh: a beta is below its version), if there is one. */
+function lastVersion() {
+  wholeHistory();
   const version = /^v\d+\.\d+\.\d+(-beta\.\d+)?$/;
   const tags = git('-c', 'versionsort.suffix=-beta', 'tag', '--list', '--sort=version:refname', 'v*');
   return tags.split('\n').filter(tag => version.test(tag)).at(-1);
@@ -78,9 +113,7 @@ for (const code of asked.length ? asked : codes) {
   }
   const missing = [...needed].filter(key => !(key in texts));
   if (complete) problems.push(...missing.map(key => `${key}: missing`));
-  // The pack that a charger stores: without the words of its screen, which are in the image.
-  const pack = Object.fromEntries(Object.entries(texts).filter(([key]) => !key.startsWith('lcd.')));
-  const bytes = gzipSync(JSON.stringify(pack), { level: 9 }).length;
+  const bytes = packOf(texts).length;
   if (bytes > maxBytes) problems.push(`${bytes} B compressed, ${maxBytes} at most`);
   for (const problem of problems) console.error(`${code}: ${problem}`);
   console.log(`${code}: ${Object.keys(texts).length} texts, ${missing.length} missing, ${bytes} B compressed`);

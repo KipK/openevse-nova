@@ -62,14 +62,16 @@ jobs:
           commit=$(tools/release.sh check "$VERSION" "$COMMIT")
           echo "commit=$commit" >>"$GITHUB_OUTPUT"
 
-      # The tag of this copy only: the build reads its help from it.
-      - name: Check out the commit, tagged as the version
+      # Every language must be complete, and no English text reworded since the former version: checked before the tag
+      # below, else the commit would be compared with itself. The tag of this copy only: the build reads its help from it.
+      - name: Check out the commit, check its languages, tag it as the version
         env:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ steps.check.outputs.commit }}
         run: |
           set -euo pipefail
           git checkout -q --detach "$COMMIT"
+          node web-ui/scripts/locales.mjs --complete
           git tag "$VERSION"
 
       - name: Install pinned Xtensa toolchain, espflash, ldproxy

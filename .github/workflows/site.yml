@@ -1,6 +1,7 @@
 # The site that the chargers download from (change m6-github-update, design D1, D1b, D1d): the update files of the
 # two highest stable versions and of the two highest betas, taken from the release pages, the development images
-# of the last two successful runs of nightly.yml or development.yml, and latest.json, which names the version of each channel.
+# of the last two successful runs of nightly.yml or development.yml, latest.json, which names the version of each channel,
+# and in lang/ the language packs of every version tag and of main (change m6-language-packs, design D9).
 # It builds nothing and remembers nothing: the whole site is made again by tools/release.sh each time.
 # After a release, a run of all the tests or a development image asked for by hand, or by hand (to withdraw a version: delete its release first).
 # It runs on main whatever started it: only main may deploy to the `github-pages` environment.
@@ -40,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 0 # every tag, for the languages of each version
           persist-credentials: false
 
       # Fails, and nothing is deployed, when there is nothing to publish.

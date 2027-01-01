@@ -38,6 +38,7 @@ Crates touched: `api` (codes, routes, admission, address, tested on the host), `
 | L26 | `release esp32` is 1,562,864 B with `m6-nvs`, for a limit of 1,572,864 B | coordinator, 2027-01-01 |
 | L27 | The words of the screen: 30 per language, 336 B in English, 350 in French, 2,125 B for the six others together, all plain ASCII within 16 characters. Chinese, Japanese and Korean have none. They are written by hand in `screen.rs` today, and no check compares them with the files | `web-ui/src/locales/`, counted 2027-01-01; `screen.rs`, `WORDS`, `PROMPTS`, `energy_line`, `change_line` |
 | L28 | An update is refused during a charge by `charge_check`: only when the state is recent, the link up and the status `charging`. `heap_now` counts what MQTT holds as free | `crates/api/src/firmware_update.rs:217`; `firmware/esp32/src/http/upload.rs` |
+| L29 | The site sends an `ETag` made of a time and the length (`"6b37b075-17d270"`), the same for two ranges answered by two servers | `curl` on `firmware/70edffb/nova-esp32.bin` of our site, 2027-01-01 |
 
 ## Decisions
 
