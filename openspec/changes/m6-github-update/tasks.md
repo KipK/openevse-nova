@@ -35,8 +35,8 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 
 ## 4. Emulator
 
-- [ ] 4.1 [L2] Local site through D9, with the image tool of D9: success with one and two streams, client gone, short cut, Wi-Fi lost for 40 s, and for more than 60 s with and without a phone on the access point, site that closes after each range, low heap at the start and at a reconnection, wrong version, wrong chip, damaged byte, 404, 200, 416, redirection, changed size, headers alone in a record and with the range, empty record after the first range, name not found (without D9), factory reset and restart during a download, restart and Off during a reconnection, power cut at the three moments. With a simulated vehicle: plug-in, resume, start of a slot and badge during a download; user pause kept after a failure; load shedding on, with `stop` then `min`, and a download that fails. Check: scenarios of `published-updates`; the hold released and MQTT back after each failure
-- [ ] 4.2 [L2] Off, RAPI gap, lowest heap and stack during a download, with one stream more than the page, on two cores and with the single-core image. The Off also at the start of a reopening with `/debug/cache-lines` at 0. Age of the hold at the switch and at the restart. Check: bounds of `firmware-update` (5000 ms for the Off) and `tls-client`; D4b and D5 filled in
+- [x] 4.1 [L2] Local site through D9, with the image tool of D9: success with one and two streams, client gone, short cut, Wi-Fi lost for 40 s, and for more than 60 s with and without a phone on the access point, site that closes after each range, low heap at the start and at a reconnection, wrong version, wrong chip, damaged byte, 404, 200, 416, redirection, changed size, headers alone in a record and with the range, empty record after the first range, name not found (without D9), factory reset and restart during a download, restart and Off during a reconnection, power cut at the three moments. With a simulated vehicle: plug-in, resume, start of a slot and badge during a download; user pause kept after a failure; load shedding on, with `stop` then `min`, and a download that fails. Check: scenarios of `published-updates`; the hold released and MQTT back after each failure. Done 2027-01-01 on esp32s3 images, `test_download*.py`. Not shown there: the address in the request (2.1, host tests), a unit left alone for 24 h; B18 is shown with an update by file; "without Internet" runs by hand only, not in CI
+- [x] 4.2 [L2] Off, RAPI gap, lowest heap and stack during a download, with one stream more than the page, on two cores and with the single-core image. The Off also at the start of a reopening with `/debug/cache-lines` at 0. Age of the hold at the switch and at the restart. Check: bounds of `firmware-update` (5000 ms for the Off) and `tls-client`; D4b and D5 filled in. Done 2027-01-01, figures in D4b and D5. Left to 6.1: the Off during the computation, slower on the board
 
 ## 5. Page and guides
 
@@ -46,7 +46,7 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 
 ## 6. Hardware, owner
 
-- [ ] 6.1 [L3] 4 MB dev board: a real version installed with the page open, then closed; network cut during the download. Check: time, lowest heap, main stack (24,576 B at most, D5b) and result noted here
+- [ ] 6.1 [L3] 4 MB dev board: a real version installed with the page open, then closed; network cut during the download. Also: a download asked for while the access point is still up after a setup (D5). Check: time, lowest heap, main stack (24,576 B at most, D5b) and result noted here
 - [ ] 6.2 [L3] Test charger: a real version installed with MQTT connected and two pages open. Check: result noted here
 
 ## 7. End

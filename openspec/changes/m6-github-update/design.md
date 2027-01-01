@@ -150,6 +150,17 @@ Bounds: 10 s for the name, for the connection and for a read, 5 s for a request 
 | Restart: 3 s after the switch, then `UNATTENDED_RESTART_WAIT_MS` | 63 |
 | **Total**, against `HOLD_MAX_MS` = 400 s | **about 380** |
 
+Measured on the emulator (4.2, 2027-01-01): a download of 240 s has its hold 243.0 s old at the switch and 244.0 s at the restart, a normal one 84.8 s and 85.8 s. What is not the download takes about 2 s, so one of 300 s followed by the 60 s of waits stays within the 400 s.
+
+| Off, until it is stored (emulator, read cache at 0 lines; limit 5,000 ms) | Two cores | One core |
+|---|---:|---:|
+| While sectors are written, by the store that collects | 729 ms | 686 ms |
+| The same, other stores | 74 to 89 ms | 71 to 91 ms |
+| Given while the signatures of a reopening are computed, by the store that collects | 1,337 ms | 1,293 ms |
+| The same, other stores | 673 to 684 ms | 680 to 691 ms |
+
+The computation holds core 0 in one go: a command that arrives meanwhile is read at its end. The emulator computes faster than the board (500 ms against 932 ms, `m6-tls-client` 4.1), so the board decides for these two lines.
+
 **A restart or a factory reset ends the download.** It looks at `restart::requested()` and at the latch of the reset during each wait, before each opening and before each range, and ends with `busy`. Otherwise a handshake could keep core 0 while an Off has only the 10 s of the restart to be stored. The hold then opens before the reset, which starts no charge: the resume waits 30 s, and the hand-over note covers that time. The upload does not change: it goes on until the reset.
 
 Each failure ends the connection and aborts the socket; the next one uses the same memory. The connection is not closed at the end, only aborted: the whole answer is there.
@@ -165,7 +176,18 @@ Figures of `m3-vehicle-data` on the classic board, MQTT given up, reserve of tod
 | 1, not proven | 82,136 | 63,072 | 19,064 | 12,300 | 6,700 |
 | 2, not proven | 75,384 | 63,072 | 12,312 | 12,300 | none: may be refused, `busy` |
 
-`m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The page that asks has closed its own stream (D3b): the streams counted here are those of other pages. To be confirmed in 4.2.
+`m6-ap-memory` adds about 15,000 B of free heap while the access point is off, so the last line should pass too. The page that asks has closed its own stream (D3b): the streams counted here are those of other pages.
+
+Lowest free heap during a download on the emulator, three signatures per handshake (4.2, 2027-01-01). It is sampled once per second and when the box of a handshake is taken, so a shorter dip can be missed:
+
+| Event streams of other pages | Two cores | One core |
+|---|---:|---:|
+| 1 | 60,968 B | 56,480 B |
+| 2 | 54,044 B | 49,556 B |
+
+The main stack reached 23,344 B of 24,576 B, and the longest gap between two RAPI frames 1,032 ms of 2,000 ms.
+
+**While the access point is still up after a first setup**, the emulated esp32s3 refused a download with `busy`: 44,604 B left, 45,208 B needed. To be read on the classic board in 6.1.
 
 The admission adds `Memory` to what an update needs. The box of the handshake, 1,776 B, is not counted: it is taken down to the HTTP floor and freed before the next sector.
 
