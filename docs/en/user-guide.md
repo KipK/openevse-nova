@@ -168,12 +168,12 @@ On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2
 
 ## Update Nova
 
-Your charger can fetch a published version of Nova by itself. The charger and your phone or computer both need Internet.
+Your charger can fetch a published version of Nova by itself: this is the **Online update**. The charger and your phone or computer both need Internet. (**Manual update**, just below it on the page, is for [sending a file yourself](installation.md#update-the-firmware).)
 
 1. Open **Settings** > **Firmware** and unlock the page if asked.
-2. Under **Versions**, keep the channel shown, or [choose another](#which-channel).
+2. Under **Online update**, in **Versions**, keep the channel shown, or [choose another](#which-channel).
 3. Tap **Check for updates**. The page shows **Version** with a **What’s new** link, or says **No other version in this channel.**
-4. Tap **Install** (the button shows the version), enter the installer password again if asked, and confirm.
+4. Tap **Install** (the button shows the version). A window asks you to confirm, with the installer password again unless the page is open.
 
 The download takes a few minutes. **Charging waits during the update**, so plan it when the car can wait. If the car is charging, **Pause** first.
 
@@ -199,7 +199,7 @@ The page says **This version may be older** when it cannot tell that the version
 2. After the installation, **check your limits and protections**. An older version ignores, without saying so, the settings that it does not know.
 3. **If Nova stays on Off or refuses your password**, switch the charger off and on again at its breaker: the newer version comes back. If it does not, install it again from this page. Never use the [reset button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board) for that: it erases your settings.
 
-**No Internet, or a slow connection?** You can still [send the update file](installation.md#update-the-firmware) from your phone or computer. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project. For example, download the file at home, then send it on the charger’s own Wi-Fi.
+**No Internet, or a slow connection?** Use **Manual update**: you can still [send the update file](installation.md#update-the-firmware) from your phone or computer. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project. For example, download the file at home, then send it on the charger’s own Wi-Fi.
 
 ## If something is wrong
 

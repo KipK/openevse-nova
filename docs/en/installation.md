@@ -59,12 +59,12 @@ A meter or a home automation that sends values over HTTP needs no password but a
 
 ## Update the firmware
 
-The firmware is Nova itself. The easiest way is to let [the charger download it](user-guide.md#update-nova). To send it yourself instead, you need the **update file** for your charger’s Wi-Fi board. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project: take `nova-esp32-vX.Y.Z.bin`, where `vX.Y.Z` is the version. The file ending in `-usb.bin` is not for this page. **Install Nova files only, from a source you trust.** Nova checks the file but does not verify the publisher’s signature. Other firmware may ignore your maximum current.
+The firmware is Nova itself. The easiest way is to let [the charger download it](user-guide.md#update-nova) (**Online update**). To send it yourself instead (**Manual update**), you need the **update file** for your charger’s Wi-Fi board. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project: take `nova-esp32-vX.Y.Z.bin`, where `vX.Y.Z` is the version. The file ending in `-usb.bin` is not for this page. **Install Nova files only, from a source you trust.** Nova checks the file but does not verify the publisher’s signature. Other firmware may ignore your maximum current.
 
 1. If the car is charging, press **Pause**.
 2. Open **Settings** > **Firmware**. Unlock the page if it is protected.
-3. Choose the file under **Firmware image**. If the page is protected, enter the installer password again.
-4. Press **Review installation**, then **Install firmware**.
+3. Under **Manual update**, choose the file in **Firmware image**.
+4. Press **Review installation**. In the window that opens, enter the installer password again if the page is protected, then press **Install firmware**.
 5. Wait for Nova to restart. Do not cut the power.
 
 Your settings are kept. If the new version does not start properly, the charger goes back to the previous one and says **Update failed. Previous version running.**
@@ -92,7 +92,7 @@ Under **Settings** > **Firmware**, **Settings file**, you can keep your settings
 
 ## Start over
 
-If you know the password, **Factory reset**, on the **Firmware** page, erases every setting, password, badge, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again. If the **Charging** screen then shows a pause, tap **Resume**.
+If you know the password, **Factory reset**, on the **Firmware** page under **Restart and reset**, erases every setting, password, badge, energy total and the [history](user-guide.md#history). You are asked for the password and to type `factory-reset`. Then do [the first setup](#first-setup) again. If the **Charging** screen then shows a pause, tap **Resume**.
 
 ## You lost the installer password
 

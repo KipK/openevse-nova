@@ -3,7 +3,6 @@
   import Charge from './Charge.svelte';
   import ChargeWarnings from './ChargeWarnings.svelte';
   import Settings from './Settings.svelte';
-  import SettingsFile from './SettingsFile.svelte';
   import Access from './Access.svelte';
   import Badges from './Badges.svelte';
   import ControllerRows from './ControllerRows.svelte';
@@ -226,7 +225,6 @@
             <Light {connection} />
           {:else if page === 'firmware'}
             <Firmware {connection} {now} />
-            <SettingsFile {connection} {now} />
           {:else}
             <Badges {connection} />
             <Access {connection} {now} />

@@ -58,10 +58,10 @@ test('native confirmation sends a raw ESP32 image and shows the new version afte
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
   await page.getByLabel('Firmware image').setInputFiles({ name: 'firmware.bin', mimeType: 'application/octet-stream', buffer: bytes });
   await expect(page.getByText('Image: nova-esp32 · 2.0+new')).toBeVisible();
-  await pin.fill(password);
   await page.getByRole('button', { name: 'Review installation' }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm Nova firmware update' });
   await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Installer password', { exact: true }).fill(password);
   expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true);
   expect(upload).toBeUndefined();
   await dialog.getByRole('button', { name: 'Install firmware' }).click();

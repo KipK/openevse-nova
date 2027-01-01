@@ -59,12 +59,12 @@ Un compteur ou une domotique qui envoie des valeurs en HTTP n’utilise pas ce m
 
 ## Mettre à jour le firmware
 
-Le firmware, c’est Nova lui-même. Le plus simple est de laisser [la borne le télécharger](user-guide.md#mettre-nova-à-jour). Pour l’envoyer vous-même, il vous faut le **fichier de mise à jour** de la carte Wi-Fi de votre borne. Les versions publiées sont sur la [page Releases](https://github.com/KipK/openevse-nova/releases) du projet : prenez `nova-esp32-vX.Y.Z.bin`, où `vX.Y.Z` est la version. Le fichier terminé par `-usb.bin` n’est pas pour cette page. **N’installez que des fichiers Nova provenant d’une source de confiance.** Nova contrôle le fichier mais ne vérifie pas la signature de l’éditeur. Un autre firmware peut ignorer le courant maximal réglé.
+Le firmware, c’est Nova lui-même. Le plus simple est de laisser [la borne le télécharger](user-guide.md#mettre-nova-à-jour) (**Mise à jour en ligne**). Pour l’envoyer vous-même (**Mise à jour manuelle**), il vous faut le **fichier de mise à jour** de la carte Wi-Fi de votre borne. Les versions publiées sont sur la [page Releases](https://github.com/KipK/openevse-nova/releases) du projet : prenez `nova-esp32-vX.Y.Z.bin`, où `vX.Y.Z` est la version. Le fichier terminé par `-usb.bin` n’est pas pour cette page. **N’installez que des fichiers Nova provenant d’une source de confiance.** Nova contrôle le fichier mais ne vérifie pas la signature de l’éditeur. Un autre firmware peut ignorer le courant maximal réglé.
 
 1. Si la voiture charge, appuyez sur **Mettre en pause**.
 2. Ouvrez **Réglages** > **Firmware**. Déverrouillez la page si elle est protégée.
-3. Choisissez le fichier sous **Image du firmware**. Si la page est protégée, saisissez à nouveau le mot de passe installateur.
-4. Appuyez sur **Vérifier l’installation**, puis sur **Installer le firmware**.
+3. Sous **Mise à jour manuelle**, choisissez le fichier dans **Image du firmware**.
+4. Appuyez sur **Vérifier l’installation**. Dans la fenêtre qui s’ouvre, saisissez à nouveau le mot de passe installateur si la page est protégée, puis appuyez sur **Installer le firmware**.
 5. Attendez que Nova redémarre. Ne coupez pas le courant.
 
 Vos réglages sont conservés. Si la nouvelle version ne démarre pas correctement, la borne revient à la précédente et affiche **Mise à jour échouée. Version précédente en service.**
@@ -92,7 +92,7 @@ Dans **Réglages** > **Firmware**, **Fichier des réglages**, vous pouvez garder
 
 ## Repartir de zéro
 
-Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware**, efface tous les réglages, mots de passe, badges, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration). Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre**.
+Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **Firmware** sous **Redémarrage et réinitialisation**, efface tous les réglages, mots de passe, badges, totaux d’énergie et l’[historique](user-guide.md#historique). On vous demande le mot de passe et de saisir `factory-reset`. Refaites ensuite [la première configuration](#première-configuration). Si l’écran **Charge** indique ensuite une pause, appuyez sur **Reprendre**.
 
 ## Mot de passe installateur perdu
 

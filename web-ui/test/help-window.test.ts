@@ -125,7 +125,7 @@ const pages: Record<string, [string, Topic][]> = {
   '#schedule': [['Help: Schedule charging', 'schedule'], ['Help: Stop at a goal', 'goal'], ['Help: Time zone', 'time_zone']],
   '#access': [['Help: Badges', 'badge'], ['Help: HTTP token', 'input_token']],
   '#status': [['Help: Controller firmware', 'old_controller']],
-  '#update': [['Help: Versions', 'update']],
+  '#update': [['Help: Online update', 'update']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
 
