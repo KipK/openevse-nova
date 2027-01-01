@@ -16,7 +16,7 @@
 //! | `POST /debug/deadline {"mode":"fixed"\|"moving"\|"off"}` | inject a link deadline into the control turn: `fixed` is one the tick never consumes (the `stuck` branch), `moving` one that follows the clock (the zero-wait cap) |
 //! | `POST /debug/flash-churn {"period_ms":0\|20..=60000}` | the `config` task erases the last sector of the `spiffs` partition every period (the FS partition, whose first two sectors hold the session history; through the one flash owner; the sector comes from `nvs_map::find_scratch_sector`, which refuses a malformed or overlapping entry) |
 //! | `POST /debug/config-delay {"ms":0..=120000}` | the `config` task waits that long before it observes each new snapshot (design D5 restart tests; above 60 s it wedges the task past the cap on a restart held by a factory reset), and the `otadata` mark waits that long between its erase and its write (task 10.1) |
-//! | `POST /debug/history-hold {"ms":0..=5000}` | each step of the session history (the erase of a sector or the write of a row) logs `hooks: history <step> held` and waits that long before its flash call, already counted as in flight, so a restart can be asked while it runs (`m4-session-history` 3.1) |
+//! | `POST /debug/history-hold {"ms":0..=5000}` | each step of the session history (the erase of a sector or the write of a row) and of the broker certificate logs `hooks: history <step> held` or `hooks: certificate <step> held` and waits that long before its flash call, already counted as in flight, so a restart can be asked while it runs (`m4-session-history` 3.1) |
 //! | `POST /debug/ota-reset {"calls":0..=100000}` | reset the chip right after the Nth flash call of an update (counted from this request; `0` switches it off), logging the call class (`slot-erase`, `slot-write`, `slot-readback`, `otadata-erase`, `otadata-write`, `otadata-readback`, `restore-*`): a power cut between two calls (m1-ota task 3.5; a cut inside a call is not reproducible) |
 //! | `POST /debug/ota-hold {"ms":0..=120000}` | the update's switch waits that long between the `otadata` erase and its write (a restart requested then must wait for the read-back; it does not slow the `config` task's other passes as `config-delay` does) |
 //! | `POST /debug/ota-fail {"fail":["<class>",...]}` | each listed class of switch or restore call (`otadata-erase`, `otadata-write`, `otadata-readback`, `restore-erase`, `restore-readback`) fails once, at its next call, without running (`[]` disarms): the failed switch and the failed restore of m1-ota safety review 4.6 S1 |
@@ -973,6 +973,23 @@ pub async fn before_history_step(op: &config::HistoryOp) {
     }
 }
 
+/// The same for a step of the broker certificate (`m6-mqtt-tls` 1.4), named without its content.
+pub async fn before_certificate_step(op: &config::CertificateOp) {
+    use config::CertificateOp as Op;
+    let ms = HISTORY_HOLD_MS.load(Relaxed);
+    if ms != 0 {
+        let step = match op {
+            Op::Erase { .. } => "erase",
+            Op::Write(_) => "write",
+            Op::Verify(_) => "verify",
+            Op::Mark => "mark",
+            Op::Check => "check",
+        };
+        info!("hooks: certificate {step} held {ms} ms");
+        Timer::after(Duration::from_millis(u64::from(ms))).await;
+    }
+}
+
 /// The `otadata` mark, between its erase and its write: the `config-delay` time, so a restart can be
 /// requested while the entry is blank (task 10.1; the line is the L2 test's trigger).
 pub async fn after_otadata_erase() {
@@ -1555,7 +1572,7 @@ const TLS_BYTES_MAX: u32 = 65_536;
 const TLS_HOST_MAX: usize = 64;
 const TLS_CONNECT: Duration = Duration::from_secs(10);
 /// As the upload waits for the MQTT session's memory (`m2-mqtt-client` D5 step 3).
-const TLS_MQTT_WAIT: Duration = Duration::from_millis(500);
+const TLS_MQTT_WAIT: Duration = crate::http::upload::YIELD_WAIT;
 const TLS_MQTT_POLL: Duration = Duration::from_millis(20);
 /// The whole of a connection, however slowly the server goes.
 const TLS_TALK_MAX: Duration = Duration::from_secs(60);

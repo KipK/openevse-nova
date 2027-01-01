@@ -9,7 +9,8 @@
 //! 2. **Captive answer**: on the access point, a foreign Host outside the API gets a redirect.
 //! 3. **Reply buffer**, from the heap (below); an upgrade of the event stream takes none.
 //! 4. **Framing and body**: a body whose length cannot be trusted is 400, one over `MAX_BODY` is left
-//!    unread (below); the Host and Origin guard still comes before the 400.
+//!    unread (below); the Host and Origin guard still comes before the 400. A broker certificate, the
+//!    one longer body (`api::route::body_limit`), goes to the front of the reply buffer.
 //! 5. **UI asset** (task 5.9): a path that names an embedded asset (`assets.rs`) is answered from the
 //!    image (gzip, `no-cache`, ETag, 304) after the Host and Origin guard.
 //! 6. **Routing**, once: the parts are borrowed into an `api::route::Request` (no picoserve type
@@ -38,7 +39,10 @@
 //! Bounds: the request buffer holds the body too, so there is no second body buffer. A body announced over `MAX_BODY`
 //! is not read: `api` is handed a `MAX_BODY + 1` byte slice from flash, so the 413 comes in the
 //! guard's own precedence (after 403, 404, 405), and picoserve drains the rest under its 5 s read
-//! timeout before it answers. Headers are not copied: `api` bounds Host, Origin, Authorization and
+//! timeout before it answers. A broker certificate (`m6-mqtt-tls` D3, 2048 B at most) does not fit
+//! beside the headers: it takes the first 2048 B of the reply buffer, whose rest holds its short
+//! answer, so it takes no more heap than any request and is freed with it on every path. Without
+//! that buffer it is 503 `busy`. Headers are not copied: `api` bounds Host, Origin, Authorization and
 //! the path itself (a longer one is 403, 401 or 404), so a borrowed slice cannot be cut short and
 //! pass. A header sent twice is ambiguous and is treated as unusable, never as the first or the
 //! last: a second Host is no Host (403), a second Origin is `null` (403), a second Content-Type is
@@ -71,10 +75,10 @@ use alloc::vec::Vec as HeapVec;
 use api::captive::{self, CaptiveAnswer};
 use api::command::render_outcome;
 use api::error::ApiError;
-use api::guard::{HostPolicy, MAX_BODY, check_host_origin};
+use api::guard::{HostPolicy, MAX_BODY, MAX_CERTIFICATE_BODY, check_host_origin};
 use api::mqtt::dispatch::Revisions;
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
-use api::route::{Call, EVENTS_PATH, Request as ApiRequest, dispatch};
+use api::route::{Call, EVENTS_PATH, Request as ApiRequest, body_limit, dispatch};
 use api::state::{
     AccessPointLink, ControllerVersion, EnergyView, InfoDoc, NetworkView, RfidView, SettingsView,
     StateContext, StationLink, info_doc, state_doc,
@@ -108,7 +112,7 @@ use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
 
 mod download;
-mod upload;
+pub(crate) mod upload;
 
 /// Request line, headers and the first bytes of the body (design D12).
 pub(crate) const HTTP_BUFFER: usize = 2048;
@@ -538,6 +542,23 @@ async fn read_body<'b, R: Read>(
     }
 }
 
+/// A broker certificate, read into `room`, which is as long as it may be.
+async fn read_certificate<'b, R: Read>(
+    connection: &mut RequestBodyConnection<'_, R>,
+    room: &'b mut [u8],
+) -> Result<&'b [u8], ApiError> {
+    let body = room
+        .get_mut(..connection.content_length())
+        .ok_or(ApiError::BodyTooLarge)?;
+    let read = connection.body().reader().read_exact(body).await;
+    // As in `read_body`: a part of a certificate goes no further.
+    read.map_err(|_| ApiError::InvalidBody)?;
+    Ok(body)
+}
+
+// What is left of the reply buffer holds the answer of the route, or any error.
+const _: () = assert!(STATE_BUF - MAX_CERTIFICATE_BODY >= ERROR_BUF);
+
 impl PathRouterService for Api {
     async fn call_path_router_service<R: Read, W: ResponseWriter<Error = R::Error>>(
         &self,
@@ -625,10 +646,20 @@ impl PathRouterService for Api {
         // 4. Framing and body.
         let host = wanted.host.get(None);
         let origin = wanted.origin.get(Some(NULL_ORIGIN));
-        let body = if update {
+        let path = parts.path().encoded().as_bytes();
+        let long = body_limit(parts.method().as_bytes(), path) > MAX_BODY;
+        // No room without the large buffer: 503 `busy` below.
+        let (room, buf) = if long && buf.len() > MAX_CERTIFICATE_BODY {
+            buf.split_at_mut(MAX_CERTIFICATE_BODY)
+        } else {
+            (&mut [][..], buf)
+        };
+        let body = if update || (long && room.is_empty()) {
             Err(ApiError::Busy)
         } else if wanted.framing_is_bad() {
             Err(ApiError::InvalidBody)
+        } else if long {
+            read_certificate(&mut body_connection, room).await
         } else {
             read_body(&mut body_connection).await
         };
@@ -637,7 +668,7 @@ impl PathRouterService for Api {
         // So does any answer on the path of a report.
         let path = parts.path().encoded().as_bytes();
         let close = path.starts_with(api::input_report::PATHS)
-            || body.as_ref().map_or(true, |b| b.len() > MAX_BODY);
+            || body.as_ref().map_or(true, |b| core::ptr::eq(*b, &OVERSIZE));
         // A restart or reset token, dropped once the answer is written (module doc); every early
         // return below drops it too, which is what the design asks for a failed write.
         let mut held = Held::none();
@@ -825,6 +856,8 @@ impl Api {
     /// design D3): 192.168.4.1 on the access point, the station's own address on the station (none
     /// while it has none). With the access point kept beside a joined station, a LAN host at
     /// 192.168.4.1 is therefore no valid Host or Origin on the station side.
+    // Out of line for the image size only (change `shared-locks`).
+    #[inline(never)]
     fn with_policy<T>(&self, f: impl FnOnce(&HostPolicy) -> T) -> T {
         let shared = self.shared;
         let mut slot = [Ipv4Addr::UNSPECIFIED; 1];
@@ -891,6 +924,8 @@ impl Api {
 
     /// A request for an embedded UI asset: the Host and Origin check of every route (403
     /// `origin_rejected` for a rebinding host), then GET only, then the cache validator.
+    // Out of line for the image size only (change `shared-locks`), as `with_policy`.
+    #[inline(never)]
     fn answer_ui(
         &self,
         asset: &'static api::ui::Asset,

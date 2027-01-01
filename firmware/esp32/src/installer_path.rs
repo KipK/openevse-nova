@@ -12,6 +12,7 @@
 //! /api/v1/installer/shedding` (`m2-load-shedding` task 4.4: the same, answered by
 //! `SHEDDING_RESULT`; the `config` task hands the stored settings to core 1), `GET`/`PUT
 //! /api/v1/installer/solar` (`m2-solar-divert`: the shedding flow, answered by `SOLAR_RESULT`),
+//! `PUT`/`DELETE /api/v1/installer/mqtt/certificate` (`m6-mqtt-tls`: the flow of the MQTT settings),
 //! `POST /api/v1/installer/wifi-scan` (`m1-web-ui` task 3.2, answered by `scan.rs`: it holds no
 //! lock and never waits on the radio), the controller's own settings and its restart (answered by
 //! `controller_path`), the access by badge (`installer/rfid`, `m4-rfid`: the access check and the
@@ -77,8 +78,9 @@ use api::installer::{
     render_wake,
 };
 use api::mqtt::resource::{
-    MqttView, VehicleResource, render_put_measurements, render_put_mqtt, render_put_vehicle,
-    stage_measurements, stage_mqtt, stage_vehicle,
+    MqttView, VehicleResource, check_certificate, render_certificate, render_put_measurements,
+    render_put_mqtt, render_put_vehicle, stage_certificate, stage_measurements, stage_mqtt,
+    stage_vehicle,
 };
 use api::render::{BufferFull, Reply, STATE_BUF};
 use api::route::InstallerCall;
@@ -95,6 +97,7 @@ use crate::config_task::{
 };
 use crate::controller_path;
 use crate::energy_path;
+use crate::http::HEAP_FLOOR_BYTES;
 use crate::mqtt;
 use crate::raw_lock::CriticalSectionRawMutex;
 use crate::revision;
@@ -263,9 +266,16 @@ pub async fn answer(
             let result = mqtt::RESULT.wait().await;
             return render_mqtt_now(render_put_mqtt, result, buf);
         }
-        // m6-mqtt-tls task 1.4: no certificate sector in this image yet.
-        InstallerCall::PutCertificate(_) | InstallerCall::DeleteCertificate(_) => {
-            return Err(ApiError::StorageError);
+        // The broker certificate (`m6-mqtt-tls` D3): a job of the MQTT settings' slot, with their
+        // flow.
+        InstallerCall::PutCertificate(gated) => {
+            let _serialised = begin_certificate(Some(gated.open(&authorized)?))?;
+            return render_certificate_now(mqtt::RESULT.wait().await, buf);
+        }
+        InstallerCall::DeleteCertificate(gated) => {
+            gated.open(&authorized)?;
+            let _serialised = begin_certificate(None)?;
+            return render_certificate_now(mqtt::RESULT.wait().await, buf);
         }
         InstallerCall::GetMeasurements(gated) => {
             gated.open(&authorized)?;
@@ -449,6 +459,30 @@ pub(crate) fn stage_put(
     stage()?;
     CONFIG_WAKE.signal(());
     Ok(serialised)
+}
+
+/// Stages the broker certificate, or its removal with `None`, up to the wait for its verdict in
+/// `mqtt::RESULT`; the guard as for [`begin_put`]. The key is checked first, with no lock held. The
+/// request then needs its `der` no more: the manager has copies of its own.
+#[inline(never)]
+fn begin_certificate(der: Option<&[u8]>) -> Result<PutGuard, ApiError> {
+    let certificate = der.map(check_certificate).transpose()?;
+    stage_put(&mqtt::RESULT, || {
+        // The copies of the manager, which does not know the floor of HTTP.
+        let copies = der.map_or(0, |der| 2 * (der.len() + CERTIFICATE_EXTRA));
+        if crate::heap::free().saturating_sub(copies) < HEAP_FLOOR_BYTES {
+            return Err(ApiError::Busy);
+        }
+        with_config(|c| stage_certificate(c, &SLOTS, certificate)).unwrap_or(Err(ApiError::Busy))
+    })
+}
+
+/// What `config::StagedCertificate` adds to the certificate: length, checksum, padding.
+const CERTIFICATE_EXTRA: usize = 12;
+
+fn render_certificate_now(result: Result<(), ApiError>, buf: &mut [u8]) -> Result<Reply, ApiError> {
+    let set = read_config(|c| c.certificate_set()).ok_or(ApiError::Busy)?;
+    render_certificate(result, set, buf).map_err(|_| ApiError::Busy)
 }
 
 /// `render_put_mqtt` or `render_put_measurements`.

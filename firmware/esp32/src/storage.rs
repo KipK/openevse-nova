@@ -1,7 +1,8 @@
 //! The configuration storage at boot (design D2 boot order, D7, D8; spec `config-storage`;
 //! task 2.3): partition table at 0x8000 → `nvs` by subtype → the two sectors of the session history
 //! (change `m4-session-history`, design D3: read, never erased here) → first-boot classification and
-//! format → the record map on `ParkedFlash` → every record read → `ConfigManager::load`.
+//! format → the record map on `ParkedFlash` → every record read → `ConfigManager::load` → the mark
+//! of the broker certificate (change `m6-mqtt-tls`, design D2).
 //!
 //! Runs before core 1 starts, so the format and the reads need no hold (they use the raw
 //! `FlashStorage`, or `ParkedFlash`'s read path, which holds core 1 only when it runs).
@@ -26,8 +27,9 @@ use esp_hal::peripherals::FLASH;
 use esp_storage::{FlashStorage, FlashStorageError};
 use log::{info, warn};
 use nvs_map::{
-    BootContent, BootScan, FlashRegions, HistoryScan, HistoryStore, MapError, NvsPartition,
-    PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, RecordMap, find_history_sectors, find_nvs,
+    BootContent, BootScan, CertificateArea, FlashRegions, HistoryScan, HistoryStore, MapError,
+    NvsPartition, PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, RecordMap, find_certificate_sector,
+    find_history_sectors, find_nvs,
 };
 
 use crate::config_task;
@@ -54,6 +56,9 @@ pub struct Storage {
     pub map: Option<Records>,
     /// The flash side of the session history; `None` without a map or a place for it.
     pub history: Option<HistoryStore>,
+    /// The sector of the broker certificate; `None` without a map or a place for it, and then a
+    /// certificate is refused.
+    pub certificate: Option<CertificateArea>,
     /// Built in its static (`config_task::load`), not yet in its slot (`config_task::install`).
     pub config: &'static mut ConfigManager,
     /// The sequence of the `otadata` entry this image booted from (`None`: none selects it), for
@@ -87,9 +92,12 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     crate::fail_boot::before_self_mark();
     let own_seq =
         crate::validity::self_mark_at_boot(&mut flash, &scratch.sector()[..PARTITION_TABLE_LEN]);
-    // Before `open`, which reuses the buffer that holds the partition table.
+    // Before `read_history` and `open`, which reuse the buffer that holds the partition table.
+    let certificate = u32::try_from(flash.capacity())
+        .ok()
+        .and_then(|size| find_certificate_sector(&scratch.sector()[..PARTITION_TABLE_LEN], size));
     let scan = read_history(&mut flash, scratch.sector());
-    let map = match located {
+    let mut map = match located {
         Some(part) => open(flash, part, scratch.sector(), &mut records).await,
         None => None,
     };
@@ -114,6 +122,16 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
             None
         }
     };
+    let certificate = match (certificate, &mut map) {
+        (Some(area), Some(map)) => {
+            config.restore_certificate(Some(certificate_marked(area, map)));
+            Some(area)
+        }
+        _ => {
+            warn!("certificate: no place for one");
+            None
+        }
+    };
     info!(
         "config: commissioned={} installer_max_ma={} pin={:?} mode={:?} storage={}",
         config.is_commissioned(),
@@ -135,6 +153,7 @@ pub async fn boot(flash: FLASH<'static>, device_id: [u8; 3]) -> Storage {
     Storage {
         map,
         history,
+        certificate,
         config,
         own_seq,
     }
@@ -156,6 +175,13 @@ fn read_history(flash: &mut FlashStorage, buf: &mut [u8]) -> Option<HistoryScan>
         scan.add(buf);
     }
     Some(scan)
+}
+
+/// Whether a broker certificate is stored. Not awaited in [`boot`], whose future is static memory: a
+/// read of the flash never waits.
+#[inline(never)]
+fn certificate_marked(area: CertificateArea, map: &mut Records) -> bool {
+    embassy_futures::block_on(area.marked(&mut map.outside()))
 }
 
 /// One `ConfigManager` operation: its result for `done`. Logs the run-time latch once,

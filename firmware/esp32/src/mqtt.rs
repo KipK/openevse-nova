@@ -16,7 +16,7 @@
 //! inbound packet, 1024 B transmit arena) and the boxed session future. Outside a session
 //! (disabled,
 //! waiting for the network, backoff, yielded, stopped) the task holds no heap. Admission is one
-//! synchronous step with no `.await`: the stop and yield flags, the upload memory count, the
+//! synchronous step with no `.await`: the stop, restart and yield flags, the upload memory count, the
 //! settings rev, then every allocation, each one fallible and floor-checked (`http::try_buffer`,
 //! `http::try_box_with`), so a refusal frees what was taken and is `no_memory`, never a reset.
 //! [`HELD_BYTES`] publishes what the session holds, for the upload's admission (task 5.6).
@@ -25,6 +25,13 @@
 //! future. However the session ends (error, settings change, upload yield, link down, factory
 //! reset) the future is dropped first, then the socket is aborted (`abort()`), flushed for at most
 //! 200 ms so the RST goes out (A28), dropped, and only then are the buffers freed.
+//!
+//! **Restart (`m6-mqtt-tls` D6).** Once a restart is requested no attempt starts: the loop stops for
+//! good, and an attempt that was still resolving the name is refused at its admission. A session that
+//! is open goes on until the reset, as do its commands.
+//!
+//! **Encryption (`m6-mqtt-tls` D4).** With the option `tls` no connection is opened, never a clear one.
+//! The encrypted session is that change's task 3.2.
 //!
 //! **Cancellation (A19).** `poll()` and `subscribe()` are cancel-safe (the read of embassy-net's
 //! `TcpSocket` copies bytes only in the poll that returns `Ready`); `publish()` is not, so it never
@@ -106,6 +113,7 @@ use crate::config_task::read_config;
 use crate::http::{split_version, state_context, try_box_with, try_buffer};
 use crate::net;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
+use crate::restart;
 use crate::rng::{self, Purpose};
 use crate::shared::{MQTT_READINGS, published_session_limit, published_state};
 use crate::sntp::unix_s;
@@ -297,7 +305,7 @@ pub fn upload_memory() -> UploadMemory<'static> {
     UPLOAD_YIELD.upload_memory()
 }
 
-/// The heap the session holds now, for `fw::admit`'s free heap and the 500 ms wait.
+/// The heap the session holds now, for `fw::admit`'s free heap and the upload's wait.
 pub fn held_bytes() -> usize {
     HELD_BYTES.load(Ordering::Acquire)
 }
@@ -316,6 +324,8 @@ fn closing(rev: u32) -> bool {
 #[derive(Clone, Copy, Debug)]
 enum Cancel {
     Yield,
+    /// Before the connection only: [`watch`] leaves an open session to the reset.
+    Restart,
     /// A factory reset, and the session did not close in order within the grace
     /// (`SETTINGS_GRACE_MS`), or it was not connected yet (cut at once).
     Reset,
@@ -437,6 +447,14 @@ pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
             idle(Some(YIELD_TICK)).await;
             continue;
         }
+        // After the yield: an update that succeeded stays `yielded` until its restart. Never undone, so
+        // the task has nothing more to wait for than a factory reset or another update.
+        if restart::requested() {
+            policy.stop();
+            set_state(ConnectionState::Backoff);
+            idle(None).await;
+            continue;
+        }
         // The upload's memory is gone and it did not end in a restart: attempt at once, without
         // the backoff (I10). A no-op when the policy was not yielded.
         policy.resume(now);
@@ -484,13 +502,16 @@ struct Memory {
     storage: Vec<u8>,
 }
 
-/// The one synchronous admission step (D5): stop and yield flags, upload memory, settings rev,
-/// up-front
-/// heap sum, then every buffer. No `.await` here and none between this call and the end of the
+/// The one synchronous admission step (D5): stop, restart and yield flags, upload memory, settings
+/// rev, up-front heap sum, then every buffer. No `.await` here and none between this call and the end of the
 /// admission in [`attempt`], so an upload on the same core cannot slip in.
 fn admit(rev: u32) -> Result<Memory, Outcome> {
     if STOPPED.load(Ordering::Acquire) {
         return Err(Outcome::Cancelled(Cancel::Reset));
+    }
+    // Asked while the name was resolved: the loop stops at its next pass.
+    if restart::requested() {
+        return Err(Outcome::Cancelled(Cancel::Restart));
     }
     if yield_active() {
         return Err(Outcome::Cancelled(Cancel::Yield));
@@ -554,8 +575,8 @@ async fn attempt(stack: Stack<'static>, kept: &mut Kept) -> Outcome {
     let Some(settings) = read_config(|c| c.mqtt().clone()) else {
         return Outcome::Failed(ErrorKind::Protocol);
     };
-    // m6-mqtt-tls D4: never in clear. The encrypted session is task 3.2; until then no session is
-    // opened at all. On the copy the session would use, so no later change slips past it.
+    // Never in clear (module doc). On the copy the session would use, so no later change slips past
+    // it.
     if settings.tls {
         return Outcome::Failed(ErrorKind::TlsHandshake);
     }
@@ -806,6 +827,11 @@ impl ToPayload for Payload<'_> {
         }
     }
 }
+
+/// What `minimq` runs on. Named here, and not a parameter of the functions below, so that the client
+/// is built once (28,896 B, `m6-mqtt-tls` C5): the encrypted connection becomes a case of this type.
+type Link<'a, 's> = &'a mut TcpSocket<'s>;
+type Client<'a, 'b, 'l, 's> = minimq::Connection<'a, 'b, Link<'l, 's>>;
 
 /// The session: TCP connect, CONNECT with the will, one SUBSCRIBE per configured topic, then the
 /// receive and publish loop, in which `online` follows the first round of values and the optional
@@ -1152,8 +1178,8 @@ fn command_filter(filter: &str, protocol: MqttProtocol) -> TopicFilter<'_> {
 }
 
 /// One SUBSCRIBE sent; its answer comes with a later `poll()`.
-async fn subscribe<IO: minimq::Io>(
-    conn: &mut minimq::Connection<'_, '_, IO>,
+async fn subscribe(
+    conn: &mut Client<'_, '_, '_, '_>,
     filter: TopicFilter<'_>,
 ) -> Result<Op, ErrorKind> {
     match with_timeout(WRITE_TIMEOUT, conn.subscribe(&[filter], &[])).await {
@@ -1165,8 +1191,8 @@ async fn subscribe<IO: minimq::Io>(
 
 /// One publish, bounded: a failure or a timeout ends the session (a dropped `publish()` leaves the
 /// client unusable). A message that does not fit is skipped (`m3-mqtt-discovery` D2).
-async fn send<IO: minimq::Io>(
-    conn: &mut minimq::Connection<'_, '_, IO>,
+async fn send(
+    conn: &mut Client<'_, '_, '_, '_>,
     topic: &str,
     payload: Payload<'_>,
     retain: bool,
@@ -1201,10 +1227,7 @@ async fn send<IO: minimq::Io>(
 
 /// `offline`, retained, on the old base topic, then DISCONNECT. If `offline` is not out in time the
 /// client may be unusable: no DISCONNECT, the caller's abort lets the broker publish the will.
-async fn close_in_order<IO: minimq::Io>(
-    conn: &mut minimq::Connection<'_, '_, IO>,
-    availability: &str,
-) {
+async fn close_in_order(conn: &mut Client<'_, '_, '_, '_>, availability: &str) {
     let offline = Publication::new(availability, Payload::Bytes(b"offline")).retain();
     if matches!(
         with_timeout(OFFLINE_TIMEOUT, conn.publish(offline)).await,

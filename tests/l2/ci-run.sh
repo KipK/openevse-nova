@@ -165,7 +165,8 @@ smoke() {
     # or a shard that lists the file (the classic-chip emu image skips it). A CI runner also needs the browser's system
     # libraries (`--with-deps` runs apt).
     "$root/tests/l2/.venv/bin/pip" install --quiet playwright==1.66.0
-    # test_tls_*.py (m6-tls-client 3.1, 3.2): the certificates made at run time and the server of raw TLS bytes.
+    # test_tls_*.py (m6-tls-client 3.1, 3.2) and test_mqtt_certificate.py: the certificates made at run time and the server
+    # of raw TLS bytes.
     "$root/tests/l2/.venv/bin/pip" install --quiet cryptography==46.0.3
     if [ "$chip" = esp32s3 ] && { [ "$#" -eq 0 ] || [[ " $* " == *" test_ui_smoke.py "* ]]; }; then
       "$root/tests/l2/.venv/bin/playwright" install ${CI:+--with-deps} chromium

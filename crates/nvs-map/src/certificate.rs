@@ -75,19 +75,21 @@ impl CertificateArea {
     /// succeeded, and for [`CertificateOp::Check`] whether the mark is there. A dropped future is
     /// like a failed call.
     pub async fn perform<F: NorFlash>(&self, flash: &mut F, op: &mut CertificateOp) -> bool {
-        match op {
+        // One write for two operations: each one written out is code in the image.
+        let (at, bytes) = match op {
             CertificateOp::Erase { .. } => {
-                self.holds(self.0, FLASH_SECTOR)
-                    && flash.erase(self.0, self.range().end).await.is_ok()
+                return self.holds(self.0, FLASH_SECTOR)
+                    && flash.erase(self.0, self.range().end).await.is_ok();
             }
-            CertificateOp::Write(staged) => self.write_at(flash, MARK.len(), &staged.image).await,
             CertificateOp::Verify(staged) => {
-                self.read_at(flash, MARK.len(), &mut staged.read_back).await
-                    && staged.read_back == staged.image
+                return self.read_at(flash, MARK.len(), &mut staged.read_back).await
+                    && staged.read_back == staged.image;
             }
-            CertificateOp::Mark => self.write_at(flash, 0, &MARK).await,
-            CertificateOp::Check => self.marked(flash).await,
-        }
+            CertificateOp::Check => return self.marked(flash).await,
+            CertificateOp::Write(staged) => (MARK.len(), &staged.image[..]),
+            CertificateOp::Mark => (0, &MARK[..]),
+        };
+        self.write_at(flash, at, bytes).await
     }
 
     async fn read_at<F: ReadNorFlash>(&self, flash: &mut F, at: usize, bytes: &mut [u8]) -> bool {

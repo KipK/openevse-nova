@@ -222,6 +222,7 @@ async fn main(spawner: Spawner) -> ! {
     let storage::Storage {
         map,
         history,
+        certificate,
         config,
         own_seq,
     } = storage::boot(peripherals.FLASH, storage::device_id()).await;
@@ -293,7 +294,9 @@ async fn main(spawner: Spawner) -> ! {
     // The firmware update's mailbox (change `m1-ota`, task 3.2): the upload route and the
     // `config` task, both on core 0.
     let ota_mailbox = ota::init();
-    spawner.spawn(config_task::config_task(map, history, ota_mailbox).expect("config task"));
+    spawner.spawn(
+        config_task::config_task(map, history, certificate, ota_mailbox).expect("config task"),
+    );
     spawner.spawn(restart::restart_task().expect("restart task"));
     spawner.spawn(installer_path::installer_submit_task().expect("installer submit task"));
     let control_running = wait_for_rapi_uart().await;

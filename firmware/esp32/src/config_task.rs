@@ -1,8 +1,9 @@
 //! The `config` task on core 0 (change `m1-firmware-integration`, design D2, D5, D8; task 2.4):
 //! the flash writer loop of m1-config D1 over the record map on `ParkedFlash`.
 //!
-//! Ownership: the task owns the record map (the one flash owner, design D7) and the two sectors
-//! of the session history (`m4-session-history`), outside the map's range. The
+//! Ownership: the task owns the record map (the one flash owner, design D7), the two sectors
+//! of the session history (`m4-session-history`) and the one of the broker certificate
+//! (`m6-mqtt-tls` D2), outside the map's range. The
 //! `ConfigManager` and the `InstallerAuth` sit in core-0 statics behind short blocking locks,
 //! because the HTTP handlers stage into them (design D5); nothing holds either lock across an
 //! `.await`, and the lock order is config → applier (design D3). Every flash operation runs
@@ -15,10 +16,12 @@
 //! 2. `SLOTS.erase_ordered()` → `factory_reset(now)` (idempotent; the only path to it);
 //! 3. `poll_write` until nothing is due: a `Step::Run` is performed on flash and reported with
 //!    `done`, a `Step::Report` is delivered as is. A `Step::History`, given when no operation is
-//!    due, is one flash call ([`history_step`]), then back to step 1 at once: the latest snapshot
+//!    due, is one flash call ([`history_step`]), and so is a `Step::Certificate`
+//!    ([`certificate_step`]); then back to step 1 at once: the latest snapshot
 //!    and every operation due (an Off commanded during it) go before the next one and before what
 //!    follows here (`m4-session-history` D4). A snapshot published during a store sends the task
-//!    back to step 1 too while a row may start, so that an Off applied then goes before it. Each
+//!    back to step 1 too while a row or a step of the certificate may start, so that an Off applied
+//!    then goes before it. Each
 //!    completion is delivered, in the order the manager produced it and before the next
 //!    `poll_write`, to `InstallerAuth::completed`, `Applier::completed` (then `SUBMIT_WAKE` while
 //!    an apply is pending), the input token's waiter (`token_path::RESULT`), the system, AP password,
@@ -58,13 +61,13 @@ use api::error::ApiError;
 use api::input_token::stored_result;
 use api::installer::{ap_password_result, shedding_result, solar_result, system_result};
 use api::installer_auth::InstallerAuth;
-use config::{Completion, ConfigManager, HistoryOp, HistoryResult, RecordKey, Step};
+use config::{CertificateOp, Completion, ConfigManager, HistoryOp, HistoryResult, RecordKey, Step};
 use embassy_futures::select::{Either4, select4};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use log::{info, warn};
-use nvs_map::HistoryStore;
+use nvs_map::{CertificateArea, HistoryStore};
 use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
@@ -123,11 +126,11 @@ pub static SOLAR_RESULT: Signal<CS, Result<(), ApiError>> = Signal::new();
 /// snapshot (≤ 500 ms).
 pub static CONFIG_WAKE: Signal<CS, ()> = Signal::new();
 
-/// A configuration `Op` (a whole map store or erase, garbage collection included) or a step of the
-/// session history is in flight: the restart wait does not cut it (design D5).
+/// A configuration `Op` (a whole map store or erase, garbage collection included), a step of the
+/// session history or one of the broker certificate is in flight: the restart wait does not cut it (design D5).
 pub static OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Configuration `Op`s and history steps run since boot (wraps): the final check of a foreign
+/// Configuration `Op`s, history and certificate steps run since boot (wraps): the final check of a foreign
 /// switch starts again when one ran after its request (`m1-ota`, safety re-pass of 2.8).
 static OPS_RUN: AtomicU32 = AtomicU32::new(0);
 
@@ -349,9 +352,38 @@ async fn history_step(
     }
 }
 
+/// One flash call on the sector of the broker certificate, as [`history_step`]. The store goes on
+/// from one call to the next in the manager: a client that left changes nothing.
+async fn certificate_step(
+    map: Option<&mut Records>,
+    area: Option<CertificateArea>,
+    mut op: CertificateOp,
+) -> Option<Completion> {
+    OPS_RUN.fetch_add(1, Ordering::AcqRel);
+    OP_IN_FLIGHT.store(true, Ordering::Release);
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::before_certificate_step(&op).await;
+    let call = !matches!(op, CertificateOp::Check);
+    let ok = match (map, area) {
+        (Some(map), Some(area)) => area.perform(&mut map.outside(), &mut op).await,
+        // Not given without them: `restore_certificate` was not called.
+        _ => false,
+    };
+    let completion = with_config(|c| c.done_certificate(now_ms(), op, ok)).flatten();
+    OP_IN_FLIGHT.store(false, Ordering::Release);
+    if call && !ok {
+        warn!("certificate: a flash call failed");
+    }
+    completion
+}
+
 /// Step 3: every step due now. `true`: the caller goes back to step 1, after a step of the session
-/// history or when a new snapshot waits.
-async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>) -> bool {
+/// history or of the broker certificate, or when a new snapshot waits.
+async fn write_due(
+    map: &mut Option<Records>,
+    history: &mut Option<HistoryStore>,
+    certificate: Option<CertificateArea>,
+) -> bool {
     while let Some(step) = with_config(|c| {
         let step = c.poll_write(now_ms());
         if let Some(Step::Report(completion)) = &step {
@@ -367,10 +399,11 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
                 history_step(map.as_mut(), history.as_mut(), op).await;
                 return true;
             }
-            // m6-mqtt-tls task 1.4: never given until the boot restores the certificate's
-            // state; reported failed, so nothing is taken for stored.
             Step::Certificate(op) => {
-                with_config(|c| c.done_certificate(now_ms(), op, false)).flatten()
+                if let Some(c) = certificate_step(map.as_mut(), certificate, op).await {
+                    deliver(c);
+                }
+                return true;
             }
             Step::Run(op) => {
                 // m2-mqtt-client D7 "Keys before the mark": every record kind keeps an item
@@ -403,9 +436,11 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
         if let Some(c) = completion {
             deliver(c);
         }
-        // An Off applied during this step goes before a row (m4-session-history D4). Only with a
-        // row to come: else the next operation would wait for one more turn.
-        if SNAPSHOT_TO_CONFIG.signaled() && with_config(|c| c.history_may_start()) == Some(true) {
+        // An Off applied during this step goes before a row (m4-session-history D4) or a step of the
+        // certificate. Only with one to come: else the next operation would wait for one more turn.
+        if SNAPSHOT_TO_CONFIG.signaled()
+            && read_config(|c| c.history_may_start() || c.certificate_busy()) == Some(true)
+        {
             return true;
         }
     }
@@ -417,6 +452,7 @@ async fn write_due(map: &mut Option<Records>, history: &mut Option<HistoryStore>
 pub async fn config_task(
     mut map: Option<Records>,
     mut history: Option<HistoryStore>,
+    certificate: Option<CertificateArea>,
     mailbox: &'static Mailbox,
 ) -> ! {
     info!(
@@ -448,7 +484,7 @@ pub async fn config_task(
             // The session stops for good when the reset begins (`m2-mqtt-client` D7).
             crate::mqtt::factory_reset_began();
         }
-        if write_due(&mut map, &mut history).await {
+        if write_due(&mut map, &mut history, certificate).await {
             // Module doc, step 3. A `request` taken stays for later.
             fresh = false;
             continue;

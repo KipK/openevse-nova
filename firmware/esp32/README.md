@@ -95,7 +95,10 @@ charge, range, remaining charge time, charge limit; all readings in `shared::MQT
   PUT of either clears every reading and reconnects. `GET`/`PUT /api/v1/installer/vehicle`: the
   four topics of the car, a record of its own; a stored PUT clears the values of the car only and reconnects. The broker
   may refuse a vehicle topic without ending the session: `refused` names it. The same for the topic of the overrun
-  signal, which only sets the last error.
+  signal, which only sets the last error. `PUT`/`DELETE /api/v1/installer/mqtt/certificate`, always with a session: the
+  broker certificate (DER, 2048 B at most), in sector 30 of the `spiffs` partition. The `config` task stores it, one
+  flash call per turn (`config_task::certificate_step`), and the session starts again. Until the encrypted session
+  exists (`m6-mqtt-tls` 3.2), the option `tls` opens no connection.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.
 - Heap rule: a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
@@ -103,7 +106,8 @@ charge, range, remaining charge time, charge limit; all readings in `shared::MQT
   `HEAP_FLOOR_BYTES` after them, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
   Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
 - Upload yield: a firmware upload with its proof (the PIN matched, or the Firmware page is open) asks the session to end (abort, no DISCONNECT, so
-  the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`). The
+  the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`),
+  which waits at most 2000 ms for them (`YIELD_WAIT`). The
   task then stays `yielded` until the restart after the update. After a refused or abandoned upload it attempts again
   once the upload's token and memory are gone (within 2000 ms; an upload abandoned during a sector write waits
   for the `config` task to drop its block). Readings keep their receive time.
@@ -159,38 +163,81 @@ flip a byte before a read-back.
 
 ## Publishing a version
 
-A version is a tag `vX.Y.Z` on a commit of `main` (numbers without a leading zero: `v1.2.0`, never `v1.02.0`).
-Pushing the tag publishes it. Nothing is tested again then, so first check that CI is green on that commit.
+The Firmware page of Nova offers three channels:
 
-```sh
-git switch main && git pull
-git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0   # one tag at a time
-```
+| Channel | Name | What it holds | Release page |
+|---|---|---|---|
+| Development | `1a2b3c4` | the last commit of `main` that passed every test | no |
+| Beta | `v1.3.0-beta.2` | the highest of all versions, beta or stable | yes, marked as a prerelease |
+| Stable | `v1.2.0` | the highest `vX.Y.Z` | yes |
 
-1. `release.yml` builds `release esp32` and creates the release page with `nova-esp32-v1.2.0.bin` (update file) and
-   `nova-esp32-v1.2.0-usb.bin` (first installation).
-2. `site.yml` then copies the update files of the three highest versions to `https://kipk.github.io/openevse-nova/`,
-   with `latest.json`. A charger can see it up to 10 minutes later.
+A commit is published, in any channel, only when one run of the **nightly** workflow passed every test on it, in at
+most two attempts. A version goes through the three channels, always on one and the same commit: development, then
+beta, then stable.
 
-Check that both runs are green under **Actions**, then open `latest.json` on that site.
+**Never push a `v*` tag.** It starts nothing, and this repository refuses to move or delete it: its number is lost.
+The **release** workflow creates the tag, as its last step.
 
-Nothing is published when the tag has another form, its commit is not on `main`, its release exists already, or the
-build fails, passes its size limit or does not print `help: vX.Y.Z`. That line says which help texts the image reads:
-`help: main` means that the commit has no such tag, or that the tree is not clean. The error of the run says which.
-A tag without a release page can be deleted (`git push origin :v1.2.0 && git tag -d v1.2.0`) and pushed again.
-Never move a tag that has a release: take a new number.
+### 1. Development
 
-If the release run failed after the build, use **Re-run failed jobs**; delete a leftover draft of that version first.
-If only the site failed, start it by hand: **Actions** > **site** > **Run workflow**, on `main`.
+The **nightly** workflow runs on `main` every night. To publish at once: **Actions** > **nightly** >
+**Run workflow**, branch `main` (more than an hour). When it is green, **site** starts by itself and publishes the
+image. `latest.json` on <https://kipk.github.io/openevse-nova/latest.json> then names the commit (up to 10 minutes
+later).
+
+### 2. Beta
+
+1. On a charger, install the development version from its Firmware page (channel Development) and try it. Note its
+   7 characters: they name the commit.
+2. **Actions** > **release** > **Run workflow**, branch `main`: version `v1.3.0-beta.1`, commit = those 7 characters.
+3. Check that **release**, then **site**, are green. The release page holds `nova-esp32-v1.3.0-beta.1.bin` (update
+   file) and `nova-esp32-v1.3.0-beta.1-usb.bin` (first installation), and can no longer be changed.
+
+### 3. Stable
+
+Once the beta did well on a charger: **release** again, with version `v1.3.0` and the commit of the beta.
+
+### What is refused
+
+The run fails before anything is written, so there is no tag and the same version can be asked for again:
+
+- the version is not `vX.Y.Z` or `vX.Y.Z-beta.N` (N from 1 to 99, no leading zero);
+- a stable version without a published beta of its number on the very same commit;
+- the commit is not on `main`, has no successful **nightly** run, or its time is later than now;
+- the number is not higher than every `v*` tag (that of a withdrawn version counts), or the commit does not hold the
+  highest one: once `v1.1.0-beta.1` is out, there is no `v1.0.1` any more;
+- `.github/workflows/` of the commit differs from that of `main`: run **nightly** on a newer commit (for a stable
+  version, publish a new beta there first);
+- the build fails, passes its size limit, or does not print `help: <version>`.
+
+### If something fails
+
+- **publish** job: if a draft of the version is left on the **Releases** page, delete it, then **Re-run failed jobs**.
+- **site**: start it by hand, **Actions** > **site** > **Run workflow**, branch `main`.
+- GitHub refuses the tag to the workflow (to be seen at the first version): delete the draft, download the artifact
+  `release-files` from the run page, then **Releases** > **Draft a new release**: the version as a new tag, the commit
+  as target, both files, **Set as a pre-release** for a beta, **Publish**. Then run **site** by hand.
 
 ### Withdraw a version
 
-1. On GitHub, edit its release, tick **Set as a pre-release**, save.
-2. **Actions** > **site** > **Run workflow**, on `main`.
+**A version** (stable or beta): delete its release on the **Releases** page, then run **site** by hand. Its file is
+then nowhere, and its channel names the highest of the others. The tag stays, and its number is never used again. A
+stable version and its beta are the same code: if the code is at fault, delete both releases.
 
-The site then no longer holds it, and `latest.json` names the highest of the others. Chargers that installed it keep
-it: publish a corrected version with a higher number. Keep the release: do not delete it. If it was the only one, the
-site run fails and the site keeps it: publish a higher version, or unpublish the site under **Settings** > **Pages**.
+**A development version**: first correct `main` (revert) and push, else the next night publishes the same fault
+again. Then delete every **nightly** run of that commit (**Actions** > **nightly** > the run > **...** > **Delete
+workflow run**) and run **site** by hand. Run **nightly** to publish the corrected commit.
+
+A faulty beta is often the development version too: do both.
+
+Chargers that installed a withdrawn version keep it: publish a corrected one with a higher number. If nothing is left
+to publish, **site** fails and the site stays as it is: unpublish it under **Settings** > **Pages**.
+
+### An older version on a charger
+
+The page lets a user install a version that may be older than the one running. An older version that cannot read
+the essential settings of a newer one is never confirmed: a restart of Nova brings the newer version back. If Nova
+then stays on Off or refuses the password, restart it. Do not use the reset by the button for that.
 
 ### No custom domain
 

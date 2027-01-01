@@ -42,6 +42,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 API = "/api/v1/"
 WRONG_PIN = "000000"
 FIRMWARE = "installer/firmware"
+CERTIFICATE = "installer/mqtt/certificate"
 NO_SESSION = (401, "unauthorized")
 # The pages that can be open, in the order `info` names them (design D1).
 PAGES = ("schedule", "solar", "shedding", "vehicle", "network", "mqtt", "measurements", "energy", "firmware",
@@ -118,6 +119,8 @@ WRITES = [
      {"code": "invalid_field", "field": "open_pages"}),
     ("POST", "installer/input-token", {"action": "issue", "current_pin": TEST_PIN}, 200, {"token": ANY}),
     ("PUT", "installer/mqtt", MQTT, 200, {"port": 1884, "base_topic": "nova/x"}),
+    ("PUT", CERTIFICATE, b"not a certificate", 422, {"code": "invalid_field", "field": "certificate"}),
+    ("DELETE", CERTIFICATE, {}, 200, {"certificate_set": False}),
     ("PUT", "installer/measurements", MEASUREMENTS, 200, MEASUREMENTS),
     ("PUT", "installer/vehicle", VEHICLE, 200, VEHICLE),
     ("PUT", "installer/wake", WAKE, 200, WAKE),
@@ -178,7 +181,8 @@ def send(unit, method: str, path: str, body=None, token: str | None = None, *, h
     if method == "POST" and path == FIRMWARE:
         body, headers = b"x" * 100, {"Content-Type": "application/octet-stream", **headers}
     elif method != "GET":
-        headers = {"Content-Type": "application/json", **headers}
+        kind = "application/octet-stream" if (method, path) == ("PUT", CERTIFICATE) else "application/json"
+        headers = {"Content-Type": kind, **headers}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     raw = body if isinstance(body, bytes) else b"" if body is None else json.dumps(body).encode()
@@ -291,7 +295,7 @@ def test_a_malformed_body_is_refused_by_every_write(unit, token):
     """400 with a session, where `test_no_session_no_installer_route` gets 401 for the same body."""
     wrong = []
     for method, path, *_ in WRITES + LAST:
-        if path == FIRMWARE:  # its body is the image
+        if path in (FIRMWARE, CERTIFICATE):  # the image; the DER, and a DELETE that ignores its body
             continue
         answer = send(unit, method, path, b"garbage", token if _needs_session(path) else None)
         if code(answer) != (400, "invalid_body"):

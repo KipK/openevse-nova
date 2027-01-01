@@ -25,8 +25,9 @@
 //!
 //! MQTT yield (change `m2-mqtt-client` task 5.6, design D5): `fw::admit` counts the heap the MQTT
 //! session holds as free; after the proof wait, the upload takes the MQTT resume token and waits at
-//! most 500 ms (20 ms polls) for the session to hold no heap, at once when it holds none, never on
-//! the `yielded` status; then the work block as before. Held bytes not 0 in time: 503 `busy`.
+//! most 2000 ms ([`YIELD_WAIT`], 20 ms polls) for the session to hold no heap, at once when it holds
+//! none, never on the `yielded` status; then the work block as before. Held bytes not 0 in time: 503
+//! `busy`.
 //!
 //! [`admission`], [`ready`], [`Image`], [`switch`] and [`answer`] are also those of an image that the
 //! charger downloads itself (`download.rs`).
@@ -48,6 +49,7 @@ use picoserve::request::{RequestBodyConnection, RequestParts};
 use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 
 use api::error::ApiError;
+use api::firmware_update::attempts::DOWNLOAD_MAX_MS;
 use api::firmware_update::site::{Range, Version};
 use api::firmware_update::{
     self as fw, ACCEPTED_BUF, ChargerView, ContentLength, Heap, Unit, UploadCheck, UploadProof,
@@ -81,9 +83,25 @@ const PROOF_WAIT_MS: u64 = 3000;
 /// How often the wait reads the snapshot (core 1 publishes every 500 ms).
 const PROOF_POLL_MS: u64 = 250;
 const SECTOR: usize = nvs_map::FLASH_SECTOR;
-/// The longest wait for the MQTT session's memory (m2-mqtt-client D5 step 3), and its poll period.
-const YIELD_WAIT: Duration = Duration::from_millis(500);
+/// The longest wait for the MQTT session's memory (m2-mqtt-client D5 step 3), and its poll period: a
+/// computation of its handshake keeps core 0 up to 1200 ms, then its socket has 200 ms to leave
+/// (`m6-mqtt-tls` D6).
+pub(crate) const YIELD_WAIT: Duration = Duration::from_millis(2000);
 const YIELD_POLL: Duration = Duration::from_millis(20);
+
+// An update never outlives its hold (`m6-github-update` D4b): the proof, MQTT's memory, the bytes of a
+// download or of an upload, about 10 s for the last flash call behind a store of the user and the
+// final check, then the restart.
+const _: () = assert!(DOWNLOAD_MAX_MS == TOTAL_TIMEOUT.as_millis());
+const _: () = assert!(
+    PROOF_WAIT_MS
+        + YIELD_WAIT.as_millis()
+        + DOWNLOAD_MAX_MS
+        + 10_000
+        + nvs_map::RESTART_AFTER_SWITCH_MS
+        + api::reset::UNATTENDED_RESTART_WAIT_MS
+        < evse_core::charger::HOLD_MAX_MS
+);
 
 #[cfg(feature = "esp32")]
 const CHIP_ID: u16 = nvs_map::CHIP_ESP32;
