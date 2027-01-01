@@ -35,7 +35,7 @@ The Firmware page SHALL offer to check for updates. Only on that press SHALL the
 - **THEN** the page says that it cannot check for updates, and sending a file is still offered
 
 ### Requirement: The Firmware page warns before a test or older version
-Before the installation, the page SHALL say that a beta or a development version is a test version. Unless the versions offered and running both have a number and the one offered is higher, it SHALL say that the version may be older, that some settings may be lost, and to check them afterwards. A beta SHALL count as lower than the version it prepares. The help SHALL advise to download the settings file first.
+Before the installation, the page SHALL say that a beta or a development version is a test version. Unless the versions offered and running both have a number and the one offered is higher, it SHALL say that the version may be older, and to check the limits and protections afterwards. A beta SHALL count as lower than the version it prepares. The help SHALL advise to download the settings file first.
 
 #### Scenario: Stable chosen from a beta
 - **WHEN** Nova runs `v1.3.0-beta.2` and stable is still `v1.2.0`

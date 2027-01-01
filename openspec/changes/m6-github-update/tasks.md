@@ -11,7 +11,7 @@ After `m6-tls-client`. Same branch.
 - [x] 0.4b `safety-reviewer` on the shared update path (D3, D4b, failure modes). Done 2026-12-31: no high finding; six medium and seven low, folded into D3, D3b, D4b, the failure modes, `network` and `firmware-update`, and into `m6-tls-client` and `m6-ap-memory`
 - [x] 0.5 Owner, 2027-01-01: three channels; development each night or by hand, every test passed for the three; an older version may be installed, with a message; page limit 134,656 B; the first publications of 1.1 agreed
 - [x] 0.6 Design review of D1, D1b to D1d, D2 and D2b by a fresh `architect`. Done 2027-01-01: two high findings (a tag refused after it is pushed; a commit time in the future), folded with the others into D1b and D1d
-- [ ] 0.6b `safety-reviewer` on D1c, D1d and the failure rows "Older version installed". Check: no open high finding before the first publication
+- [x] 0.6b `safety-reviewer` on D1c, D1d and the failure rows "Older version installed". Done 2027-01-01: one high finding, in the text (B33), corrected; two in the code of today, now 2.7 and 2.8
 
 ## 1. Publication
 
@@ -43,6 +43,8 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 - [x] 2.4 [L1] What is tried again (D4b), with a given clock and a given address of the station. Check: first failure, certificate, 3 openings, 10 openings, 40 s without an address, cut in the middle of a sector; 300 s with slow flash calls, a reopening at 299 s, each wait cut at what is left; no opening while an Off is due; end on a restart or a factory reset, at each wait
 - [x] 2.5 [L1] Nova's own restart after a first setup waits while an update runs, by file too (`WifiPolicy::take_restart_due`, looked at again every second). It asks about the update alone, not `is_held()`: a factory reset that stalls must not keep it away. Check: scenarios of `network`; a reset that holds its latch delays nothing
 - [ ] 2.6 [L1] The three forms in `Version::parse`, 26 bytes, longest request 142 bytes; `openapi.yaml` and its samples. Check: scenarios of `published-updates`; random texts never give another host or path, with the two new forms among them; `v99999.99999.99999-beta.99` fills 32 bytes with `0.0.0+` and is accepted
+- [ ] 2.7 [L1] An image that is not confirmed does not replace by itself a record of a newer format: the careful values apply, and the newer image finds its settings again. A change asked for by the user is stored as today. Check: user record of a newer version, restart, newer image: schedule, limit and mode as before; an Off given meanwhile is kept
+- [ ] 2.8 [L1] `nvs-map`: kinds of record that the image does not know never make the known ones unreadable, a power cut at any point of a collection included. Check: a future kind in the map, cuts at each flash word, damaged byte; the records of today unchanged. Review by a read-only `senior-dev`. Before the first publication: an image in the field cannot be corrected
 
 ## 3. Firmware
 
@@ -64,7 +66,7 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 - [x] 5.2 Both guides: update from the charger, the charger needs Internet, sending a file as before or if the connection is too slow. Check: help and guide tests. Done 2027-01-01
 - [x] 5.3 `tools/check.sh` on the merged tree. Check: every job passes. Done 2027-01-01 on `56eabd1e`; `release esp32` 1,548,848 B
 - [ ] 5.4 [L1] The page of D2b: channels, two warnings, links, help of a beta; the limit of 134,656 B in `ui_pack.rs` and in each text that names it. Check: scenarios of `web-ui`; the order of B34 in Chromium, Firefox and WebKit; `npm run check`, `npm test`, Chromium at 320 px in both languages, `tools/ui-size.sh origin/main` against +463 B
-- [ ] 5.5 Both guides and the text of the "?": the three channels, which one to choose (stable, in doubt); after a stable version the page is on stable again. Before an older version: download the settings file, sure to serve again only once back on the newer version (D1c); then what may happen (B33: option ignored, a protection included; Off and 6 A; no charge until the installer maximum is set; reset by the button). Check: help and guide tests
+- [ ] 5.5 Both guides and the text of the "?": the three channels, which one to choose (stable, in doubt); after a stable version the page is on stable again. Before an older version: download the settings file, sure to serve again only once back on the newer version (D1c); then what may happen (B33): limits and protections to check; if Nova stays on Off or refuses the password, restart it and the newer version comes back; never the reset by the button for that. Check: help and guide tests
 - [ ] 5.6 Code review of 1.4 to 5.5 in one round, then `tools/check.sh` on the merged tree. Check: no open high finding, every job passes
 
 ## 6. Hardware, owner

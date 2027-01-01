@@ -8,7 +8,7 @@ To update Nova today, the user finds the right file on GitHub, downloads it, the
 
 - Each published version is on the project's GitHub release page, as usual, and the same file is put on its GitHub Pages site for the charger, with a small file that names the latest ones. A bad version is withdrawn by deleting its release and running the workflow again.
 - Three channels: **stable** (`v1.2.0`), **beta** (`v1.3.0-beta.2`, a prerelease) and **development** (the last commit of the main branch that passed every test, without a release page). The user chooses on the page, which starts on the channel of the running version. Nothing is stored in the charger.
-- An older version can be installed too. The page then says that some settings may be lost.
+- An older version can be installed too. The page then says to check the limits and protections.
 - A version is published by starting a workflow by hand. Its tag is created last, once every check has passed.
 - Nothing is published, in any channel, from a commit that did not pass every automatic test.
 - The Firmware page gets a "Check for updates" button. If the channel has another version, one press installs it.
@@ -39,7 +39,7 @@ The owner enabled GitHub Pages on 2026-12-31, and releases that cannot be change
 
 ## Safety impact
 
-The update holds the charger paused, as the update by file does, and lasts longer if the network is slow (300 s at most). No RAPI or current code changes. Beta and development bring less tried images to real chargers: only commits that passed every automatic test are published, and the page warns. An older version ignores the options that it does not know, protections included: the page says to check the settings. A cut resumes by itself, within these 300 s. `safety-reviewer` checks the design and the shared update path.
+The update holds the charger paused, as the update by file does, and lasts longer if the network is slow (300 s at most). No RAPI or current code changes. Beta and development bring less tried images to real chargers: only commits that passed every automatic test are published, and the page warns. An older version ignores the options that it does not know: the page says to check the limits and protections. A cut resumes by itself, within these 300 s. `safety-reviewer` checks the design and the shared update path.
 
 ## Decided by the owner (2026-12-31)
 

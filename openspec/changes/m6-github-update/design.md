@@ -42,7 +42,7 @@ Crates touched: `api` (admission, address, answers of the server, tested on the 
 | B30 | `git describe` with `--match 'v[0-9]*-beta.*'` finds a beta tag and leaves `v1.0.0-rc1` out; `v1.0.0` on the same commit is found first by the present rule. `github.com/…/commits/<7 characters>` answers | tried, 2027-01-01 |
 | B31 | The token of a workflow cannot create a release on a commit whose `.github/workflows/` differs from that of the default branch: 404 or 403, and no setting allows it | GitHub's documentation, REST, "Create a release", 2027-01-01 |
 | B32 | A run can be started again for 30 days, on the same commit; starting the failed jobs again also starts those that wait for them | GitHub's documentation, 2027-01-01 |
-| B33 | What an image does with the settings of a newer one. Option that it does not know: ignored, without a warning. Record in a newer format: unreadable. User record: Off, 6 A, no schedule. Installer record: maximum 0 A, so no charge until it is set. Credentials: no password is accepted, and only the reset by the button, or an erase, gets out of it | `config` spec: "Records hold optional entries", "Unreadable or missing records fail safe", "recovery required" |
+| B33 | What an image does with the settings of a newer one. Option that it does not know: ignored, without a warning; an option is never a limit, a permission or an Off. Record of the user, the installer, the system or the credentials in a newer format: unreadable. It then takes careful values (Off and 6 A, or a maximum of 0 A), cannot be updated nor change its installer settings, and **is never confirmed: the next restart brings the newer image back**. Another record in a newer format (MQTT, RFID, vehicle): that function stops, and the image is confirmed | `config` spec; `config/src/record.rs`, `gates_image_mark`; `firmware/esp32/src/validity.rs`; `manager.rs` |
 | B34 | `localeCompare` with `numeric`, and a `~` added to both versions, puts `v1.3.0-beta.10` after `-beta.9`, and both before `v1.3.0` | Node and Chromium, 2027-01-01; Firefox and WebKit: in 5.4 |
 
 ## Decisions
@@ -68,6 +68,7 @@ One host, one certificate profile, no redirection, no address to keep. A publish
 | The commit is not on `main`, or has no successful run of all the tests (D1d) | |
 | The commit time is later than now | The image would refuse the time of every server (B29) |
 | The number is not higher than every `v*` tag, or the commit does not hold that of the highest one | Every version comes from `main`: `v1.0.1` after `v1.1.0-beta.1` would bring the beta to the users of stable as a small correction. The tag of a withdrawn version counts |
+| A stable version whose commit has no published beta of the same number | It was not tried on a charger as a version. `v1.0.0` is a beta `v1.0.0-beta.N` that did well, on the same commit |
 | The workflows of the commit differ from those of `main` | GitHub would refuse the last step (B31). Run the tests on a newer commit |
 | The build does not print `help: <version>` | The image would not be the version asked for |
 
@@ -94,7 +95,7 @@ The site is a workflow of its own, started by `workflow_run`: it then runs on `m
 
 **The page offers the version of the channel as soon as it is not the one that runs**, older or not (owner, 2027-01-01). It says "This version may be older" unless both are numbers and the one offered is higher. A commit has no order, so a development version on either side always gives the message: it may be older after a withdrawal, or beside an image built by hand.
 
-**What an older version does with newer settings** is already decided, and careful (B33): it never charges more than it should because a record cannot be read. But it also ignores an option that it does not know, a protection included, without a word. And credentials in a newer format lock the settings until the reset by the button, inside the charger. The page says to check the settings, the help and the guides say to download the settings file first. That file is sure to serve again only on the newer version: an older one refuses it whole if it names a section or a field that it does not know (`web-ui` spec, restoration). On the older version, the settings may have to be typed again. The automatic return of a new image that does not start is unchanged.
+**What an older version does with newer settings** is already decided, and careful (B33). It never charges more than it should because a record cannot be read. If it cannot read the essential ones, it does not stay: Nova has to be restarted, and the newer version comes back. Two things are corrected before the first publication, since an older image in the field cannot be: it replaces the unreadable user record by Off and 6 A within a second, so the newer version comes back without its schedule and its limit (2.7); and a power cut while it tidies a storage that holds a kind of record it does not know can make the storage read-only (2.8). An option that it does not know is ignored without a word: the page says to check the limits and the protections, the help and the guides say to download the settings file first. That file is sure to serve again only on the newer version: an older one refuses it whole if it names a section or a field that it does not know (`web-ui` spec, restoration). Nothing older than the image that refuses a clear connection with `tls` on is ever published (`m6-mqtt-tls` D3).
 
 **Nothing is stored in the charger.** The page starts on the channel of the running version: `-beta.` is beta, another number is stable, any other build is development. After `v1.3.0` a beta tester is on stable, and chooses beta again for the next one.
 
@@ -135,7 +136,7 @@ The list **Versions** (Stable, Beta, Development) above "Check for updates", wit
 | The channel has the running version, or none | No other version in this channel. | Pas d'autre version dans ce canal. |
 | A version is found | Version: {version} | Version : {version} |
 | It is a beta or a development version | Test version, tried little or never on a real charger. | Version d'essai, peu ou jamais essayée sur une vraie borne. |
-| It is not known to be newer | This version may be older. Some settings may be lost: check them afterwards. | Cette version peut être plus ancienne. Certains réglages peuvent être perdus : vérifiez-les après l'installation. |
+| It is not known to be newer | This version may be older. Check your limits and protections afterwards. | Cette version peut être plus ancienne. Vérifiez vos limites et vos protections après l'installation. |
 
 When both apply, both are shown, one under the other: one text made of the two costs 29 B more. "What's new" leads to the release page, or to the list of commits for a development version. The help and the guides of a beta are those of its tag. Those of a development version are those of `main`, as today.
 
@@ -343,9 +344,10 @@ No test image carries a version with a number, and none can reach the site: the 
 | | Site published during a download | The file is still there (two of each). After a withdrawal it is not: 502 `not_published`, no switch |
 | | Development version withdrawn without a correction of `main` | Published again the next night: the correction comes first (D1b) |
 | | Nothing left to publish | The run fails, the site keeps what it has: unpublish it under **Settings** > **Pages** |
-| Older version installed | Option that it does not know | Ignored, a protection included: the message says to check the settings |
-| | User or installer record in a newer format | Off and 6 A, or no charge until the installer maximum is set (B33). Never a higher current |
-| | Credentials in a newer format | No password is accepted: reset by the button. The guides say it |
+| Older version installed | Option that it does not know | Ignored: the message says to check the limits and protections |
+| | Record of the user, installer, system or credentials in a newer format | Off and 6 A, or no charge; a car may start at plug-in if the manual start was asked for. Never confirmed: a restart brings the newer version back (B33), with its settings (2.7) |
+| | MQTT, RFID or vehicle record in a newer format | That function stops: load shedding on its fallback, no badge accepted. To be set again |
+| | Kind of record that it does not know, power cut during a collection | The records stay readable (2.8) |
 | | Settings file made by the newer version | Refused whole if it has a field that the older one does not know: typed again by hand |
 | | It does not start | Returns to the previous one by itself |
 | Choice | `latest.json` older than the running version | The former version is offered, with the message |
