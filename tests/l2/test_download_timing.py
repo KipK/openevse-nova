@@ -48,6 +48,10 @@ HOLD_MAX_MS, DOWNLOAD_MAX_MS, RESTART_WAITS_MS = 400_000, 300_000, 60_000
 # during it is read at its end. One sent before it, as the second one here, has its store done first.
 AFTER_HELLO_S = (0.3, 0, 0.2)
 MET_MS = 100  # of a computation that the command waited for: well over the 20 to 40 ms that it takes by itself
+# On a slow runner the three Offs above can all be stored before the computation starts (CI run 53138386024): more
+# openings, until one Off meets it. Each one takes sectors of the download, which must still run after the last Off.
+MORE_AFTER_HELLO_S = (0.5, 0.8, 0.4, 1.0)
+OPENING_SECTORS, WRITING_SECTORS = 60, 160  # left for one more opening, and for the three Offs of "writing"
 HELD = re.compile(r"^\s*(\d+) INFO\s+\S+: hooks: core 0 held for (\d+) ms$", re.M)
 OVER = re.compile(r"^\s*(\d+) INFO\s+\S+: hooks: handshake over, 3 signatures$", re.M)
 FIGURES: dict = {}
@@ -114,16 +118,27 @@ def _off_while_opening(unit, site, after_hello_s: float) -> dict:
     time.sleep(after_hello_s)
     off = _off(unit)
     began, over = times(_log(unit)[mark:], OPENS)[0], int(wait_log(unit, OVER, mark, timeout_s=10)[1])
-    assert began < off["given"] < over, "the Off was not given during the handshake"
-    return {"after_hello_s": after_hello_s, "ms": off["stored"] - began, **off}
+    return {"after_hello_s": after_hello_s, "ms": off["stored"] - began, "during": began < off["given"] < over, **off}
+
+
+def _offs_while_opening(unit, site, sectors: int, reserve: int) -> list[dict]:
+    """The Offs of `AFTER_HELLO_S`, then those of `MORE_AFTER_HELLO_S` while none has met a computation and `reserve`
+    sectors of the `sectors` of the image are left."""
+    offs = [_off_while_opening(unit, site, after_s) for after_s in AFTER_HELLO_S]
+    for after_s in MORE_AFTER_HELLO_S:
+        if max(off["held_ms"] for off in offs) >= MET_MS or sectors - received(unit) // SECTOR < reserve:
+            break
+        offs.append(_off_while_opening(unit, site, after_s))
+    return offs
 
 
 @pytest.mark.parametrize("layout", ["dual", "single"])
 @pytest.mark.parametrize("streams,collecting", [(1, "writing"), (2, "opening")])
 def test_scenario_off_heap_and_link_with_the_pages_of_others(images, layout, streams, collecting):
-    """Three Offs while sectors are written and three while a connection opens, each stored within 5000 ms, the first
-    of all by the store that collects. The event streams are not those of the page that asks. The heap stays over its
-    floor, a handshake with its box included, and the frames of the link keep their pace."""
+    """Three Offs while sectors are written and three or more while a connection opens (until one meets the computation
+    of the signatures), each stored within 5000 ms, the first of all by the store that collects. The event streams are
+    not those of the page that asks. The heap stays over its floor, a handshake with its box included, and the frames of
+    the link keep their pace."""
     rng = random.Random(20270101)
     with _unit(images, layout, f"{layout}-{streams}") as unit, \
             ready_site(unit, images, WORKDIR, P384_ROOT) as site:
@@ -135,10 +150,11 @@ def test_scenario_off_heap_and_link_with_the_pages_of_others(images, layout, str
             thread, result = start(unit, "v1.2.0")
             wait_received(unit, 2 * SECTOR)
             assert wait_log(unit, HOLD_PROVEN, mark).group(3) == "proven, held"
-            offs = {}
+            offs, sectors = {}, len(images["site"]["v1.2.0"]) // SECTOR
+            reserve = OPENING_SECTORS + (WRITING_SECTORS if collecting == "opening" else 0)
             for moment in ("writing", "opening") if collecting == "writing" else ("opening", "writing"):
                 offs[moment] = [_off_while_writing(unit, rng) for _ in range(3)] if moment == "writing" else \
-                    [_off_while_opening(unit, site, after_s) for after_s in AFTER_HELLO_S]
+                    _offs_while_opening(unit, site, sectors, reserve)
             figures = stats(unit)
             site.fails_from = 0
             thread.join(timeout=60)
@@ -155,6 +171,8 @@ def test_scenario_off_heap_and_link_with_the_pages_of_others(images, layout, str
         print(json.dumps(seen, indent=1))
         assert offs[collecting][0]["collects"], "the first store did not collect"
         assert max(off["ms"] for moment in offs.values() for off in moment) <= OFF_STORED_MS
+        first = offs["opening"][:len(AFTER_HELLO_S)]
+        assert all(off["during"] for off in first), "an Off was given outside a handshake"
         assert max(off["held_ms"] for off in offs["opening"]) >= MET_MS, "no Off met the computation of the signatures"
         assert seen["rapi_gap_ms"] < RAPI_GAP_MS and "Link(Down)" not in _log(unit)[mark:]
         assert seen["heap_min"] >= MIN_FREE_FLOOR and stack <= STACK_BOUND

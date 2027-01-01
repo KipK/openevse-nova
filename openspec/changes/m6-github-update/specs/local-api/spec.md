@@ -31,7 +31,7 @@ A download that cannot be fetched SHALL be answered 502 `download_failed` with a
 - **THEN** the response is 409 `clock_not_set`, no hold is taken and MQTT stays connected
 
 ### Requirement: A download short of memory or cut by a restart is busy
-A download that ends because the memory for its connection is refused, the first one or the last of those tried again, or because a restart or a factory reset was asked, SHALL be answered 503 `busy`.
+A download that ends because the memory for its connection is refused, the first one or the last of those tried again, or because a restart or a factory reset was asked, SHALL be answered 503 `busy`. That restart MAY come before the answer has left, and the client then gets none.
 
 #### Scenario: Memory short
 - **WHEN** the free heap cannot hold the encrypted connection beside the update
