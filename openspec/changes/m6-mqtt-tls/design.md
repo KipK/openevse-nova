@@ -55,7 +55,7 @@ So a power cut or a write error during a replacement may lose the former certifi
 
 - `tls` is one optional entry of the MQTT record, 4 B, written only when on. A full record refuses it like any text too long.
 - The page sends the certificate as DER on a route of its own. The body, 2,048 B at most, goes to a heap buffer, above the HTTP floor or 503 `busy`. It is checked there: one certificate, a key that Nova can use. The buffer then goes to `config` as a job in the slot of the MQTT settings: a second change gets 503 `busy`, an image not confirmed 409.
-- **A store or a removal acts as a change of the settings** (C14), also when it fails after the erase: new revision, readings cleared, session or opening ended. No reading or command of the former session counts afterwards.
+- **A store or a removal acts as a change of the settings** (C14), also when it fails after the erase: new revision, readings cleared, session or opening ended. No reading or command of the former session counts afterwards. The readings received over HTTP are cleared too, as after any change of the MQTT settings today: the next message brings them back, and an overrun signal is given again by its sender.
 - An attempt notes the revision first, then asks `config` for the certificate once the TCP connection is open. A change in between moves the revision and cuts the attempt. The copy is freed with the handshake.
 
 The entry needs its line among the exceptions of `schema.rs`: an older image ignores it and would connect in clear. *Not taken*: a new version of the record, which that image could not read. Going back by hand is not supported before publication (owner), and the automatic return comes before the option can be changed (C12). Left: a confirmed image damaged in the flash, if the other slot holds a version without TLS.
@@ -126,7 +126,7 @@ Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in
 | Sending | Client gone before the end, body too long, not a certificate | Nothing stored, the former one stays |
 | | Client gone after it | The store goes on |
 | | A store and a removal at once, or with another MQTT change | The second one gets 503 `busy` |
-| Store | Power cut or restart, at any step | The former one before the erase, the new one after the mark, none between |
+| Store | Power cut or restart, at any step | The former one before the erase, the new one after the mark, none between. Cut during the erase itself: possibly a damaged one (D1) |
 | | Write error | 503, none stored, the session ends |
 | | Factory reset | The step under way ends, the job is dropped, sector 30 is erased in its turn |
 | | Off by the user | Stored before the next step |

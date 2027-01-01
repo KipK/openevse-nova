@@ -16,7 +16,7 @@ The broker certificate SHALL be stored in sector 30 of the data partition, count
 
 #### Scenario: Power cut during a store
 - **WHEN** power is cut at any flash operation while a second certificate is stored
-- **THEN** after the restart Nova holds the first one, the second one or none, and another one can be stored
+- **THEN** after the restart Nova holds the first one, the second one, none, or a damaged one that opens no connection, and another one can be stored
 
 #### Scenario: Data of another firmware
 - **WHEN** the partition holds a file system of the upstream firmware
