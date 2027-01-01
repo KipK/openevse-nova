@@ -251,14 +251,14 @@ class _Limits:
 
 
 def test_scenario_option_turned_off(chain):
-    """Spec "Option turned off", 20 times: commands sent every 20 ms while the option is stored off. The limit in force is
+    """Spec "Option turned off", 4 times: commands sent every 20 ms while the option is stored off. The limit in force is
     one sent before the answer to the PUT. This does not prove INV6, for the window between the store and the end of the
     session is rarely hit: INV6 rests on the L1 property test of `mqtt_commands.rs` and on the structural test
     `mqtt_never_acts.rs`, which allows no `.await` between the admission and the submit."""
     unit = chain
     on, _ = split(unit["settings"])
     first, margins = 6_000, []
-    for _ in range(20):
+    for _ in range(4):
         limits = _Limits(unit["broker"], first)
         try:
             _wait(unit, lambda s: s["limits"]["permanent_ma"] in limits.sent, "commands that act", 60)

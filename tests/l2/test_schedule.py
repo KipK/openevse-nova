@@ -3,10 +3,10 @@
 `--augment`, the OpenEVSE_Emulator simulator, a vehicle charging) and `sntp_server.py` as the local time server. One
 fresh unit per test.
 
-- 6.1: a slot of two minutes, two minutes ahead (waits, starts, stops, then a second slot starts again); a time
-  server that never answers, then no server set: a slot that lasts all day starts nothing, a Boost does.
+- 6.1 and 6.3: a slot of two minutes, 45 to 105 s ahead (waits, starts, stops, a Boost, then a
+  second slot starts again), with no write of the user record and no write of the energy meter before its periodic
+  save; a time server that never answers, then no server set: a slot that lasts all day starts nothing, a Boost does.
 - 6.2: a restart of Nova and a power cut of both, in a slot, outside the slots and during a Boost.
-- 6.3: the flash writes over a slot start, a slot end and a Boost, against the same charge in mode Normal.
 - m3-schedule-random-start 1.8: a delayed start with a restart of Nova in the middle, MQTT included (skipped without
   NOVA_L2_MQTT=1: a Mosquitto broker on the host, `mqtt_support.py`).
 - The worst command of core 1 (`slots_run_worst_us`) with six daily slots in a zone with summer time, recorded in
@@ -18,13 +18,14 @@ waits. A start goes through the 30 s resume dwell, so `$FE` leaves about 30 s af
 L1 (crates/evse-core). A power cut is that of
 `test_session_limit.py`: esp-emu held in reset while the relay reboots the controller.
 
-About 45 min, the slots count in real time. L2 evidence only: an emulated chip, a simulated controller and a Python
+About 30 min, the slots count in real time. L2 evidence only: an emulated chip, a simulated controller and a Python
 time server; nothing here is hardware (L3, tasks 7.x).
 Needs NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1 and NOVA_L2_SNTP=1 (ci-run.sh sets all four for `nova`),
 esp32s3 only. Logs in `artifacts/schedule/`.
 """
 import contextlib
 import json
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -56,8 +57,6 @@ SCHEDULE = "/api/v1/schedule"
 MODE = "/api/v1/commands/mode"
 BOOST = "/api/v1/commands/boost"
 STOP_BOOST = "/api/v1/commands/stop-boost"
-PAUSE = "/api/v1/commands/pause"
-RESUME = "/api/v1/commands/resume"
 SYSTEM = "/api/v1/installer/system"
 UTC = {"name": "UTC", "offset_min": 0, "summer": None}
 # The largest name a zone takes (40 characters), for the largest `PUT`.
@@ -65,6 +64,10 @@ PARIS = {"name": "Europe/Paris-padded-to-the-forty-limit-x", "offset_min": 60,
          "summer": {"offset_min": 120, "start": {"month": 3, "week": 5, "weekday": 7, "minute": 120},
                     "end": {"month": 10, "week": 5, "weekday": 7, "minute": 180}}}
 SIX_SLOTS = ((60, 120), (300, 360), (540, 600), (780, 840), (1020, 1080), (1260, 1320))
+# The least time from a new schedule to its first start: its store, the mode's, and the checks before the slot.
+SLOT_LEAD_S = 45
+# The meter's periodic save (`config::ENERGY_SAVE_PERIOD_MS`), less the step between the staging and the store line.
+ENERGY_SAVE_SPACING_MS = 295_000
 # The edge of a slot to "charging": the 30 s resume dwell, the controller's wake and the next state reading.
 START_S = 55
 EVERY_DAY = 127
@@ -139,6 +142,11 @@ def _set_mode(unit, mode: str) -> None:
 def _minutes_ahead(minutes: int) -> int:
     """The Unix time of a whole minute, `minutes` to `minutes + 1` from now."""
     return (int(time.time()) // 60 + minutes + 1) * 60
+
+
+def _next_minute(lead_s: int = SLOT_LEAD_S) -> int:
+    """The Unix time of the first whole minute at least `lead_s` from now."""
+    return math.ceil((time.time() + lead_s) / 60) * 60
 
 
 def _slot(start_s: int, length_min: int = 2) -> tuple[int, int]:
@@ -239,16 +247,22 @@ def _boost(unit) -> None:
 # ---- 6.1 ---------------------------------------------------------------------------------------------------------
 
 def test_scenario_slot_waits_starts_stops_and_starts_again():
-    """Spec "Plugged in the evening" and "End of the slot": a slot of two minutes, two minutes ahead, and another two
-    minutes after it. Before each, no `$FE`; in each, the charge; at each end, `$FS`."""
+    """Spec "Plugged in the evening", "End of the slot", "A week of slots" and "Same charge with and without a Boost": a
+    slot of two minutes, SLOT_LEAD_S to a minute more ahead, and another two minutes after it. Before each, no `$FE`; in
+    each, the charge; at each end, `$FS`. A Boost between the two. Over all of it, no write of the user record, and the
+    vehicle stays plugged in, so no session closes: every write of the meter is its periodic one, 300 s after the one
+    before, from the boot on."""
     with _unit("slots") as (unit, server):
         _clock_known(unit)
-        first = _minutes_ahead(2)
+        first = _next_minute()
         second = first + 240
         _put_schedule(unit, _slot(first), _slot(second))
         offset = len(emu_log(unit))
         _set_mode(unit, "scheduled")
+        # The positive control of the line looked for at the end.
+        assert "config: store User" in emu_log(unit)[offset:]
         _waiting(unit)
+        written, written_ms = len(emu_log(unit)), stats(unit)["uptime_ms"]
         schedule = _slots_read(unit)["schedule"]
         assert schedule["enabled"] and schedule["in_slot"] is False, schedule
         assert abs(schedule["now_minute"] - _week_minute(time.time())) <= 1, schedule
@@ -271,7 +285,20 @@ def test_scenario_slot_waits_starts_stops_and_starts_again():
             _edge(unit, False, start + 120)
             _waiting(unit, 30)
             assert "FS" in _frames(unit, offset) and "FE" not in _frames(unit, offset), _frames(unit, offset)
+
+            if start == first:
+                _boost(unit)
+                _command(unit, STOP_BOOST, {})
+                assert _waiting(unit)["boost"] is None
+                offset = len(emu_log(unit))  # the second slot's frames start after the Boost's
         assert server.snapshot(), "the time never came from the local server"
+        log = emu_log(unit)
+
+    assert "config: store User" not in log[written:], log[written:][-3000:]
+    saves = [0, *(s["t0"] for s in stores(log) if s["key"] == "Energy")]
+    early = [(a, b) for a, b in zip(saves, saves[1:]) if b >= written_ms and b - a < ENERGY_SAVE_SPACING_MS]
+    assert not early, f"the meter written before its periodic save: {early} of {saves}"
+    assert saves[-1] >= written_ms, f"no periodic save in the window, so nothing was checked: {saves}"
 
 
 def test_scenario_no_answer_then_no_server_waits_then_boost():
@@ -307,7 +334,7 @@ def test_scenario_no_answer_then_no_server_waits_then_boost():
 def _delayed_start(unit) -> tuple[int, int]:
     """Tries starts until one is delayed by SHORTEST_DELAY_MIN or more: the delay of a start follows from the unit's
     identifier and cannot be chosen. Returns the planned start and the delayed one, Unix times of whole minutes."""
-    base, delays = _minutes_ahead(2), []
+    base, delays = _next_minute(), []
     for attempt in range(12):
         # Off between two tries, so that the state never shows the answer of the try before.
         assert api(unit, "PUT", SCHEDULE, NO_SCHEDULE) == (200, NO_SCHEDULE)
@@ -441,79 +468,6 @@ def test_scenario_restart_and_power_cut_during_a_boost():
             state = _waiting(unit)
             assert state["boost"] is None and state["mode"] == "scheduled", (state["boost"], state["mode"])
             _stays_waiting(unit, offset)
-
-
-# ---- 6.3 ---------------------------------------------------------------------------------------------------------
-
-def _energy_stored(unit, offset: int) -> None:
-    wait_until(lambda: "config: store Energy ok=true" in emu_log(unit)[offset:], timeout_s=90,
-               what="the energy meter stored", step_s=0.5)
-    time.sleep(5)  # a second store behind it would show
-
-
-def _unplug(unit) -> None:
-    """While charging (a sleeping simulator reads no unplug); waits for the store of the session's close."""
-    offset = len(emu_log(unit))
-    sim(unit, "/api/ev/disconnect")
-    _energy_stored(unit, offset)
-
-
-def _plug(unit) -> None:
-    for path in ("/api/ev/connect", "/api/ev/request_charge"):
-        sim(unit, path)
-    wait_kind(unit, "charging", CHARGE_WAIT_S, "the charge")
-
-
-def _energy_stores(text: str) -> int:
-    return sum(1 for s in stores(text) if s["key"] == "Energy")
-
-
-def test_scenario_flash_writes_over_a_slot_and_a_boost():
-    """Spec "A week of slots" and "Same charge with and without a Boost". Two charges of the same shape, each from a
-    plug-in to an unplug and shorter than the 300 s between periodic saves, so the meter is stored once, at the close:
-    one with a slot start, a slot end and a Boost, without a write of the user record; one in mode Normal."""
-    with _unit("writes") as (unit, _):
-        _clock_known(unit)
-        start = _minutes_ahead(3)
-        _put_schedule(unit, _slot(start))
-        while time.time() < start - 75:
-            time.sleep(1)
-        _unplug(unit)
-        saved = time.monotonic()  # the periodic save is due 300 s after this one
-        _plug(unit)
-        changed = len(emu_log(unit))
-        _set_mode(unit, "scheduled")
-        # The positive control of the line looked for below.
-        assert "config: store User" in emu_log(unit)[changed:]
-        _waiting(unit)
-
-        offset = len(emu_log(unit))
-        _edge(unit, True, start)
-        wait_kind(unit, "charging", START_S, "the charge of the slot")
-        _edge(unit, False, start + 120)
-        _waiting(unit, 30)
-        _boost(unit)
-        time.sleep(20)
-        _unplug(unit)
-        scheduled = emu_log(unit)[offset:]
-        assert time.monotonic() - saved < 295, "too long for a single meter store"
-        assert _state(unit)["boost"] is None
-
-        _set_mode(unit, "normal")
-        offset = len(emu_log(unit))
-        _plug(unit)
-        time.sleep(90)
-        _command(unit, PAUSE, {})
-        wait_kind(unit, "paused", 30, "the pause")
-        time.sleep(30)
-        _command(unit, RESUME, {})
-        wait_kind(unit, "charging", CHARGE_WAIT_S, "the resumed charge")
-        time.sleep(20)
-        _unplug(unit)
-        normal = emu_log(unit)[offset:]
-
-    assert "config: store User" not in scheduled, scheduled[-3000:]
-    assert (_energy_stores(scheduled), _energy_stores(normal)) == (1, 1), (stores(scheduled), stores(normal))
 
 
 # ---- the cost of the slots ---------------------------------------------------------------------------------------

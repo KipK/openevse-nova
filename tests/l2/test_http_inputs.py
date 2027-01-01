@@ -498,8 +498,8 @@ def test_scenario_solar_with_mqtt_turned_off(mixed, monkeypatch):
     """"MQTT turned off with battery first", with the clouds before it. Grid power over HTTP and battery power over MQTT:
     the sun starts the charge at 9 A (10 less the reserve of battery first) after 60 s and the dwell. A silent meter gives
     6 A, the readings back do not end the hold (30 s, and that takes 60 s of sun), then the pause: one timer. The battery
-    empties into the grid (+3300 W, the grid at -3000 W): no start for longer than one takes, nor once MQTT is disabled,
-    while the grid goes on exporting: the cap stays 0 A, `waiting_readings`."""
+    empties into the grid (+3300 W, the grid at -3000 W), then MQTT is disabled while the grid goes on exporting: no
+    start for longer than one takes, the cap stays 0 A, `waiting_readings`."""
     monkeypatch.setattr(test_solar, "_artifacts", _artifacts)
     unit, relay, plant = mixed, mixed["relay"], mixed["plant"]
     plant.stop()
@@ -537,11 +537,9 @@ def test_scenario_solar_with_mqtt_turned_off(mixed, monkeypatch):
     # A start takes 60 s of readings and the 30 s dwell.
     wait_for(unit, lambda s: (s["solar"]["grid_power_w"], s["solar"]["battery_power_w"]) == (-3000, 3300),
              "the battery emptying into the grid", 10)
-    test_solar._no_start(unit, since, 100)
 
-    mark = relay.ms(time.monotonic())
     put_resource(unit, MQTT, {**unit["connection"], "enabled": False})
-    test_solar._no_start(unit, mark, 110)
+    test_solar._no_start(unit, since, 110)  # no `$FE` since the battery began to empty
     s = state(unit)
     assert s["solar"]["grid_power_w"] in (-3000, None) and s["solar"]["reason"] == "waiting_readings", test_solar._brief(s)
     reading = readings_of(unit)

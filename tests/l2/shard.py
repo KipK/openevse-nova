@@ -14,9 +14,9 @@ DEFAULT_S = 120
 # figures to `artifacts/junit.xml`: update the table when one shard takes much longer than the others.
 SECONDS = {
     "test_shedding": 2970,  # measured on a developer host, 2026-12-31
-    "test_solar": 1600,  # measured on a developer host, 2026-12-23
+    "test_solar": 1310,  # estimate, 2027-01-01: 1600 measured, less two start/pause cycles
     "test_session_limit": 875,  # measured on a developer host, 2026-12-24: its limits count in real time
-    "test_schedule": 2400,  # measured on a developer host, 2026-12-28: its slots count in real time
+    "test_schedule": 1600,  # estimate, 2027-01-01: its slots count in real time
     "test_vehicle_wake": 1100,  # estimate, six boots and real-time waits for the vehicle
     "test_vehicle": 300,  # measured on a developer host, 2026-12-26
     "test_session_history": 390,  # measured on a developer host, 2026-12-28
@@ -26,13 +26,13 @@ SECONDS = {
     "test_restart_without_button": 250,  # measured on a developer host, 2026-12-27
     # measured on a developer host, 2026-12-27: restarts 60 s apart and the 30 s minimum off time count in real time
     "test_controller_faults": 370, "test_controller_restart": 200, "test_controller_settings": 160,
-    # measured on a developer host, 2026-12-30: the ages of the readings count in real time
-    "test_http_inputs": 850, "test_http_inputs_load": 330, "test_vehicle_http": 140, "test_input_token": 45,
+    # estimate, 2027-01-01 (1428 measured, less 100 s): the ages of the readings count in real time
+    "test_http_inputs": 1330, "test_http_inputs_load": 330, "test_vehicle_http": 140, "test_input_token": 45,
     "test_board_button": 600,  # 2026-12-30: one unit per test, the presses count in real time
-    "test_ota_timing": 1900, "test_ota_hold": 1010, "test_ota_handover": 790, "test_mqtt": 770, "test_image_validity": 690,
+    "test_ota_timing": 2210, "test_ota_hold": 1010, "test_ota_handover": 790, "test_mqtt": 680, "test_image_validity": 690,
     "test_ota_hooks": 620, "test_ota_rollback": 600, "test_ota_refusals": 460, "test_stream_heap": 410,
     "test_wifi_scan": 370, "test_network": 350, "test_energy_meter": 330, "test_console_chain": 300, "test_scenarios": 290,
-    "test_ota": 290, "test_ota_open_page": 220, "test_mqtt_commands": 420, "test_mqtt_discovery": 280, "test_mqtt_state": 240, "test_console_load": 220, "test_sntp": 200, "test_hooks": 180, "test_reset": 230,
+    "test_ota": 290, "test_ota_open_page": 220, "test_mqtt_commands": 330, "test_mqtt_discovery": 280, "test_mqtt_state": 240, "test_console_load": 220, "test_sntp": 200, "test_hooks": 180, "test_reset": 230,
     "test_http": 50, "test_ap_password": 50, "test_console_secrets": 40, "test_wifi_join_ap": 40, "test_smoke_chain": 40,
     "test_led": 115,  # measured on a developer host, 2026-12-28
     "test_display": 260,  # measured on a developer host, 2026-12-28
