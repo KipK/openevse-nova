@@ -1,29 +1,56 @@
 ## ADDED Requirements
 
-### Requirement: The Firmware page finds the latest version on a press
-The Firmware page SHALL offer to check for updates. Only on that press SHALL the page read the name of the latest version from the project's site, without any credential, and compare its three numbers with those of the version that runs. It SHALL say that Nova is up to date, or name the new version with a link to its notes and offer to install it. A build that is not a published version SHALL be offered the latest one.
+### Requirement: The user chooses a channel on the Firmware page
+The Firmware page SHALL offer the channels stable, beta and development. It SHALL start on that of the version that runs: beta for `vX.Y.Z-beta.N`, stable for `vX.Y.Z`, development for any other build. The choice SHALL NOT be stored. With a version found outside stable, the page SHALL say that it is a test version and that there is no way back before a newer stable one.
+
+#### Scenario: Channel of the version that runs
+- **WHEN** the page is opened on `v1.3.0-beta.2`, on `v1.2.0` and on `1a2b3c4-dirty`
+- **THEN** the channel is beta, stable and development
+
+#### Scenario: Channel changed after a check
+- **WHEN** the user checked for updates, then chooses another channel
+- **THEN** the page shows the version of that channel, without another request
+
+#### Scenario: Warning
+- **WHEN** a version is found in beta or development
+- **THEN** the page shows the warning before the installation, and shows none in stable
+
+### Requirement: The Firmware page finds the version of a channel on a press
+The Firmware page SHALL offer to check for updates. Only on that press SHALL the page read the site's file, without any credential. It SHALL offer the version of the chosen channel, with a link to its notes, when that version is not the one that runs and its commit is not older than that of the running image. Otherwise, or when the channel has nothing, it SHALL say that there is no newer version. It SHALL never offer an older one.
 
 #### Scenario: Nothing before the press
-- **WHEN** the user opens the Firmware page and presses nothing
+- **WHEN** the user opens the Firmware page, chooses a channel and presses nothing else
 - **THEN** the browser sends no request to another host
 
 #### Scenario: New version
-- **WHEN** Nova runs `v1.9.0`, the latest version is `v1.10.0` and the user checks for updates
+- **WHEN** Nova runs `v1.9.0`, stable names `v1.10.0` with a later time, and the user checks for updates
 - **THEN** the page names `v1.10.0` and offers to install it
 
 #### Scenario: Up to date
-- **WHEN** the version that runs is the latest one
-- **THEN** the page says so and offers no installation
+- **WHEN** the version that runs is that of the channel
+- **THEN** the page says that there is no newer version and offers no installation
 
 #### Scenario: Older version on the site
 - **WHEN** Nova runs `v1.2.0` and the site still names `v1.1.0`
-- **THEN** the page says that Nova is up to date
+- **THEN** the page says that there is no newer version
+
+#### Scenario: Stable asked from a beta
+- **WHEN** Nova runs `v1.3.0-beta.2` and stable is still `v1.2.0`
+- **THEN** the page says that there is no newer version
+
+#### Scenario: Stable version on the commit of its beta
+- **WHEN** Nova runs `v1.3.0-beta.2` and stable names `v1.3.0` with the same time
+- **THEN** the page offers `v1.3.0`
+
+#### Scenario: Channel without a version
+- **WHEN** nothing stable is published yet and the user chooses stable
+- **THEN** the page says that there is no newer version
 
 #### Scenario: Site not reached
-- **WHEN** the site does not answer within 10 s, or its answer is not a version
+- **WHEN** the site does not answer within 10 s, or its file holds a name that is not a version
 - **THEN** the page says that it cannot check for updates, and sending a file is still offered
 
-### Requirement: The Firmware page installs the latest version
+### Requirement: The Firmware page installs the version found
 The installation SHALL start only after a confirmation, with the PIN unless the page is open, and SHALL send the version only. The page SHALL say that it can be closed, then show the restart and the version found, as for a file. A failure SHALL be told in plain words, with the offer to send a file.
 
 #### Scenario: Installation
@@ -67,8 +94,35 @@ While the gate `firmware_update` is closed, the Firmware page SHALL say that an 
 
 ## MODIFIED Requirements
 
+### Requirement: Help and firmware have the same version
+A firmware built from the clean commit of a version tag `vX.Y.Z` or `vX.Y.Z-beta.N` SHALL read the help text and link to the guide of that tag, the first form winning when a commit has both. Any other build SHALL use `main`. When the tag does not exist on GitHub, the UI SHALL show the failure text and SHALL NOT read `main` instead. A release build SHALL print which of the two its image reads, taken from the image itself.
+
+#### Scenario: Published version
+- **WHEN** Nova reports the build `v0.1.0` or `v0.1.0-beta.2`
+- **THEN** the help text and the guide link are those of that tag
+
+#### Scenario: Development build
+- **WHEN** Nova reports the build `1a2b3c4`, `1a2b3c4-dirty`, `v0.1.0-dirty` or `v0.1.0-beta.2-dirty`
+- **THEN** the help text and the guide link are those of `main`
+
+#### Scenario: Tag not published
+- **WHEN** Nova reports the build `v0.1.0` and GitHub answers 404 for that tag
+- **THEN** the window shows the failure text and sends no request for `main`
+
+#### Scenario: Tag added after a build
+- **WHEN** a commit is built, then tagged `v0.1.0` (annotated or not), then built again as a release
+- **THEN** the build prints `help: v0.1.0`, and the image reports the build `v0.1.0`
+
+#### Scenario: Stable tag on the commit of a beta
+- **WHEN** a release is built from a commit that has the tags `v0.1.0-beta.2` and `v0.1.0`
+- **THEN** the image reports the build `v0.1.0`
+
+#### Scenario: Release without its tag
+- **WHEN** a release is built from a commit without a version tag, or that has only another tag, `v0.1.0-rc1` included
+- **THEN** the build prints `help: main`
+
 ### Requirement: The UI is served from the firmware image within its size budget
-The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. All these files, gzipped as embedded, SHALL total at most 134,144 B. It SHALL load nothing from another origin but a help text or the latest version, on a press. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
+The page SHALL load at most two assets, served from the firmware image. The image MAY also hold small files that phones and browsers request on their own. All these files, gzipped as embedded, SHALL total at most 134,144 B. It SHALL load nothing from another origin but a help text or the site's file of versions, on a press. At load it SHALL request only its two assets and the API calls of the data flow, and over `https://` the manifest and its icon.
 
 #### Scenario: UI over the size budget
 - **WHEN** a build produces UI files totalling more than 134,144 B gzip
