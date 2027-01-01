@@ -86,7 +86,8 @@ pub struct Crashes {
     /// relay closed begins a new row.
     row_ended: bool,
     was_down: bool,
-    /// Transitions before each `$FE` and `$SB` of the current run.
+    /// Transitions before each `$FE` and `$SB` of the current run, but for the `$SB` that release the
+    /// lock of a sleeping controller (module `unlock`): they wake nothing.
     wakes: Vec<usize>,
     carried: Option<Carried>,
     /// What this case reached.
@@ -473,7 +474,7 @@ impl ChargerHarness {
             }
         }
         let before = self.ctl.transitions.len();
-        if let Some(c) = self.crashes.as_mut() {
+        if let Some(c) = self.crashes.as_mut().filter(|_| !unlock) {
             c.wakes.push(before);
         }
     }
