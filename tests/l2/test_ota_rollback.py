@@ -98,7 +98,7 @@ def _other(emu: ChainEmu, images: dict) -> Path:
 
 
 def _upload_ok(emu: ChainEmu, body: Path) -> dict:
-    r = curl_upload(emu, body, WORKDIR, token=login_token(emu))
+    r = curl_upload(emu, body, WORKDIR, token=login_token(emu), retry_busy=True)
     assert r["status"] == 202, r
     return r
 

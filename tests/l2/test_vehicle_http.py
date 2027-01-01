@@ -17,6 +17,7 @@ import pytest
 
 from console_support import api, emu_log, pytest_missing, sim, state, wait_kind
 from http_input_support import CAR, OK, VEHICLE, HttpPub, code, issue, report, sources
+from margins import EMU_SLACK_S
 from mqtt_support import BASE, MQTT, Broker, get, put_resource, readings_of, settings, split, wait_state
 from shedding_support import LIMIT, LIMIT_W, Plant, Pub, cap_of, samples, sim_post
 from test_http import STATION, wait_until
@@ -104,7 +105,8 @@ def test_scenario_stored_during_a_charge_with_load_shedding(unit):
         for key in ("grid_power", "grid_power_limit"):
             was, now = meter[key], meter_after[key]
             assert now["value_milli"] == was["value_milli"] and 0 < now["age_ms"] - was["age_ms"] < 5000, (key, was, now)
-        wait_until(lambda: state(unit)["vehicle"] == UNKNOWN, timeout_s=2, what="the car without a value", step_s=0.2)
+        wait_until(lambda: state(unit)["vehicle"] == UNKNOWN, timeout_s=2 + EMU_SLACK_S, what="the car without a value",
+                   step_s=0.2)
         assert _vehicle_of(client, lambda v: v is not None) == UNKNOWN
     finally:
         client.close()

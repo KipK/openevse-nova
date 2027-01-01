@@ -80,7 +80,7 @@ def _update(emu: ChainEmu, images: dict, *, sampler: Sampler | None = None) -> d
     before = relay_state(emu)
     assert post_json(emu, "/debug/stats-reset", {})[0] == 200
     clock0 = sample_clock(emu)
-    r = run_upload(emu, body, login_token(emu))
+    r = run_upload(emu, body, login_token(emu), retry_busy=True)
     r["_thread"].join(timeout=400)
     assert r.get("status") == 202, r
     try:
@@ -212,7 +212,7 @@ def _off_run(unit: ChainEmu, images: dict, rng: random.Random) -> dict:
     path = WORKDIR / "off-run.bin"
     path.write_bytes(bytes(bad))
     otadata = _otadata(unit, WORKDIR)
-    result = run_upload(unit, path, login_token(unit))
+    result = run_upload(unit, path, login_token(unit), retry_busy=True)
     # The random moment counts from the admission: the hold's proof wait (up to 3 s, design D7) comes before the
     # body, and an Off sent during it would find no update running (nightly 2026-12-20: delays of 1.2 s and 1.7 s).
     wait_until(lambda: http_request(unit.port, "GET", "/api/v1/state", timeout=10)[2].get("firmware_update"),
@@ -390,7 +390,7 @@ def test_scenario_off_after_the_switch_under_a_starved_cache(images):
         park_vehicle(emu)
         assert post_json(emu, "/debug/cache-lines", {"lines": 0})[0] == 200
         count, start = banners(emu), len(_log(emu))
-        result = run_upload(emu, images["b"], login_token(emu))
+        result = run_upload(emu, images["b"], login_token(emu), retry_busy=True)
         wait_until(lambda: SWITCHING.search(_log(emu)[start:]), timeout_s=300, what="the switch", step_s=0.02)
         assert post_json(emu, "/debug/config-delay", {"ms": 8000})[0] == 200
         status = post_json(emu, "/api/v1/commands/mode", {"mode": "off"})[0]

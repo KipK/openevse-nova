@@ -102,7 +102,7 @@ def _update(emu: ChainEmu, body: Path, suffix: str, during=None) -> dict:
     """One whole update through the route, `during()` called once the hold shows in the state. Returns the old image's
     console of the update, the figures of its end and the new image's boot (read by the callers)."""
     count, start = banners(emu), len(_log(emu))
-    result = run_upload(emu, body, login_token(emu))
+    result = run_upload(emu, body, login_token(emu), retry_busy=True)
     hold_in_state(emu)
     if during:
         during()
@@ -309,7 +309,7 @@ def test_scenario_hand_over_hint_expires(unit, images):
     _ready(unit)
     body, suffix = _other(unit, images)
     count, start = banners(unit), len(_log(unit))
-    result = run_upload(unit, body, login_token(unit))
+    result = run_upload(unit, body, login_token(unit), retry_busy=True)
     hold_in_state(unit)
     wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=20, what="the controller asleep", step_s=0.25)
     # The cut starts as soon as the control loop names the new entry: the reset follows the switch before the link can
@@ -347,7 +347,7 @@ def test_scenario_installer_restart_after_the_switch(unit, images):
     _ready(unit)
     body, suffix = _other(unit, images)
     count, start = banners(unit), len(_log(unit))
-    result = run_upload(unit, body, login_token(unit))
+    result = run_upload(unit, body, login_token(unit), retry_busy=True)
     hold_in_state(unit)
     wait_until(lambda: SWITCHING.search(_log(unit)[start:]), timeout_s=300, what="the switch", step_s=0.02)
     status, _, doc = http_request(unit.port, "POST", "/api/v1/installer/restart",
@@ -374,7 +374,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     `$FE` within 60 s of its life."""
     _ready(unit)
     count, start = banners(unit), len(_log(unit))
-    result = run_upload(unit, older, login_token(unit))
+    result = run_upload(unit, older, login_token(unit), retry_busy=True)
     hold_in_state(unit)
     result["_thread"].join(timeout=400)
     assert result.get("status") == 202, result
@@ -395,7 +395,7 @@ def test_scenario_stale_note_after_a_downgrade(older, unit, images):
     wait_until(lambda: sim_state(unit) == ASLEEP, timeout_s=30, what="the controller asleep", step_s=0.5)
     count, start = banners(unit), len(_log(unit))
     # Either image of this change will do: the note names the first switch's sequence, not an image.
-    result = run_upload(unit, images["b"], login_token(unit))
+    result = run_upload(unit, images["b"], login_token(unit), retry_busy=True)
     result["_thread"].join(timeout=400)
     assert result.get("status") == 202, result
     wait_until(lambda: banners(unit) > count, timeout_s=240, what="the restart")

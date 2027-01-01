@@ -69,6 +69,12 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 
 The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
+**Tolerance.** Upper bounds on comfort (a value published, an answer, a reconnection, a scan) take the emulator's margin
+from `margins.py`, because a shared runner can lose a second; the spec's figure stays in the bound and is printed. Bounds
+on current, pause, Off, link loss, heartbeat, shedding, minimum off time, authorization, update refusal, memory and `nvs`
+writes take none, nor do lower bounds. An upload that is only a means of a test is sent with `retry_busy=True`
+(`test_ota.curl_upload`): one more try 2 s after a 503 `busy`.
+
 ## fw-nostd image
 
 ```sh
