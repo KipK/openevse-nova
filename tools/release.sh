@@ -1,43 +1,187 @@
 #!/usr/bin/env bash
-# The rules of a publication (change m6-github-update, design D1, D1b), without any network.
-# Used by .github/workflows/release.yml and site.yml; tested by tools/release-test.sh.
-#   release.sh check <tag>        succeeds for a version that a charger asks for
-#   release.sh newest             stdin: one tag a line. Prints the 3 highest versions, highest first
-#   release.sh site <in> <out>    <in>/<tag>/nova-esp32-<tag>.bin gives <out>, the whole Pages site
+# The rules of a publication (change m6-github-update, design D1 to D1d). The workflows release.yml, nightly.yml
+# and site.yml only call it; tools/release-test.sh tests it without network.
+#   release.sh name <text>                       the channel of a name: stable, beta or development
+#   release.sh check <version> <commit>          the refusals before a build; prints the commit in full
+#   release.sh built <version> <build.log>       the build printed `help: <version>`
+#   release.sh development <image>               the image built from HEAD is the development image of HEAD
+#   release.sh publish <version> <commit> <dir>  the release page, and with it the tag
+#   release.sh site <out>                        the whole Pages site, from the releases and the test runs
+# `check`, `publish` and `site` ask GitHub through `gh` (GH_TOKEN, GITHUB_REPOSITORY).
 set -euo pipefail
 export LC_ALL=C
 
-# The rule of `Version::parse` (crates/api/src/firmware_update/site.rs): change them together.
+# The names that a charger asks for: `Version::parse` (crates/api/src/firmware_update/site.rs). Change them together.
 number='(0|[1-9][0-9]{0,4})'
-accepted() { [[ $1 =~ ^v$number\.$number\.$number$ ]]; }
+stable="^v$number\.$number\.$number$"
+beta="^v$number\.$number\.$number-beta\.([1-9][0-9]?)$"
+development='^[0-9a-f]{7}$'
+# The artifact of nightly.yml that holds the development image.
+artifact=nova-development-esp32
 
 fail() { echo "::error::$*" >&2; exit 1; }
+api() { gh api --paginate "repos/$GITHUB_REPOSITORY/$1" "${@:2}"; }
 
-# Numbers, not text: v1.10.0 is higher than v1.9.0. Other tags are left out.
-newest() {
-  local tag
-  while read -r tag || [ -n "$tag" ]; do
-    if accepted "$tag"; then echo "${tag#v}"; fi
-  done | sort -u -t. -k1,1nr -k2,2nr -k3,3nr | sed -n '1,3s/^/v/p'
+kind() {
+  if [[ $1 =~ $stable ]]; then echo stable
+  elif [[ $1 =~ $beta ]]; then echo beta
+  elif [[ $1 =~ $development ]]; then echo development
+  else fail "'$1' is not a name that a charger asks for"
+  fi
+}
+
+# stdin: one name a line. Prints the versions among them, highest first: numbers, not text, and a beta below the
+# version that it prepares.
+versions() {
+  local v n
+  while read -r v || [ -n "$v" ]; do
+    if [[ $v =~ $stable ]]; then n=100; elif [[ $v =~ $beta ]]; then n=${BASH_REMATCH[4]}; else continue; fi
+    echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} $n $v"
+  done | sort -u -k1,1nr -k2,2nr -k3,3nr -k4,4nr | cut -d' ' -f5
+}
+
+# The tags of the releases that are published: a draft is not, and a deleted release is not listed.
+published() { api "releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name'; }
+
+# stdin: the existing tags. A new number is above every one, that of a withdrawn version included.
+higher() {
+  local tags
+  tags=$(cat)
+  ! grep -Fxq -- "$1" <<<"$tags" || fail "the tag $1 exists already: its number is never used again"
+  [ "$(printf '%s\n' "$tags" "$1" | versions | sed -n 1p)" = "$1" ] || fail "$1 is not higher than every version tag"
+}
+
+# A stable version is a beta that did well: a published beta of its number, on the very same commit.
+tried() { # <version> <commit>
+  local releases b
+  releases=$(published)
+  for b in $releases; do
+    [[ $b =~ $beta && ${b%-beta.*} == "$1" ]] || continue
+    [ "$(api "commits/tags/$b" --jq .sha)" != "$2" ] || return 0
+  done
+  fail "no published beta of $1 on this commit: release $1-beta.1 there, try it, then release $1"
+}
+
+# The version in the descriptor of an image (32 B at offset 48) has the name after its `+`.
+carries() { # <name> <image>
+  local version
+  version=$(dd if="$2" bs=1 skip=48 count=32 status=none | tr -d '\0')
+  [[ $version == *+* && ${version#*+} == "$1" ]] || fail "$2 carries the version '$version', not $1"
+}
+
+# An image refuses every time earlier than that of its own commit (design B29).
+not_future() {
+  [ "$(git log -1 --format=%ct "$1")" -le "$(date +%s)" ] || fail "the time of commit $1 is later than now"
+}
+
+# stdin: the answer of .../actions/workflows/nightly.yml/runs. Prints "<run> <commit>" for the runs that count
+# (design D1d), in the order of the answer: the newest first.
+tested() {
+  jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] | select(
+    .path == ".github/workflows/nightly.yml" and .head_repository.full_name == $repo and .head_branch == "main"
+    and (.event == "schedule" or .event == "workflow_dispatch") and .conclusion == "success" and .run_attempt <= 2
+  ) | "\(.id) \(.head_sha)"'
+}
+
+check() {
+  local version=$1 commit=$2 main=refs/remotes/origin/main sha tags highest runs
+  [ "${GITHUB_REF:-}" = refs/heads/main ] || fail "start the release on the branch main"
+  [[ $version =~ $stable || $version =~ $beta ]] \
+    || fail "'$version' is not a version that a charger asks for: vX.Y.Z or vX.Y.Z-beta.N (N from 1 to 99)"
+  [[ $commit =~ ^[0-9a-f]{7,40}$ ]] && sha=$(git rev-parse -q --verify "$commit^{commit}") \
+    || fail "'$commit' is not a commit of this repository"
+  git merge-base --is-ancestor "$sha" "$main" || fail "$commit is not on main"
+  not_future "$sha"
+  git diff --quiet "$sha" "$main" -- .github/workflows \
+    || fail "the workflows of $commit differ from those of main, so GitHub would refuse the release: test a newer commit"
+  tags=$(git tag --list 'v*')
+  higher "$version" <<<"$tags"
+  highest=$(versions <<<"$tags" | sed -n 1p)
+  [ -z "$highest" ] || git merge-base --is-ancestor "refs/tags/$highest^{commit}" "$sha" \
+    || fail "$commit does not hold $highest: every version comes from main"
+  if [[ $version =~ $stable ]]; then tried "$version" "$sha"; fi
+  runs=$(api "actions/workflows/nightly.yml/runs?head_sha=$sha&per_page=100" | tested)
+  grep -q " $sha$" <<<"$runs" || fail "no successful run of all the tests on $commit (nightly, two attempts at most)"
+  echo "$sha"
+}
+
+built() {
+  grep -Fxq -- "help: $1" "$2" \
+    || fail "the build did not print 'help: $1' (tree not clean, or another version tag on the commit). Nothing is published"
+}
+
+development_image() {
+  local sha
+  sha=$(git rev-parse HEAD)
+  not_future "$sha"
+  carries "${sha:0:7}" "$1"
+}
+
+# A draft, completed then published: publishing makes the tag, so it comes last and a refusal leaves none.
+publish() {
+  local version=$1 commit=$2 app="$3/nova-esp32-$1.bin" usb="$3/nova-esp32-$1-usb.bin" refs releases
+  local mark=() latest=--latest
+  carries "$version" "$app"
+  [ -s "$usb" ] || fail "$usb is missing"
+  # Again, right before writing: a tag may have been pushed, or the beta withdrawn, during the build.
+  refs=$(api git/matching-refs/tags/v --jq '.[].ref')
+  higher "$version" <<<"${refs//refs\/tags\//}"
+  releases=$(api "releases?per_page=100" --jq '.[].tag_name')
+  ! grep -Fxq -- "$version" <<<"$releases" \
+    || fail "a release or a draft $version exists already. Delete a leftover draft, then run again"
+  if [[ $version =~ $beta ]]; then mark=(--prerelease) latest=--latest=false; else tried "$version" "$commit"; fi
+  gh release create "$version" "$app" "$usb" --repo "$GITHUB_REPOSITORY" --target "$commit" --draft "${mark[@]}" \
+    --title "$version" --notes "- \`nova-esp32-$version.bin\`: update file, for the Firmware page of Nova.
+- \`nova-esp32-$version-usb.bin\`: USB file, for the first installation."
+  gh release edit "$version" --repo "$GITHUB_REPOSITORY" --draft=false "$latest"
+}
+
+place() { # <name> <image> <site>
+  carries "$1" "$2"
+  mkdir -p "$3/firmware/$1"
+  cp "$2" "$3/firmware/$1/nova-esp32.bin"
 }
 
 site() {
-  local in=$1 out=$2 tags tag
+  local out=$1 releases v runs run sha found dev='' kept=0 json
   [ ! -e "$out" ] || fail "$out exists already"
-  tags=$({ ls "$in" 2>/dev/null || true; } | newest)
-  [ -n "$tags" ] || fail "no published release with a version vX.Y.Z: the site is left as it is"
-  for tag in $tags; do
-    mkdir -p "$out/firmware/$tag"
-    cp "$in/$tag/nova-esp32-$tag.bin" "$out/firmware/$tag/nova-esp32.bin"
+  work=$(mktemp -d) # global: the trap runs after this function
+  trap 'rm -rf "$work"' EXIT
+  mkdir "$work/site"
+
+  # The two highest stable versions and the two highest betas.
+  releases=$(published | versions)
+  for v in $(grep -E "$stable" <<<"$releases" | sed -n 1,2p) $(grep -E "$beta" <<<"$releases" | sed -n 1,2p); do
+    gh release download "$v" --repo "$GITHUB_REPOSITORY" --pattern "nova-esp32-$v.bin" --dir "$work/$v"
+    place "$v" "$work/$v/nova-esp32-$v.bin" "$work/site"
   done
-  printf '{"version":"%s"}\n' "${tags%%$'\n'*}" >"$out/latest.json"
+
+  # The images of the last two test runs that still have one: found through their run, never by their name alone.
+  runs=$(api "actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=100" | tested)
+  while [ "$kept" -lt 2 ] && read -r run sha <&3 && [ -n "$run" ]; do
+    found=$(api "actions/runs/$run/artifacts" --jq ".artifacts[] | select(.name == \"$artifact\" and (.expired | not)) | .id")
+    [ -n "$found" ] || continue
+    gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$work/run-$run"
+    place "${sha:0:7}" "$work/run-$run/nova-release-esp32.bin" "$work/site"
+    dev=${dev:-${sha:0:7}}
+    kept=$((kept + 1))
+  done 3<<<"$runs"
+
+  # A channel with nothing is left out. Beta is the highest of all versions, stable ones included.
+  json=$(jq -cn --arg s "$(grep -E "$stable" <<<"$releases" | sed -n 1p)" --arg b "$(sed -n 1p <<<"$releases")" --arg d "$dev" \
+    '{stable: $s, beta: $b, development: $d} | with_entries(select(.value != ""))')
+  [ "$json" != '{}' ] \
+    || fail "nothing to publish: no release and no development image. The site is left as it is (Settings > Pages to unpublish it)"
+  echo "$json" >"$work/site/latest.json"
+  mv "$work/site" "$out"
 }
 
 case "${1:-}" in
-  check)
-    accepted "${2:-}" || fail "'${2:-}' is not a version that a charger asks for: vX.Y.Z, three numbers of one to five digits without a leading zero. Nothing is published"
-    ;;
-  newest) newest ;;
-  site) site "${2:?input directory}" "${3:?output directory}" ;;
-  *) echo "usage: release.sh check <tag> | newest | site <in> <out>" >&2; exit 2 ;;
+  name) kind "${2-}" ;;
+  check) check "${2-}" "${3-}" ;;
+  built) built "${2:?version}" "${3:?build log}" ;;
+  development) development_image "${2:?image}" ;;
+  publish) publish "${2:?version}" "${3:?commit}" "${4:?directory of the files}" ;;
+  site) site "${2:?output directory}" ;;
+  *) echo "usage: release.sh name|check|built|development|publish|site ... (see the head of this file)" >&2; exit 2 ;;
 esac

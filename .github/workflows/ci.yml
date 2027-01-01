@@ -9,11 +9,19 @@ on:
       - ".claude/**"
       - "AGENTS.md"
   pull_request:
+  # The first of the checks of a run of all the tests (nightly.yml).
+  workflow_call:
 
 # A newer push makes the older run useless: it tests the same tree plus the new commits.
+# `github.workflow` is the caller's when nightly.yml calls this one, and `ci-` keeps the group apart from the
+# caller's own, which would else be cancelled.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# The jobs run the code of the dependencies.
+permissions:
+  contents: read
 
 # tools/check.sh runs the same steps locally: change them together.
 jobs:

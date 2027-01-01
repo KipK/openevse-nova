@@ -1,50 +1,54 @@
-# The site that the chargers download from (change m6-github-update, design D1, D1b): the update files of the three
-# highest published versions, and latest.json, all made again from the release pages. It builds nothing.
-# After a release, or by hand (to withdraw a version: mark its release as a prerelease first).
+# The site that the chargers download from (change m6-github-update, design D1, D1b, D1d): the update files of the
+# two highest stable versions and of the two highest betas, taken from the release pages, the development images
+# of the last two successful runs of nightly.yml, and latest.json, which names the version of each channel.
+# It builds nothing and remembers nothing: the whole site is made again by tools/release.sh each time.
+# After a release or a run of all the tests, or by hand (to withdraw a version: delete its release first).
 # It runs on main whatever started it: only main may deploy to the `github-pages` environment.
 name: site
 on:
   workflow_run:
-    workflows: [release]
+    workflows: [release, nightly]
     types: [completed]
   workflow_dispatch:
 
-# One run at a time, so that an older list never lands after a newer one. A release that failed gets a group of
-# its own: in the shared one it would take the place of a pending run, then do nothing.
+# One run at a time, so that an older site never lands after a newer one. A run that will do nothing (a failure,
+# another branch, a pull request) gets a group of its own: in the shared one it would take the place of a waiting
+# run. Same condition as the `build` job below: change them together.
 concurrency:
-  group: site${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success' && format('-{0}', github.run_id) || '' }}
+  group: >-
+    site${{ github.event_name == 'workflow_run' && !(
+    github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+    (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))
+    && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   build:
-    # `push`: a run of that name started by a pull request of a fork is not a release.
+    # `release` and `nightly` start by hand or by the clock only: a run of the same name started by a pull request
+    # or a push is not one of them.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      github.event_name == 'workflow_dispatch' || (
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read # the runs of nightly.yml and their development images
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
 
-      - name: Make the site from the published releases
+      # Fails, and nothing is deployed, when there is nothing to publish.
+      - name: Make the site from the releases and the test runs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')
-          newest=$(tools/release.sh newest <<<"$releases")
-          for tag in $newest; do
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "nova-esp32-$tag.bin" --dir "$RUNNER_TEMP/releases/$tag"
-          done
-          # Fails, and nothing is deployed, when there is no such release.
-          tools/release.sh site "$RUNNER_TEMP/releases" "$RUNNER_TEMP/site"
+          tools/release.sh site "$RUNNER_TEMP/site"
           { echo '```'; cat "$RUNNER_TEMP/site/latest.json"; (cd "$RUNNER_TEMP/site" && sha256sum firmware/*/*.bin); echo '```'; } >>"$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-pages-artifact@v5

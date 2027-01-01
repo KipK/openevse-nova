@@ -1,4 +1,8 @@
-# Nightly L2 (m1-firmware-integration 8.6): the whole suite on the esp32s3 test image, and the whole radio-free
+# The run of all the tests, each night or by hand. A commit of main is published, as a development image or a
+# version, only when one run of this workflow passed every one of them in at most two attempts (change
+# m6-github-update, design D1d): the checks of ci.yml, the guard and the clippy of the firmware, and the L2 suite.
+# Its last job then builds the development image, which site.yml publishes.
+# The L2 suite (m1-firmware-integration 8.6): the whole suite on the esp32s3 test image, and the whole radio-free
 # suite on the classic-chip emu image (esp32), both through tests/l2/ci-run.sh like the push job (firmware.yml).
 # One job builds the images, then the esp32s3 suite runs in 8 shards on 8 runners (tests/l2/shard.py): in one job it had
 # grown to 3 h 30 (2026-12-21), half of it real-time image uploads in the update tests. Keep each shard under an hour: add a
@@ -12,7 +16,7 @@
 # tests/l2/check-no-soak.sh, run by ci.yml, fails if this file ever sets them.
 # L2 evidence only, never hardware (tests/l2/README.md). The spike smokes are in l2.yml (manual dispatch).
 # The pins and the tool and build cache keys mirror firmware.yml and spikes/TOOLCHAIN.md: change them together.
-name: nightly
+name: nightly # site.yml and tools/release.sh know it by this name and by its file
 on:
   schedule:
     - cron: "30 1 * * *" # 01:30 UTC
@@ -36,6 +40,62 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  # What firmware.yml checks on a push only, and nothing else of this run does.
+  guard:
+    name: firmware clippy and guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Restore Xtensa toolchain and tools cache
+        id: tools-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/export-esp.sh
+            ~/.cargo/bin/espup
+            ~/.cargo/bin/espflash
+            ~/.cargo/bin/ldproxy
+          key: l2-tools-${{ runner.os }}-espup${{ env.ESPUP_VERSION }}-xtensa${{ env.XTENSA_RUST_VERSION }}-gcc${{ env.XTENSA_GCC_VERSION }}-espflash${{ env.ESPFLASH_VERSION }}-ldproxy${{ env.LDPROXY_VERSION }}
+
+      - name: Install pinned Xtensa toolchain, espflash, ldproxy
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
+        working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
+        run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
+
+      # Restored only: firmware.yml saves it under this key.
+      - name: Restore cargo registry and firmware build dir
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            firmware/esp32/target
+          key: fw-${{ runner.os }}-release-esp32-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'spikes/TOOLCHAIN.md') }}
+          restore-keys: fw-${{ runner.os }}-release-esp32-
+
+      - name: Format and lint (clippy -D warnings, each image kind)
+        run: |
+          set -euo pipefail
+          . ~/export-esp.sh
+          (cd firmware/esp32 && cargo fmt --check)
+          NOVA_LINT=1 firmware/esp32/build.sh release esp32
+          NOVA_LINT=1 firmware/esp32/build.sh test esp32s3
+          NOVA_LINT=1 firmware/esp32/build.sh emu esp32
+
+      - name: Guard negative checks (each build must be refused)
+        run: |
+          . ~/export-esp.sh
+          firmware/esp32/check-guard.sh
+
   build:
     name: images, ${{ matrix.kind }} ${{ matrix.chip }}
     runs-on: ubuntu-latest
@@ -214,3 +274,36 @@ jobs:
             !tests/l2/artifacts/**/*.bin
           if-no-files-found: warn
           retention-days: 14
+
+  # The image that is tried on a charger and becomes a version: built last, once every other job has passed, from
+  # the run's own commit and without a cache. The shallow checkout has no tag, so the image is named after the
+  # commit. tools/release.sh refuses another name, and a commit time later than now.
+  development:
+    name: development image
+    needs: [checks, guard, suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Xtensa toolchain, espflash, ldproxy
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # espup queries the GitHub API: avoid anonymous rate limits
+        working-directory: ${{ runner.temp }} # not the repo: its rust-toolchain.toml would pull stable for cargo install
+        run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
+
+      - name: Build the development image (release esp32)
+        run: |
+          set -euo pipefail
+          . ~/export-esp.sh
+          firmware/esp32/build.sh release esp32 -- --locked
+          tools/release.sh development firmware/esp32/dist/nova-release-esp32.bin
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: nova-development-esp32 # tools/release.sh looks for this name
+          path: firmware/esp32/dist/nova-release-esp32.bin
+          if-no-files-found: error
+          retention-days: 90

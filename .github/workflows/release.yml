@@ -1,15 +1,25 @@
-# Publication of a version (change m6-github-update, design D1b). A tag `vX.Y.Z` on a commit of main builds the
-# release image of the classic ESP32 and puts its update and USB files on the release page of that tag; site.yml
-# then copies the update files to GitHub Pages, where the chargers read them.
-# `build` can only read and restores no cache: what is published comes from the tagged tree and the pinned tools.
-# `publish` alone may write; it builds nothing and checks out nothing.
+# A beta or a stable version (change m6-github-update, design D1b), started by hand on main with the version and
+# the commit. A first job checks, then builds the release image of the classic ESP32; a second one creates the
+# release page with its update and USB files, and site.yml then copies the update file to GitHub Pages, where the
+# chargers read it. Every rule is in tools/release.sh.
+# `build` can only read and restores no cache: what is published comes from the commit and the pinned tools.
+# `publish` alone may write; it builds nothing. The tag is created by its last step: a refusal leaves none.
 name: release # site.yml starts on this name
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "vX.Y.Z or vX.Y.Z-beta.N"
+        required: true
+        type: string
+      commit:
+        description: "Commit of main that passed all the tests (7 characters or more)"
+        required: true
+        type: string
 
+# One release at a time.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions: {}
@@ -29,38 +39,38 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read # the runs of nightly.yml
     outputs:
       commit: ${{ steps.check.outputs.commit }}
-      latest: ${{ steps.check.outputs.latest }}
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # main, to check that it holds the tagged commit
+          fetch-depth: 0 # main and every tag, for the checks
           persist-credentials: false
 
-      # Before the toolchain: these refusals take seconds.
-      - name: Check the tag
+      # Before the toolchain: these refusals take seconds. The script is set aside first, so that the rules stay
+      # those of main once the commit of the version is checked out.
+      - name: Check the version and the commit
         id: check
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tools/release.sh check "$TAG"
-          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo "::error::the commit of $TAG is not on main. Nothing is published"
-            exit 1
-          fi
-          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | "\(.tag_name) \(.prerelease)"')
-          if awk -v tag="$TAG" '$1 == tag { found = 1 } END { exit !found }' <<<"$releases"; then
-            echo "::error::the release $TAG exists already. The files of a published version are never replaced: use a new number"
-            exit 1
-          fi
-          # GitHub's "Latest" badge: not for a correction of an older version.
-          highest=$({ awk '$2 == "false" { print $1 }' <<<"$releases"; echo "$TAG"; } | tools/release.sh newest)
-          latest=false
-          if [ "${highest%%$'\n'*}" = "$TAG" ]; then latest=true; fi
-          { echo "commit=$(git rev-parse 'HEAD^{commit}')"; echo "latest=$latest"; } >>"$GITHUB_OUTPUT"
+          cp tools/release.sh "$RUNNER_TEMP/release.sh"
+          commit=$(tools/release.sh check "$VERSION" "$COMMIT")
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+
+      # The tag of this copy only: the build reads its help from it.
+      - name: Check out the commit, tagged as the version
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ steps.check.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git checkout -q --detach "$COMMIT"
+          git tag "$VERSION"
 
       - name: Install pinned Xtensa toolchain, espflash, ldproxy
         env:
@@ -69,26 +79,23 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/install-xtensa.sh"
 
       # build.sh refuses an image over its size limit, and ends with the `help:` line read from the image itself.
-      - name: Build the release image, which must read its help from the tag
+      - name: Build the release image, which must read its help from the version
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           . ~/export-esp.sh
           firmware/esp32/build.sh release esp32 -- --locked | tee "$RUNNER_TEMP/build.log"
-          if ! grep -Fxq "help: $TAG" "$RUNNER_TEMP/build.log"; then
-            echo "::error::the build did not print 'help: $TAG' (the tree is not clean, or the commit has another version tag too). Nothing is published"
-            exit 1
-          fi
+          bash "$RUNNER_TEMP/release.sh" built "$VERSION" "$RUNNER_TEMP/build.log"
 
       - name: Name the files after the version
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/files"
-          cp firmware/esp32/dist/nova-release-esp32.bin "$RUNNER_TEMP/files/nova-esp32-$TAG.bin"
-          cp firmware/esp32/dist/nova-release-esp32.merged.bin "$RUNNER_TEMP/files/nova-esp32-$TAG-usb.bin"
+          cp firmware/esp32/dist/nova-release-esp32.bin "$RUNNER_TEMP/files/nova-esp32-$VERSION.bin"
+          cp firmware/esp32/dist/nova-release-esp32.merged.bin "$RUNNER_TEMP/files/nova-esp32-$VERSION-usb.bin"
 
       - uses: actions/upload-artifact@v5
         with:
@@ -103,30 +110,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5 # tools/release.sh of main
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v6
         with:
           name: release-files
-          path: files
+          path: ${{ runner.temp }}/files
 
-      - name: Create the release page
+      - name: Create the release page, and with it the tag
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
           COMMIT: ${{ needs.build.outputs.commit }}
-          LATEST: ${{ needs.build.outputs.latest }}
-        run: |
-          set -euo pipefail
-          # Again, right before writing: only this job sees a draft, and the tag may have moved during the build.
-          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq -- "$TAG" <<<"$releases"; then
-            echo "::error::a release or a draft $TAG exists already. Nothing is replaced"
-            exit 1
-          fi
-          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
-          if [ "$tagged" != "$COMMIT" ]; then
-            echo "::error::$TAG moved during the build. Nothing is published"
-            exit 1
-          fi
-          notes="- \`nova-esp32-$TAG.bin\`: update file, for the Firmware page of Nova.
-          - \`nova-esp32-$TAG-usb.bin\`: USB file, for the first installation."
-          gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest="$LATEST" --title "$TAG" --notes "$notes"
+        run: tools/release.sh publish "$VERSION" "$COMMIT" "$RUNNER_TEMP/files"
