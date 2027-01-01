@@ -26,7 +26,7 @@ After `m6-tls-client`. Same branch.
 - [ ] 1.1 Real runs in this repository, no separate one (owner, 2027-01-01), after the merge on `main`, 0.6b, 1.7 and groups 1 to 5
   1. Development: run of all the tests by hand. The site is created, the environment accepts the deployment (B9, B16), stable and beta have no entry, `latest.json` is seen by a browser at most 600 s late
   2. Its installation from GitHub on the dev board (6.1), without a problem
-  3. `v1.0.0-beta.1` on that same commit. **First proof that the workflow's token may create a `v*` tag** (B20): it cannot be tried before without leaving a tag for ever, and a refusal leaves none. Way out: the owner creates the release by hand, with the files of the run. Then: page marked as a prerelease and locked, both files there, same SHA-256 on the page and on the site
+  3. Not before the languages (`m6-language-packs`) are on `main` (owner, 2027-01-01): `v1.0.0-beta.1`, on the commit of a development version that has them and was installed as in 2. **First proof that the workflow's token may create a `v*` tag** (B20): it cannot be tried before without leaving a tag for ever, and a refusal leaves none. Way out: the owner creates the release by hand, with the files of the run. Then: page marked as a prerelease and locked, both files there, same SHA-256 on the page and on the site
   4. Site made again while a download runs: it goes on
   5. Later, `v1.0.0-beta.2`: asked for before its commit is tested, refused without a tag; then published, and `v1.0.0-beta.1` is still on the site
   6. `v1.0.0-beta.1` withdrawn: gone from the site, and still gone after the next night
