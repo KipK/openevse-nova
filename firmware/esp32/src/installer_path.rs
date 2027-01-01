@@ -97,9 +97,10 @@ use crate::config_task::{
 };
 use crate::controller_path;
 use crate::energy_path;
-use crate::http::HEAP_FLOOR_BYTES;
 use crate::mqtt;
+use crate::ota::HEAP_RESERVE_BYTES;
 use crate::raw_lock::CriticalSectionRawMutex;
+use crate::restart;
 use crate::revision;
 use crate::rfid_path;
 use crate::scan;
@@ -463,15 +464,27 @@ pub(crate) fn stage_put(
 
 /// Stages the broker certificate, or its removal with `None`, up to the wait for its verdict in
 /// `mqtt::RESULT`; the guard as for [`begin_put`]. The key is checked first, with no lock held. The
-/// request then needs its `der` no more: the manager has copies of its own.
+/// request then needs its `der` no more: the manager has copies of its own. No `.await`: what is
+/// checked here still holds when the job is staged.
 #[inline(never)]
 fn begin_certificate(der: Option<&[u8]>) -> Result<PutGuard, ApiError> {
+    // The end of the restart's wait could cut the erase: the former certificate lost for nothing.
+    if restart::requested() {
+        return Err(ApiError::Busy);
+    }
+    // The sector is outside the map, so the store would not fail by itself.
+    if storage::read_only() {
+        return Err(ApiError::StorageError);
+    }
     let certificate = der.map(check_certificate).transpose()?;
     stage_put(&mqtt::RESULT, || {
-        // The copies of the manager, which does not know the floor of HTTP.
-        let copies = der.map_or(0, |der| 2 * (der.len() + CERTIFICATE_EXTRA));
-        if crate::heap::free().saturating_sub(copies) < HEAP_FLOOR_BYTES {
-            return Err(ApiError::Busy);
+        // Beside the two copies of the manager, an Off stored meanwhile keeps its read cache, as
+        // during an update. A removal takes none.
+        if let Some(der) = der {
+            let copies = 2 * (der.len() + CERTIFICATE_EXTRA);
+            if crate::heap::free().saturating_sub(copies) < HEAP_RESERVE_BYTES {
+                return Err(ApiError::Busy);
+            }
         }
         with_config(|c| stage_certificate(c, &SLOTS, certificate)).unwrap_or(Err(ApiError::Busy))
     })

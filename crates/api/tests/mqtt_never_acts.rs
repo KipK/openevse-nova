@@ -103,6 +103,8 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "net",
     // The lock type of its own statics: it holds no state.
     "raw_lock::CriticalSectionRawMutex",
+    // Whether a restart is under way: it only reads.
+    "restart::requested",
     "rng",
     "shared::MQTT_READINGS",
     "shared::published_session_limit",
@@ -291,19 +293,26 @@ fn takes_the_revisions_before_the_body(src: &str) -> bool {
     )
 }
 
-/// Rule 6 on the source of `config_task.rs`.
+/// Rule 6 on the source of `config_task.rs`, for its two stores: of a record, and of the broker
+/// certificate, whose completion `certificate_step` returns to `write_due`.
 fn delivers_at_once(src: &str) -> bool {
     const DELIVER: &str = "\nfn deliver(completion: Completion) {";
+    const CERTIFICATE: &str =
+        "if let Some(c) = certificate_step(map.as_mut(), certificate, op).await {
+                    deliver(c);";
     let code = strip_comments(src);
-    if !code.contains(DELIVER) || !in_this_order(&code, &["c.done(", " deliver(c)"]) {
-        return false;
-    }
+    let once = ["c.done(", "c.done_certificate(", CERTIFICATE, DELIVER]
+        .iter()
+        .all(|part| code.matches(part).count() == 1);
     let runs_through = |from: &str, to: &str| {
         let (_, rest) = code.split_once(from).unwrap();
         let (part, _) = rest.split_once(to).unwrap();
         !part.contains(".await") && !part.contains("block_on")
     };
-    runs_through("c.done(", " deliver(c)") && runs_through(DELIVER, "\n}\n")
+    once && code.matches(" deliver(c)").count() == 2
+        && runs_through("c.done(", " deliver(c)")
+        && runs_through("c.done_certificate(", "\n}\n")
+        && runs_through(DELIVER, "\n}\n")
 }
 
 fn decoder() -> String {
@@ -597,6 +606,8 @@ fn faults_planted_in_the_delivery_are_caught() {
     for at in [
         "                OP_IN_FLIGHT.store(false, Ordering::Release);",
         "        if let Some(c) = completion {\n",
+        "    if call && !ok {\n",
+        "                    deliver(c);",
         "    INSTALLER_AUTH.lock(|a| {\n        if let Some(auth) = a.borrow_mut().as_mut() {\n            auth.completed(",
     ] {
         let planted = plant(&src, at, "yield_now().await;\n");

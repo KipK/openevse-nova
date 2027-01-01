@@ -27,8 +27,8 @@
 //! 200 ms so the RST goes out (A28), dropped, and only then are the buffers freed.
 //!
 //! **Restart (`m6-mqtt-tls` D6).** Once a restart is requested no attempt starts: the loop stops for
-//! good, and an attempt that was still resolving the name is refused at its admission. A session that
-//! is open goes on until the reset, as do its commands.
+//! good, and an attempt that is not connected yet is cut at once ([`watch`], woken by
+//! [`restart_requested`]). A session that is open goes on until the reset, as do its commands.
 //!
 //! **Encryption (`m6-mqtt-tls` D4).** With the option `tls` no connection is opened, never a clear one.
 //! The encrypted session is that change's task 3.2.
@@ -113,7 +113,6 @@ use crate::config_task::read_config;
 use crate::http::{split_version, state_context, try_box_with, try_buffer};
 use crate::net;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
-use crate::restart;
 use crate::rng::{self, Purpose};
 use crate::shared::{MQTT_READINGS, published_session_limit, published_state};
 use crate::sntp::unix_s;
@@ -286,6 +285,11 @@ pub fn factory_reset_began() {
     TASK_WAKE.signal(());
 }
 
+/// A restart is requested, and its flag is set already: an attempt under way ends now.
+pub fn restart_requested() {
+    TASK_WAKE.signal(());
+}
+
 /// The upload's resume token: the yield lasts while it lives (D5 step 3).
 pub type ResumeToken = Resume<'static>;
 
@@ -324,7 +328,8 @@ fn closing(rev: u32) -> bool {
 #[derive(Clone, Copy, Debug)]
 enum Cancel {
     Yield,
-    /// Before the connection only: [`watch`] leaves an open session to the reset.
+    /// A restart is requested, and the session was not connected yet: a connected one is left to
+    /// the reset.
     Restart,
     /// A factory reset, and the session did not close in order within the grace
     /// (`SETTINGS_GRACE_MS`), or it was not connected yet (cut at once).
@@ -343,10 +348,11 @@ enum Outcome {
     Cancelled(Cancel),
 }
 
-/// Ends an attempt from outside: a factory reset, an upload, the station losing its address, or
+/// Ends an attempt from outside: a factory reset, an upload, the station losing its address, a
+/// restart requested before the session is connected, or
 /// the settings changing under a session that did not close within the grace period, or that was
 /// not connected yet (then at once: no DISCONNECT to send, and no CONNECT or SUBSCRIBE may go out
-/// after the close began; safety review N1). Every wake is followed by a look at all four,
+/// after the close began; safety review N1). Every wake is followed by a look at them all,
 /// so a spurious signal costs one pass. `Connected` is set by the session with no `.await` before
 /// its next look at `closing`, so a session seen not connected here has not reached that look.
 async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
@@ -357,6 +363,9 @@ async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
         }
         if net::station_address(stack).is_none() {
             return Cancel::LinkDown;
+        }
+        if crate::restart::requested() && status().state != ConnectionState::Connected {
+            return Cancel::Restart;
         }
         let tick = if closing(rev) {
             let since = *closing_since.get_or_insert_with(Instant::now);
@@ -449,7 +458,7 @@ pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
         }
         // After the yield: an update that succeeded stays `yielded` until its restart. Never undone, so
         // the task has nothing more to wait for than a factory reset or another update.
-        if restart::requested() {
+        if crate::restart::requested() {
             policy.stop();
             set_state(ConnectionState::Backoff);
             idle(None).await;
@@ -509,8 +518,8 @@ fn admit(rev: u32) -> Result<Memory, Outcome> {
     if STOPPED.load(Ordering::Acquire) {
         return Err(Outcome::Cancelled(Cancel::Reset));
     }
-    // Asked while the name was resolved: the loop stops at its next pass.
-    if restart::requested() {
+    // Asked as the name was found, before `watch` looked: the loop stops at its next pass.
+    if crate::restart::requested() {
         return Err(Outcome::Cancelled(Cancel::Restart));
     }
     if yield_active() {

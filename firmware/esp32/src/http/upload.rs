@@ -30,7 +30,8 @@
 //!
 //! Memory: a store of the settings borrows about 21 KB of the heap for its cache while it runs. What the
 //! update needs is checked and taken in one step, at once when it is there, else every 20 ms for at most
-//! 1500 ms ([`HEAP_WAIT`]), then 503 `busy`. Nothing is taken from the heap for the update after that.
+//! 1500 ms ([`HEAP_WAIT`]), then 503 `busy`. Nothing is taken from the heap for the update after that,
+//! but the box of a download's handshake.
 //!
 //! [`admission`], [`ready`], [`Image`], [`switch`] and [`answer`] are also those of an image that the
 //! charger downloads itself (`download.rs`).

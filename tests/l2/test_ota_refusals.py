@@ -102,14 +102,14 @@ def _other(emu: ChainEmu, images: dict):
 def test_scenario_foreign_upload_during_a_store(images, foreign):
     """A confirmed foreign image posted while the config task stores a record, a page open beside it: the read cache of
     the store holds about 21 KB, the upload waits for it and is accepted. On a unit of its own, aged so that the store
-    collects and lasts."""
+    collects and lasts, its Firmware page open: with a PIN, its hash would have to end before the store does."""
     with chain_unit(images["a_merged"], WORKDIR / "store", emu_timeout="1200s",
-                    nvs_args=("--aged-for-installer-ma", "20000")) as chained:
+                    nvs_args=("--aged-for-installer-ma", "20000", "--open-pages", "firmware")) as chained:
         emu = ChainEmu(chained)
         wait_confirmed(emu)
         _plug(emu, "disconnect")  # so soon after the boot, no session to save
         page = _connect(emu.port, STATION)
-        token, start = login_token(emu), len(_log(emu))
+        start = len(_log(emu))
         put = threading.Thread(target=lambda: http_request(
             emu.port, "PUT", "/api/v1/installer/limits", timeout=120,
             headers={"Content-Type": "application/json", **chained["auth"]},
@@ -117,10 +117,11 @@ def test_scenario_foreign_upload_during_a_store(images, foreign):
         put.start()
         wait_until(lambda: "config: store Installer begins" in _log(emu)[start:], timeout_s=60, what="the store",
                    step_s=0.02)
-        r = curl_upload(emu, foreign, WORKDIR, token=token, query=CONFIRM)
+        r = curl_upload(emu, foreign, WORKDIR, token=None, pin=False, query=CONFIRM)
         put.join(timeout=120)
         page.close()
         text = _log(emu)[start:]
+        assert r["status"] == 202 and r["doc"]["foreign"] is True, r
 
         def at(line: str) -> int:
             return int(re.search(rf"^\s*(\d+) .*{line}", text, re.M).group(1))
@@ -129,7 +130,6 @@ def test_scenario_foreign_upload_during_a_store(images, foreign):
         begins, ends = at("config: store Installer begins"), at("config: store Installer ok=true")
         assert begins <= asked <= ends, f"the upload did not meet the store: nothing tested ({begins}, {asked}, {ends})"
         assert "ota: waits for the heap" in text, "the store left enough: nothing tested"
-        assert r["status"] == 202 and r["doc"]["foreign"] is True, r
 
 
 def test_scenario_upload_right_after_an_ota_boot(unit, images):

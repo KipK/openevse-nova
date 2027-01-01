@@ -116,7 +116,8 @@ const _: () = assert!(HEAP_RESERVE_HELD_BYTES == HEAP_RESERVE_BYTES - 24 * 512);
 const _: () = assert!(HEAP_RESERVE_HELD_BYTES == 45_208);
 /// What an update takes from the heap after admission: the work block and the `config` task's
 /// [`Update`]. Admission checks the D4 rule against it, then [`Block::take`] does, and takes the
-/// whole in the same synchronous step: nothing is checked, or refused, after that.
+/// whole in the same synchronous step: nothing is checked, or refused, after that, but the box of a
+/// download's handshake.
 pub const UPDATE_HEAP_BYTES: usize = WORK_BLOCK_BYTES + core::mem::size_of::<Update>();
 /// How often the final check looks at the latest reading while it waits.
 const CHECK_POLL_MS: u64 = 20;

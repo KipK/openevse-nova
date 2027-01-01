@@ -50,8 +50,9 @@
 //! (`storage::boot`); sessions not written yet are forgotten.
 //!
 //! In read-only mode (a map corrupted at boot, latched at run time, or no usable `nvs`) every
-//! operation is answered `done(ok = false)` without a flash access (`storage::perform`), and the
-//! manager retries as it would after any failure.
+//! operation on the map is answered `done(ok = false)` without a flash access (`storage::perform`),
+//! and the manager retries as it would after any failure. A broker certificate is then refused
+//! before it is staged (`installer_path`); a store already begun goes on, outside the map.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};

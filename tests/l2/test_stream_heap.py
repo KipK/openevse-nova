@@ -101,9 +101,8 @@ def _heap(port: int, host: str, clients: int, running: socket.socket | None = No
     (open streams and a running upload, D19), measured here, never assumed. The row is refused when the unit counts
     another number than `clients` (the figure would belong to another row), when `min_free` is under
     `MIN_FREE_FLOOR`, or, given the socket of a running upload, when the unit has answered it by the time the figures
-    were read (the upload was refused at its first sector, or it ended: they would be the idle figures, not the
-    upload's). That answer is looked at first, for it explains a wrong count. The stats read is bounded by
-    `http_request_retry`."""
+    were read (the upload was refused, or it ended: they would be the idle figures, not the upload's). That answer is
+    looked at first, for it explains a wrong count. The stats read is bounded by `http_request_retry`."""
     time.sleep(SETTLE_S)
     doc = _stats(port, host)
     row = {"free": doc["heap"]["free"], "min_free": doc["heap"]["min_free"], "long_lived": doc["ws"]["clients"]}

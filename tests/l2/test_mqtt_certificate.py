@@ -32,10 +32,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from console_support import api, emu_log, login, stats
-from mqtt_support import BASE, Broker, get, nvs_args, put, settings, wait_state
+from console_support import api, emu_log, login, stats, try_state
+from mqtt_support import BASE, Broker, get, nvs_args, put, settings, states_in_log, wait_state
 from nvs_support import SECTOR, TEST_PIN, nova_nvs_image, nvs_offset
 from test_http import STATION, http_request, wait_until
+from test_mqtt import _Silent
 from test_ota import curl_upload
 from test_reset import BANNER, CONFIRMED, FRESH, REBOOT_WAIT_S, RESET, RESTART, _missing, chain_unit
 from test_session_history import _in_order, _restart, _sectors, _spiffs, _wait_line, _wait_up
@@ -58,6 +59,9 @@ SECTORS, PLACE = 32, 30
 MARK = b"NvC\x01"
 REQUESTED = "restart: answer written or abandoned, restart requested"
 OFF_BOUND_MS = 1000  # spec `config` "Off during a store"
+# What an update leaves free (`ota::HEAP_RESERVE_BYTES`): a store is refused under it, its two copies counted.
+RESERVE = 57_496
+STA_HTTP_TASKS = 7  # the connections that serve the station (`net.rs`)
 
 
 def _artifacts(name: str) -> Path:
@@ -141,6 +145,23 @@ def _held_store(unit, der: bytes, ms: int):
     assert answers, "the PUT got no answer"
 
 
+def _mode(unit, mode: str) -> None:
+    status, doc = api(unit, "POST", "/api/v1/commands/mode", {"mode": mode})
+    assert status == 200, (status, doc)
+
+
+def _ask_restart(unit) -> tuple[int, int]:
+    """An installer restart, which waits up to 8 s for the next observation of the `config` task (`config-delay`).
+    (banners, offset of the console) before it, for `_wait_up`."""
+    before = emu_log(unit).count(BANNER), len(emu_log(unit))
+    assert api(unit, "POST", "/debug/config-delay", {"ms": 8000})[0] == 200
+    status, doc = api(unit, "POST", RESTART, {}, session=True)
+    assert (status, doc) == (202, {}), (status, doc)
+    # The request follows the answer by a millisecond or so: a store asked in between is still taken.
+    _wait_line(unit, REQUESTED, before[1], timeout_s=10)
+    return before
+
+
 def _opened(unit) -> list[str]:
     """The connections of the unit in the broker's log, those without a CONNECT included: its other clients run inside
     the container."""
@@ -207,7 +228,7 @@ def test_scenario_refused_certificates_change_nothing(unit):
     head = (f"PUT {CERTIFICATE} HTTP/1.1\r\nHost: {STATION}\r\nContent-Type: {DER}\r\n"
             f"Authorization: {unit['auth']['Authorization']}\r\nContent-Length: {len(unit['long'])}\r\n\r\n").encode()
     free = stats(unit)["heap"]["free"]
-    for _ in range(4):  # more than the connections that serve the station: none stays taken
+    for _ in range(STA_HTTP_TASKS + 2):  # no connection stays taken
         with socket.create_connection(("127.0.0.1", unit["port"]), timeout=5) as s:
             s.sendall(head + unit["long"][:1500])
             time.sleep(0.5)
@@ -255,7 +276,8 @@ def test_scenario_replaced_with_an_off_and_a_removal_during_the_store(unit):
 
 def test_scenario_kept_after_a_restart_and_after_an_update(unit):
     """`config` "Update"; the clear session connects as before after both, and the update takes the memory of the MQTT
-    session."""
+    session. Another certificate is stored while the image is written: its steps go between two flash calls of the
+    update, and both end well."""
     image = Path(os.environ.get("NOVA_L2_OTA_B",
                                 Path(__file__).parents[2] / "firmware/esp32/dist/nova-test-esp32s3-b.bin"))
     if not image.is_file():
@@ -266,13 +288,23 @@ def test_scenario_kept_after_a_restart_and_after_an_update(unit):
     wait_state(unit, "connected", 90)
     banners, start = emu_log(unit).count(BANNER), len(emu_log(unit))
     token = unit["auth"]["Authorization"].removeprefix("Bearer ")
-    answer = curl_upload(types.SimpleNamespace(port=unit["port"]), image, unit["workdir"], token=token)
-    assert answer["status"] == 202, answer
+    uploads = []
+    upload = threading.Thread(target=lambda: uploads.append(
+        curl_upload(types.SimpleNamespace(port=unit["port"]), image, unit["workdir"], token=token)))
+    upload.start()
+    try:
+        _wait_line(unit, "sectors at", start, timeout_s=60)
+        time.sleep(3)
+        assert _send(unit, "PUT", P256) == (200, {"certificate_set": True})
+        assert not uploads, "the upload ended before the store: nothing tested"
+    finally:
+        upload.join(400)
+    assert uploads and uploads[0]["status"] == 202, uploads
     _wait_up(unit, banners, start)
     status, info = api(unit, "GET", "/api/v1/info")
     assert status == 200 and info["build"].endswith(".b"), (status, info)
     login(unit)
-    assert get(unit)["certificate_set"] is True and _place(unit) == _on_flash(unit["long"])
+    assert get(unit)["certificate_set"] is True and _place(unit) == _on_flash(P256)
     _wait_line(unit, "image: running slot marked valid", start, timeout_s=120)
     wait_state(unit, "connected", 90)
 
@@ -280,34 +312,74 @@ def test_scenario_kept_after_a_restart_and_after_an_update(unit):
 def test_scenario_restart_asked_during_a_store(unit):
     """A restart asked while a certificate is replaced waits for the flash call under way (`OP_IN_FLIGHT`) and, the steps
     following one another, for the whole store: its bound is 10 s. A cut between two steps, and inside one, is L1."""
-    with _held_store(unit, P256, 1000) as (start, answers):
+    with _held_store(unit, unit["long"], 1000) as (start, answers):
         old = _restart(unit)
     assert answers == [(200, {"certificate_set": True})], answers
     _in_order(emu_log(unit)[start:], REQUESTED, "hooks: certificate mark held", "restart: configuration settled", BANNER)
     assert re.search(r"waited for observation \w+, store true,", old), old[-1500:]
     login(unit)
-    assert get(unit)["certificate_set"] is True and _place(unit) == _on_flash(P256)
+    assert get(unit)["certificate_set"] is True and _place(unit) == _on_flash(unit["long"])
+
+
+def test_scenario_store_asked_while_a_restart_waits(unit):
+    """`local-api` "Store asked while a restart waits": a store and a removal are refused, and the former certificate is
+    there after the restart."""
+    before = _ask_restart(unit)
+    assert _code(_send(unit, "PUT", P256)) == (503, "busy")
+    assert _code(_send(unit, "DELETE")) == (503, "busy")
+    console = _wait_up(unit, *before)
+    assert "restart: configuration settled" in console and "certificate" not in console[:console.find(BANNER)], console
+    login(unit)
+    assert get(unit)["certificate_set"] is True and _place(unit) == _on_flash(unit["long"])
 
 
 def test_scenario_no_attempt_once_a_restart_is_requested(unit):
-    """`mqtt` "Restart requested": the broker is back while the restart still waits (`config-delay`), and no attempt is
-    made before the reset. Without a restart the attempts after a loss come 1, 2 and 4 s apart."""
+    """`mqtt` "Restart requested": the broker stops, an Off is given and a restart asked, which waits for its store; the
+    broker is then back, for several seconds before the reset. No connection is opened in that time: without the
+    restart the attempts after a loss come 1, 2 and 4 s apart. Nova restarts in mode Off."""
     wait_state(unit, "connected", 90)
-    assert api(unit, "POST", "/debug/config-delay", {"ms": 8000})[0] == 200
+    start = len(emu_log(unit))
+    _mode(unit, "normal")
+    wait_until(lambda: USER_STORED.search(emu_log(unit)[start:]), timeout_s=30, what="mode Normal stored", step_s=0.5)
     unit["broker"].stop()
     wait_until(lambda: get(unit)["status"]["state"] != "connected", timeout_s=20, what="the session lost", step_s=0.2)
-    console = _restart(unit)
+    opened = len(_opened(unit))
+    _mode(unit, "off")
+    before = _ask_restart(unit)
     unit["broker"].resume()
-    asked, settled = console.index(REQUESTED), console.index("restart: configuration settled")
+    wait_until(lambda: emu_log(unit).count(BANNER) > before[0], timeout_s=30, what="the restart", step_s=0.1)
+    opened = len(_opened(unit)) - opened
+    console = _wait_up(unit, *before)
+    console = console[:console.find(BANNER)]
     waited = re.search(r"settled after (\d+) ms", console)
-    assert int(waited.group(1)) >= 5000, f"the restart did not wait: nothing tested ({waited.group(0)})"
-    # An attempt that was under way when the restart was asked may still fail; none starts.
-    assert "mqtt: connecting" not in console[asked:settled], console[asked:settled]
+    assert waited and int(waited.group(1)) >= 5000, f"the restart did not wait: nothing tested\n{console[-1500:]}"
+    assert "mqtt: connecting" not in console[console.index(REQUESTED):], console
+    assert opened == 0, "a connection was opened"
+    assert try_state(unit)["mode"] == "off"
     login(unit)
     # The observer went with the broker it was connected to.
     unit["sub"].close()
     unit["sub"] = unit["broker"].subscribe(f"{BASE}/#")
     wait_state(unit, "connected", 120)
+
+
+def test_scenario_restart_ends_an_attempt_under_way(unit):
+    """Design D6 and its failure modes: an attempt that waits for the answer of the broker ends when a restart is
+    requested, not with the 10 s of its wait or with the reset."""
+    with _Silent() as silent:
+        put(unit, settings(unit["broker"], port=silent.port))
+        wait_until(lambda: silent.received, timeout_s=60, what="the CONNECT at the silent broker", step_s=0.2)
+        assert get(unit)["status"]["state"] == "connecting"
+        before = _ask_restart(unit)
+        console = _wait_up(unit, *before)
+    console = console[:console.find(BANNER)]
+    asked = int(re.search(rf"^\s*(\d+) .*{re.escape(REQUESTED)}", console, re.M).group(1))
+    ended = [ms for ms, state in states_in_log(console) if state == "backoff" and ms >= asked]
+    assert ended and ended[0] - asked <= 500, (asked, ended, console[-1500:])
+    login(unit)
+    mark = unit["sub"].mark()
+    put(unit, settings(unit["broker"]))
+    unit["sub"].wait(AVAILABILITY, "online", mark=mark, timeout_s=60)
 
 
 def test_scenario_encryption_on_opens_no_connection(unit):
@@ -333,10 +405,17 @@ def test_scenario_encryption_on_opens_no_connection(unit):
 
 def test_scenario_certificate_removed(unit):
     """`local-api`, the DELETE: the sector is erased, the session ends and comes back; a second removal is answered
-    alike."""
+    alike. Before it, "A PUT SHALL also get 503 without the memory": a store that would leave less than the reserve of
+    an update is refused and changes nothing, and the removal is not."""
     wait_state(unit, "connected", 30)
+    status, doc = api(unit, "POST", "/debug/heap-leave", {"bytes": RESERVE - 4096})  # clear of what the requests hold
+    assert status == 200, (status, doc)
+    held = _place(unit)
+    assert _code(_send(unit, "PUT", P256)) == (503, "busy")
+    assert _place(unit) == held == _on_flash(unit["long"])
     mark = unit["sub"].mark()
     assert _send(unit, "DELETE") == (200, {"certificate_set": False})
+    assert api(unit, "POST", "/debug/heap-leave", {"bytes": 0})[0] == 200
     _new_session(unit, mark)
     assert get(unit)["certificate_set"] is False and _place(unit) == b"\xff" * SECTOR
     assert _send(unit, "DELETE") == (200, {"certificate_set": False})

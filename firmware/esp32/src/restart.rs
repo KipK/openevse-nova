@@ -6,10 +6,10 @@
 //! On a request it notes `t_req`, asks core 1 for a publish now (`PUBLISH_REQ`, `CORE1_WAKE`),
 //! then waits, at most `api::reset::RESTART_WAIT_MS` (10 s; 60 s for an unattended restart,
 //! below) in total, until (1) the `config` task has taken a snapshot read at or after `t_req`
-//! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` and no step of the session history is in
-//! flight and (3) no user write is due (`api::reset::restart_waits_for_user_write`, which first
-//! gives the manager the settings, the session limit and the start of the latest publish), then
-//! resets.
+//! (`CONFIG_OBSERVED_AT`), (2) no configuration `Op` and no step of the session history or
+//! of the broker certificate is in flight and (3) no user write is due
+//! (`api::reset::restart_waits_for_user_write`, which first gives the manager the settings, the
+//! session limit and the start of the latest publish), then resets.
 //! Once (1) and (4) below are clear, with writable storage and while 5 s of the bound are left, every
 //! unsaved user setting is due at once (`api::reset::restart_allows_user_write`, change
 //! `m4-restart-saves-settings`): a new current or schedule does not wait for its 30 s.
@@ -138,6 +138,7 @@ static UNATTENDED: AtomicBool = AtomicBool::new(false);
 pub fn request() {
     SLOTS.nova_restarts();
     REQUESTED.store(true, Ordering::Release);
+    crate::mqtt::restart_requested();
     RESTART.signal(());
 }
 

@@ -15,8 +15,8 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 - [x] 1.1 [L1] `config`: the option, default, password rule, its line in `schema.rs`. Check: scenarios of `config` and `local-api`, earlier records unchanged, a full record. Done 2027-01-01
 - [x] 1.2 [L1] `nvs-map`: sector 30, format, states, store and removal, one flash call per step. Check: both partition tables, a smaller and a malformed one; power cut at each flash word and in each erase; data of another firmware; damaged byte; sectors 0 to 29 and 31 untouched. Done 2027-01-01
 - [x] 1.3 [L1] Job in the MQTT slot, steps after the settings, new revision also after a failure, factory reset. Check: store and removal at once; reset and Off between two steps; write error. Done 2027-01-01
-- [ ] 1.4 Firmware: the job in the `config` task as `history_step` does, back to the records after each flash call; the longer body; the key checked before the configuration is locked; the heap of an update's reserve; refusals of D3 (restart asked, read-only storage). Check: both images link; [L2] stored, replaced, removed, restart, factory reset, Off during a store
-- [ ] 1.5 Review of the group. Check: no open finding. Host part reviewed 2027-01-01 with group 2, code and safety: no high finding, corrected
+- [x] 1.4 Firmware: the job in the `config` task as `history_step` does, back to the records after each flash call; the longer body; the key checked before the configuration is locked; the heap of an update's reserve; refusals of D3 (restart asked, read-only storage). Check: both images link; [L2] stored, replaced, removed, restart, factory reset, Off during a store
+- [x] 1.5 Review of the group. Check: no open finding. Host part reviewed 2027-01-01 with group 2, code and safety: no high finding, corrected. Firmware part reviewed the same day, code and safety: one medium (heap left for an Off during the store), corrected with the low ones, L2
 
 ## 2. API
 
@@ -26,7 +26,7 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 
 ## 3. Firmware
 
-- [ ] 3.1 One connection type for the session, on the clear connection first; no attempt once a restart is requested, and one under way ends then (D6); 2,000 ms for an update to get the memory. Check: L2 MQTT and update tests unchanged; size recorded
+- [x] 3.1 One connection type for the session, on the clear connection first; no attempt once a restart is requested, and one under way ends then (D6); 2,000 ms for an update to get the memory. Check: L2 MQTT and update tests unchanged; size recorded
 - [ ] 3.2 The encrypted case, after 1.8 and 0.3: `tls::Memory` in the admission with the reserve of D7, certificate read from the flash by the `config` task and given to the MQTT task after the revision, handshake, wipe, errors, nothing before the image is confirmed. Check: size against 1,572,864 B, stack added up again, `HELD_BYTES` exact
 - [ ] 3.3 Code review by a read-only `senior-dev` and safety review of the group. Check: no open finding
 
