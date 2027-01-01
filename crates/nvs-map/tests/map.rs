@@ -434,6 +434,51 @@ fn a_damaged_newest_item_reads_as_unreadable() {
     assert!(!map.is_read_only());
 }
 
+/// Up to 4 bits flipped in the two key bytes of the newest record, as many as turn a code into
+/// another: the CRC tells whose it was, so it never reads as its older version, nor as absent when it
+/// has none (the badges then, before the image mark: free access). Every other record reads as
+/// before, or is unreadable too (the key bytes may name it). The next store, which erases that CRC,
+/// changes nothing of it, one refused halfway included.
+#[test]
+fn flipped_key_bytes_never_read_as_the_older_version() {
+    use RecordKey::{Credentials, Installer, Rfid, System, User};
+    for (key, older) in [(User, true), (Installer, true), (Rfid, false)] {
+        let mut map = commissioned();
+        let mut before = vec![(Credentials, vec![0x44; 70])];
+        before.extend([(Installer, vec![0x22; 40]), (User, vec![0x11; 30])]);
+        before.retain(|(k, _)| *k != key);
+        assert_eq!(fetch(&mut map, key).is_some(), older);
+        store(&mut map, key, &[0x66; 30]).unwrap();
+        let at = item_header(&mut map, key, &[0x66; 30]) + HEADER;
+        let image = bytes(&mut map);
+        for flips in (1..=u16::MAX).filter(|f| f.count_ones() <= 4) {
+            let mut damaged = image.clone();
+            let [f0, f1] = flips.to_le_bytes();
+            damaged[at] ^= f0;
+            damaged[at + 1] ^= f1;
+            let what = format!("{key:?}, flips {flips:04x}");
+            let (mut map, seen) = boot(damaged, &what);
+            // The write after the one that erases the CRC is refused, then the store made again.
+            map.flash().cut_after = Some(4);
+            store(&mut map, System, &[0x33; 20]).expect_err(&what);
+            map.flash().cut_after = None;
+            store(&mut map, System, &[0x33; 20]).expect(&what);
+            let (_, after) = boot(bytes(&mut map), &what);
+            // Stored again, it is readable for good.
+            store(&mut map, key, &[0x77; 30]).expect(&what);
+            store(&mut map, System, &[0x34; 20]).expect(&what);
+            assert_eq!(fetch(&mut map, key), Some(vec![0x77; 30]), "{what}");
+            for seen in [seen, after] {
+                assert!(seen.contains(&(key, vec![])), "{what}: {seen:02x?}");
+                for (k, old) in &before {
+                    let now = seen.iter().find(|(s, _)| s == k).expect(&what);
+                    assert!(now.1.is_empty() || now.1 == *old, "{what}: {k:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The next store first marks the torn item erased (its CRC word set to 0, as the crate's own
 /// `erase_data`), so the items after it do not follow damage: later stores and the next boot
 /// see a sound map. (Before this, the second store after a torn item latched.)
@@ -1692,7 +1737,8 @@ fn used_map() -> Vec<u8> {
 }
 
 /// A NOR erase cut short leaves each bit of the sector either as it was or erased, at random
-/// (not an erased prefix): a bit of `page` goes to 1 with a probability of `ones` / 8.
+/// (not an erased prefix): a bit of `page` goes to 1 with a probability of `ones` / 8; with 0, one to
+/// three bits of the whole page do.
 fn erase_cut(image: &[u8], page: usize, ones: u32, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
     let mut random = move || {
@@ -1702,7 +1748,28 @@ fn erase_cut(image: &[u8], page: usize, ones: u32, seed: u64) -> Vec<u8> {
         state as u8
     };
     let mut out = image.to_vec();
-    for byte in &mut out[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE] {
+    let erased = &mut out[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE];
+    if ones == 0 {
+        for _ in 0..=seed % 3 {
+            let bits = erased
+                .iter()
+                .map(|b| b.count_zeros() as usize)
+                .sum::<usize>();
+            let mut nth =
+                usize::from_le_bytes([random(), random(), random(), 0, 0, 0, 0, 0]) % bits;
+            for byte in erased.iter_mut() {
+                let zeros = byte.count_zeros() as usize;
+                if nth < zeros {
+                    let bit = (0..8).filter(|b| *byte & 1 << b == 0).nth(nth).unwrap();
+                    *byte |= 1 << bit;
+                    break;
+                }
+                nth -= zeros;
+            }
+        }
+        return out;
+    }
+    for byte in erased {
         *byte |= match ones {
             1 => random() & random() & random(),
             2 => random() & random(),
@@ -1713,6 +1780,13 @@ fn erase_cut(image: &[u8], page: usize, ones: u32, seed: u64) -> Vec<u8> {
         };
     }
     out
+}
+
+/// The densities of [`erase_cut`] with their seeds: few bits in 256 cuts, more in 60 each.
+fn erase_densities() -> impl Iterator<Item = (u32, u64)> {
+    [(0, 256), (1, 60), (2, 60), (4, 60), (6, 60), (7, 60)]
+        .into_iter()
+        .flat_map(|(ones, seeds)| (0..seeds).map(move |seed| (ones, seed)))
 }
 
 /// The image a store of `key` → `value` leaves just before its `nth` erase begins (nothing
@@ -1755,6 +1829,59 @@ fn migrating(cuts: &[Vec<u8>]) -> Vec<u8> {
         .clone()
 }
 
+/// The erase of the page a collection emptied, cut so early that both its markers read written and its
+/// first damaged item has only key bytes hit: one bit set in one of them, or one in each. The CRC of
+/// that item still passes with its code, but every record has its newest item on another page, so all
+/// of them read as before: at the boot, after a store of another record, and after a restart.
+#[test]
+fn a_cut_erase_that_hits_key_bytes_only_loses_no_record() {
+    marked(|| {
+        let mut map = all_records();
+        let (image, key, value) = (0..)
+            .find_map(|i| {
+                let (image, erases) = (bytes(&mut map), stats(&mut map).erases);
+                let key = [RecordKey::System, RecordKey::Energy][i % 2];
+                let value = varied(key, i);
+                store(&mut map, key, &value).unwrap();
+                (stats(&mut map).erases > erases).then_some((image, key, value))
+            })
+            .unwrap();
+        let (source, page) = before_erase(&image, key, &value, 1);
+        assert_eq!(page_states(&source).as_bytes()[page], b'C');
+        let (_, before) = boot(source.clone(), "before the erase");
+        assert!(before.len() == RecordKey::ALL.len() && before.iter().all(|e| !e.1.is_empty()));
+        let mut items = 0;
+        let mut at = page * NVS_SECTOR_SIZE + FLASH_WORD;
+        while at + HEADER < (page + 1) * NVS_SECTOR_SIZE && source[at..at + 4] != [0xFF; 4] {
+            let length = usize::from(u16::from_le_bytes([source[at + 4], source[at + 5]]));
+            let data = at + HEADER;
+            let zeros = |byte: u8| (0..8).map(|b| 1u8 << b).filter(move |b| byte & b == 0);
+            let (first, second) = (source[data], source[data + 1]);
+            let one = [(first, true), (second, false)].into_iter();
+            let one = one.flat_map(|(b, map_key)| {
+                zeros(b).map(move |bit| if map_key { (bit, 0) } else { (0, bit) })
+            });
+            let both = zeros(first).flat_map(|b| zeros(second).map(move |c| (b, c)));
+            for (b, c) in one.chain(both) {
+                let what = format!("item {items} {first:02x} {second:02x}, bits {b:02x} {c:02x}");
+                let mut torn = source.clone();
+                torn[data] |= b;
+                torn[data + 1] |= c;
+                let (mut map, seen) = boot(torn, &what);
+                assert_eq!(seen, before, "{what}");
+                store(&mut map, RecordKey::Provisioning, &[0x72; 20]).expect(&what);
+                let mut last = before.clone();
+                last[4] = (RecordKey::Provisioning, vec![0x72; 20]);
+                let (_, seen) = boot(bytes(&mut map), &what);
+                assert_eq!(seen, last, "{what}");
+            }
+            items += 1;
+            at = data + length.next_multiple_of(FLASH_WORD);
+        }
+        assert!(items > 20, "{items}");
+    });
+}
+
 /// The boundary of the garbage-collection repairs: a migration cut before the installer
 /// record was copied, then bit rot on the page it is copied from. That page still holds the
 /// installer's only version: latched at boot, nothing written (never "fresh unit").
@@ -1792,17 +1919,15 @@ fn random_bits_marked() {
     let (image, key, value, before) = before_gc();
     let (source, page) = before_erase(&image, key, &value, 1);
     let mut closed = 0;
-    for ones in [1, 2, 4, 6, 7] {
-        for seed in 0..60u64 {
-            let what = format!("source erase {ones}/8 seed {seed}");
-            let torn = erase_cut(&source, page, ones, seed);
-            closed += usize::from(page_states(&torn).as_bytes()[page] == b'C');
-            let (mut map, seen) = boot(torn, &what);
-            let now = bytes(&mut map);
-            let erased = &now[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE];
-            assert!(erased.iter().all(|b| *b == 0xFF), "{what}");
-            after_cut(map, &seen, &before, key, &value, &what);
-        }
+    for (ones, seed) in erase_densities() {
+        let what = format!("source erase {ones}/8 seed {seed}");
+        let torn = erase_cut(&source, page, ones, seed);
+        closed += usize::from(page_states(&torn).as_bytes()[page] == b'C');
+        let (mut map, seen) = boot(torn, &what);
+        let now = bytes(&mut map);
+        let erased = &now[page * NVS_SECTOR_SIZE..(page + 1) * NVS_SECTOR_SIZE];
+        assert!(erased.iter().all(|b| *b == 0xFF), "{what}");
+        after_cut(map, &seen, &before, key, &value, &what);
     }
     assert!(closed > 0, "some cut pages still read closed");
 
@@ -1814,12 +1939,10 @@ fn random_bits_marked() {
     let (_, before) = boot(migrating.clone(), "migrating");
     let next = [0x74u8; 21];
     let (copies, page) = before_erase(&migrating, RecordKey::Credentials, &next, 1);
-    for ones in [1, 2, 4, 6, 7] {
-        for seed in 0..60u64 {
-            let what = format!("copies erase {ones}/8 seed {seed}");
-            let (map, seen) = boot(erase_cut(&copies, page, ones, seed), &what);
-            after_cut(map, &seen, &before, RecordKey::Credentials, &next, &what);
-        }
+    for (ones, seed) in erase_densities() {
+        let what = format!("copies erase {ones}/8 seed {seed}");
+        let (map, seen) = boot(erase_cut(&copies, page, ones, seed), &what);
+        after_cut(map, &seen, &before, RecordKey::Credentials, &next, &what);
     }
 }
 
@@ -1866,7 +1989,7 @@ fn scenario_format_cut_short_is_formatted_again_and_nothing_else() {
         );
     }
     for page in 0..3 {
-        for ones in [1, 2, 4, 6, 7] {
+        for ones in [0, 1, 2, 4, 6, 7] {
             for seed in 0..20 {
                 let mut image = erase_cut(&upstream, page, ones, seed);
                 image[..page * NVS_SECTOR_SIZE].fill(0xFF);
@@ -2402,36 +2525,25 @@ fn trial_boot_collection() -> (Vec<u8>, RecordKey, Vec<u8>, Seen) {
     unreachable!()
 }
 
-/// Task 2.8 (a), the finding of design A10 kept as a regression witness: as before task 2.7
-/// (every kind kept from boot, `marked`), the trial boot writes a kind-7 tombstone, and a power
-/// cut in the collection after its copy and before the energy save's copy leaves a map the
-/// rollback target latches read-only on (its copy of an unknown kind is "no copy", so the
-/// copies page reads as the newest page, and the energy save is on the source page only).
-/// The trial image itself (every kind known) reads every such map.
+/// The finding of design A10 (m2-mqtt-client 2.8 a), corrected by m6-github-update 2.8: the trial
+/// boot writes a kind-7 tombstone (every kind kept from boot, `marked`), and the power is cut in the
+/// collection after its copy and before the energy save's copy. The image that does not know that
+/// kind took its copy for "no copy", and latched read-only. It now reads every such map.
 #[test]
-fn rollback_target_latches_on_a_copy_of_a_new_kind_without_keys_before_the_mark() {
+fn a_copy_of_an_unknown_kind_never_latches_the_rollback_target() {
     marked(|| {
         let (image, key, value, before) = trial_boot_collection();
         assert!(holds_new_kind(&image));
         assert!(before.contains(&(RecordKey::Energy, vec![0x67; 33])));
         let total = bytes_written(&image, key, &value);
-        let mut latched = 0;
         for cut in 0..total {
+            let what = format!("cut {cut}/{total}");
             let torn = cut_store(&image, key, &value, cut);
-            let (mut map, seen) = boot_older(torn.clone());
-            if seen == Err(MapError::Corrupted) {
-                latched += 1;
-                assert!(
-                    page_states(&torn).contains("PC"),
-                    "cut {cut}: mid-migration"
-                );
-                assert!(map.is_read_only(), "cut {cut}");
-                assert_eq!(bytes(&mut map), torn, "cut {cut}: nothing written");
-            }
-            boot(torn, &format!("trial image, cut {cut}"));
+            let (map, seen) = boot_older(torn.clone());
+            let seen = seen.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            after_cut(map, &seen, &before, key, &value, &what);
+            boot(torn, &what);
         }
-        assert!(latched > 0, "the witness latches at some cut of {total}");
-        println!("witness: {latched} of {total} cut points latch the rollback target");
     });
 }
 
@@ -2476,12 +2588,10 @@ fn scenario_rollback_after_an_interrupted_trial_boot() {
 /// the cut the first recovery rule alone repairs.
 fn closed_erase_cuts(image: &[u8], page: usize) -> Vec<(String, Vec<u8>)> {
     let mut cuts = Vec::new();
-    for ones in [1, 2, 4, 6, 7] {
-        for seed in 0..60u64 {
-            let torn = erase_cut(image, page, ones, seed);
-            if page_states(&torn).as_bytes()[page] == b'C' {
-                cuts.push((format!("erase {ones}/8 seed {seed}"), torn));
-            }
+    for (ones, seed) in erase_densities() {
+        let torn = erase_cut(image, page, ones, seed);
+        if page_states(&torn).as_bytes()[page] == b'C' {
+            cuts.push((format!("erase {ones}/8 seed {seed}"), torn));
         }
     }
     cuts
@@ -2497,17 +2607,15 @@ fn before_the_mark_a_cut_source_erase_that_reads_closed_is_repaired() {
     assert!(!holds_new_kind(&image));
     let (source, page) = before_erase(&image, key, &value, 1);
     let mut closed = 0;
-    for ones in [1, 2, 4, 6, 7] {
-        for seed in 0..60u64 {
-            let what = format!("source erase {ones}/8 seed {seed}");
-            let torn = erase_cut(&source, page, ones, seed);
-            closed += usize::from(page_states(&torn).as_bytes()[page] == b'C');
-            let (map, seen) = boot(torn.clone(), &what);
-            after_cut(map, &seen, &before, key, &value, &what);
-            let (map, seen) = boot_older(torn);
-            let seen = seen.unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            after_cut(map, &seen, &before, key, &value, &what);
-        }
+    for (ones, seed) in erase_densities() {
+        let what = format!("source erase {ones}/8 seed {seed}");
+        let torn = erase_cut(&source, page, ones, seed);
+        closed += usize::from(page_states(&torn).as_bytes()[page] == b'C');
+        let (map, seen) = boot(torn.clone(), &what);
+        after_cut(map, &seen, &before, key, &value, &what);
+        let (map, seen) = boot_older(torn);
+        let seen = seen.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        after_cut(map, &seen, &before, key, &value, &what);
     }
     assert!(closed > 0, "some cut pages still read closed");
 }

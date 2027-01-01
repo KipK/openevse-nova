@@ -50,6 +50,8 @@ pub(crate) struct UserState {
     /// Bumped by every change of the settings, of the session limit and of
     /// [`UserState::start_given`].
     pub(crate) rev: u32,
+    /// [`Charger::settings_asked`](super::Charger::settings_asked).
+    pub(super) asked: bool,
     /// Monotonic end of `settings.temporary`; `None` while a restored one waits for a
     /// plausible clock.
     until_ms: Option<u64>,
@@ -74,6 +76,7 @@ impl UserState {
             start: None,
             start_unsent: false,
             rev: 0,
+            asked: false,
             until_ms: None,
             clock: None,
         };

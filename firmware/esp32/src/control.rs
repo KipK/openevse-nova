@@ -526,6 +526,7 @@ impl Turn {
         let user = UserExtra {
             session_limit: self.charger.session_limit(),
             start_given: self.charger.start_given(),
+            settings_asked: self.charger.settings_asked(),
         };
         let schedule = ScheduleView::read(self.charger);
         let vehicle = VehicleView::read(self.charger, self.configured, now);

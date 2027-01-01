@@ -281,6 +281,21 @@ pub enum Command {
     StopBoost,
 }
 
+impl Command {
+    /// Whether it sets what is stored with the user settings, and not for the moment only.
+    pub(crate) const fn is_stored(self) -> bool {
+        match self {
+            Command::SetMode(_)
+            | Command::SetPermanentLimit { .. }
+            | Command::SetTemporaryLimit { .. }
+            | Command::ClearTemporaryLimit
+            | Command::SetSessionLimit(_)
+            | Command::ClearSessionLimit => true,
+            Command::Pause | Command::Resume | Command::Boost { .. } | Command::StopBoost => false,
+        }
+    }
+}
+
 /// The intent is recorded and applied to the target; the controller state confirms it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Accepted {

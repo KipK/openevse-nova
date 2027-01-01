@@ -11,7 +11,8 @@ use crate::error::{DecodeError, FieldError};
 use crate::record::RecordKey;
 use crate::schema::{WithHttpInputs, HTTP_INPUTS_VERSION};
 
-/// Largest record (envelope included); also the buffer size the backend must provide.
+/// Largest record (envelope included); also the buffer size the backend must provide. Never raised
+/// once a version is published (`nvs-map`, "Kinds of a later image").
 pub const MAX_RECORD_LEN: usize = 560;
 
 /// The largest record of `key` that is written, envelope included. A page of the record map holds

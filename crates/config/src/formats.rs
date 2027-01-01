@@ -23,9 +23,9 @@ pub const ROLLBACK_SAFE: &[RecordFormat] = &[
 /// The record kinds every image this one may roll back to knows (`m2-phases-energy-meter`:
 /// kinds 1 to 6). Until the mark, the record map gives no other kind an item that it does not
 /// already have: no tombstone, and no erase of an absent record (m2-mqtt-client D7 "Keys before
-/// the mark", A10). An older image cannot tell an item of an unknown kind from damage on a
-/// page whose collection a power cut interrupted, and latches read-only on it. The firmware
-/// calls `nvs-map`'s `RecordMap::keep_every_kind` once the image is confirmed.
+/// the mark", A10). An image from before `m6-github-update` 2.8 cannot tell an item of an unknown
+/// kind from damage on a page whose collection a power cut interrupted, and latches read-only on it.
+/// The firmware calls `nvs-map`'s `RecordMap::keep_every_kind` once the image is confirmed.
 pub const ROLLBACK_KINDS: &[RecordKey] = &[
     RecordKey::User,
     RecordKey::Installer,

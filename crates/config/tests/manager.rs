@@ -21,7 +21,7 @@ use config::{
     StageError, Step, SystemConfig, SystemInput, VehicleSettings, LOST_CREDENTIALS_RESET_ORDER,
     RESET_ORDER, RETRY_MS,
 };
-use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, UserSettings};
+use evse_core::charger::{ChargeStatus, Command, Mode, PauseCause, UserSettings, WakeOptions};
 use evse_core::constraints::{ControllerTarget, Gate};
 use link_support::FakeController;
 
@@ -131,7 +131,12 @@ impl Nova {
 
     fn observe(&mut self) {
         let s = self.settings();
-        self.m.observe_user(self.h.now, &s, None, false);
+        // As the firmware does, from one published state.
+        if self.h.ch.settings_asked() {
+            self.m.user_settings_asked();
+        }
+        let start = self.h.ch.start_given();
+        self.m.observe_user(self.h.now, &s, None, start);
     }
 
     /// Run every operation due now: the firmware flash-writer loop.
@@ -376,25 +381,230 @@ fn scenario_corrupted_byte() {
     }
 }
 
-/// Manager half of spec "Record from a newer firmware".
-#[test]
-fn scenario_record_from_a_newer_firmware() {
+// ---- a user record of a newer format (m6-github-update 2.7) ----
+
+/// Mode Scheduled at 20000 mA with night slots, as this format and the next one store it.
+fn scheduled() -> Vec<u8> {
+    user_schedule_bytes(3, 20_000, None, &ScheduleFields::nights())
+}
+
+fn newer(record: &[u8]) -> Vec<u8> {
+    let version = config::current_version(RecordKey::User) + 1;
+    envelope(1, version, payload_of(record))
+}
+
+/// A commissioned unit whose user record is [`scheduled`], of a newer format, just booted with a car
+/// that waits to charge.
+fn on_a_newer_user_record() -> Nova {
     let mut flash = commissioned(32_000, 16_000);
-    let newer = config::current_version(RecordKey::User) + 1;
-    let bytes = user_bytes(false, 20_000, None);
-    flash.insert(1, envelope(1, newer, payload_of(&bytes)));
-    let mut n = Nova::boot(flash, FakeController::idle_v9());
+    flash.insert(1, newer(&scheduled()));
+    let n = Nova::boot(flash, FakeController::charging_v9());
     assert_eq!(
         n.m.boot_status(RecordKey::User),
-        RecordStatus::Unreadable(config::DecodeError::NewerVersion(newer))
+        RecordStatus::Unreadable(config::DecodeError::NewerVersion(0x81))
     );
-    assert_eq!(n.settings().mode, Mode::Off);
-    // Replaced by the next user settings write.
-    n.advance(1_000);
+    assert!(n.m.warnings().user_settings_lost);
+    n
+}
+
+/// Manager half of spec "Record from a newer firmware": left alone by an image that is not confirmed,
+/// over a restart too, and read whole by the newer image; no charge meanwhile.
+#[test]
+fn scenario_record_from_a_newer_firmware() {
+    let mut n = on_a_newer_user_record();
+    for _ in 0..2 {
+        n.advance(120_000);
+        let settings = n.settings();
+        assert_eq!((settings.mode, settings.permanent_ma), (Mode::Off, 6_000));
+        assert_ne!(n.h.ctl.state, 0x03, "no charge");
+        assert!(n.attempts.is_empty(), "{:?}", n.attempts);
+        assert!(!n.m.user_write_due(n.now()) && !n.m.user_write_pending());
+        assert_eq!(n.stored(RecordKey::User), Some(&newer(&scheduled())));
+        n = n.power_cut();
+    }
+    // The newer image reads the same content: here this one, with the version it knows.
+    let mut flash = n.flash;
+    flash.insert(1, stored(1, payload_of(&flash[&1])));
+    let m = load(&flash);
+    assert_eq!(m.boot_settings().mode, Mode::Scheduled);
+    assert_eq!(m.boot_settings().permanent_ma, 20_000);
+    assert_eq!(Some(*m.schedule()), ScheduleFields::nights().value());
+}
+
+/// Every command about the stored settings is stored at once, the ones that ask for what the
+/// fail-safe values already are included: an Off above all.
+#[test]
+fn a_command_over_a_newer_user_record_is_stored() {
+    let commands = [
+        (Command::SetMode(Mode::Off), user_bytes(true, 6_000, None)),
+        (
+            Command::SetPermanentLimit { limit_ma: 6_000 },
+            user_bytes(true, 6_000, None),
+        ),
+        (
+            Command::SetPermanentLimit { limit_ma: 10_000 },
+            user_bytes(true, 10_000, None),
+        ),
+        (Command::ClearTemporaryLimit, user_bytes(true, 6_000, None)),
+        (Command::ClearSessionLimit, user_bytes(true, 6_000, None)),
+        (
+            Command::SetMode(Mode::Normal),
+            user_bytes(false, 6_000, None),
+        ),
+    ];
+    for (command, record) in commands {
+        let mut n = on_a_newer_user_record();
+        n.advance(5_000);
+        n.command(command);
+        assert_eq!(n.stored(RecordKey::User), Some(&record), "{command:?}");
+        n.advance(60_000);
+        assert_eq!(n.attempts.len(), 1, "{command:?}: once");
+        // What the newer image reads too, which knows the format of this one.
+        assert_eq!(load(&n.flash).boot_settings(), n.settings());
+    }
+}
+
+/// A command for the moment only is stored by no image, so it changes nothing here.
+#[test]
+fn a_pause_over_a_newer_user_record_leaves_it() {
+    let mut n = on_a_newer_user_record();
+    n.command(Command::Pause);
+    n.command(Command::StopBoost);
+    n.advance(60_000);
+    assert!(n.attempts.is_empty());
+}
+
+/// The option "manual start" turned on with a car there gives it a start, without a command about the
+/// stored settings: the record is left, and a restart does not wait. The start is stored with the
+/// first change asked for.
+#[test]
+fn a_start_over_a_newer_user_record_leaves_it() {
+    let mut n = on_a_newer_user_record();
+    n.advance(5_000);
+    n.h.ch.set_wake_options(WakeOptions {
+        manual_start: true,
+        ..WakeOptions::default()
+    });
+    n.advance(60_000);
+    assert!(n.h.ch.start_given() && !n.h.ch.settings_asked());
+    assert!(n.attempts.is_empty(), "{:?}", n.attempts);
+    assert!(!n.m.user_write_due(n.now()));
+    n.command(Command::SetMode(Mode::Off));
+    assert_eq!(n.attempts.len(), 1);
+    assert!(load(&n.flash).boot_start_given());
+}
+
+/// A restart right after the Off waits for its store, and one that fails is tried again, back to the
+/// fail-safe values or not.
+#[test]
+fn an_off_over_a_newer_user_record_survives_failures() {
+    let mut n = on_a_newer_user_record();
+    n.failing.insert(1);
+    n.command(Command::SetMode(Mode::Normal));
+    assert_eq!(n.attempts.len(), 1);
+    n.command(Command::SetMode(Mode::Off));
+    assert!(n.m.user_write_due(n.now()), "the restart waits");
+    n.advance(5_000);
+    assert_eq!(n.stored(RecordKey::User), Some(&newer(&scheduled())));
+    assert!(n.m.warnings().settings_not_saved);
+    n.failing.clear();
+    n.advance(RETRY_MS);
+    let off = user_bytes(true, 6_000, None);
+    assert_eq!(n.stored(RecordKey::User), Some(&off));
+
+    // By the difference alone, before the manager is told of a command.
+    let mut flash = commissioned(32_000, 16_000);
+    flash.insert(1, newer(&scheduled()));
+    let mut m = load(&flash);
+    let careful = m.boot_settings();
+    let normal = UserSettings {
+        mode: Mode::Normal,
+        ..careful
+    };
+    m.observe_user(0, &normal, None, false);
+    run(&mut m, 0);
+    m.done(0, RecordKey::User, OpResult::unlatched(false));
+    m.observe_user(10, &careful, None, false);
+    let Op::Write { bytes, .. } = run(&mut m, RETRY_MS) else {
+        panic!("the Off is written")
+    };
+    assert_eq!(bytes.to_vec(), off);
+}
+
+/// The schedule is a change of the user too, the one in force included.
+#[test]
+fn a_schedule_over_a_newer_user_record_is_stored() {
+    let nights = ScheduleFields::nights();
+    for schedule in [nights, ScheduleFields::default()] {
+        let mut n = on_a_newer_user_record();
+        let now = n.now();
+        let value = schedule.value().expect("valid");
+        n.m.set_schedule(now, &value).expect("accepted");
+        n.advance(30_000);
+        let stored = n.stored(RecordKey::User).expect("a record");
+        assert_eq!(stored, &user_schedule_bytes(1, 6_000, None, &schedule));
+    }
+}
+
+/// With nothing to go back to, the record is replaced by itself, as an unreadable one.
+#[test]
+fn a_confirmed_image_replaces_a_newer_user_record() {
+    let mut n = on_a_newer_user_record();
+    n.advance(5_000);
+    assert!(n.attempts.is_empty());
+    n.m.image_confirmed();
+    n.advance(100);
     assert_eq!(
         n.stored(RecordKey::User),
         Some(&user_bytes(true, 6_000, None))
     );
+}
+
+/// A damaged record is no record of a newer image: replaced at once, as before.
+#[test]
+fn a_damaged_user_record_is_still_replaced_at_once() {
+    let mut flash = commissioned(32_000, 16_000);
+    flash.insert(1, corrupt(newer(&scheduled())));
+    let n = Nova::boot(flash, FakeController::idle_v9());
+    let off = user_bytes(true, 6_000, None);
+    assert_eq!(n.stored(RecordKey::User), Some(&off));
+}
+
+/// The installer record is of a newer format too: no current, nothing written by itself, limits
+/// refused, and an Off is stored.
+#[test]
+fn newer_user_and_installer_records_are_both_left() {
+    let mut flash = commissioned(32_000, 16_000);
+    flash.insert(1, newer(&scheduled()));
+    let installer = envelope(2, 0x81, payload_of(&installer_bytes(32_000)));
+    flash.insert(2, installer.clone());
+    let mut n = Nova::boot(flash, FakeController::charging_v9());
+    n.advance(60_000);
+    assert!(n.attempts.is_empty(), "{:?}", n.attempts);
+    assert!(n.closed(Gate::InstallerConfigInvalid));
+    assert_ne!(n.h.ctl.state, 0x03, "no charge");
+    let now = n.now();
+    assert_eq!(
+        n.m.stage_installer(now, 32_000, 1).err(),
+        Some(StageError::ImageNotConfirmed)
+    );
+    n.command(Command::SetMode(Mode::Off));
+    assert_eq!(
+        n.stored(RecordKey::User),
+        Some(&user_bytes(true, 6_000, None))
+    );
+    assert_eq!(n.stored(RecordKey::Installer), Some(&installer));
+}
+
+/// A factory reset erases it.
+#[test]
+fn a_factory_reset_over_a_newer_user_record() {
+    let mut n = on_a_newer_user_record();
+    let now = n.now();
+    n.m.factory_reset(now);
+    n.advance(5_000);
+    assert!(n.m.reset_complete());
+    assert!(n.flash.is_empty());
 }
 
 #[test]

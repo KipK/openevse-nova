@@ -201,6 +201,24 @@ describe('6.2 D5 main action rows', () => {
     expect(button('Switch back to Normal').disabled).toBe(false);
   });
 
+  it('the Off of lost settings can be pressed, and is confirmed without a new state', async () => {
+    await start('modeOff');
+    expect(button('Off').disabled).toBe(true);
+    const held = await send('modeOff', snapshot => { snapshot.warnings = ['user_settings_lost']; });
+    fake.http.on('POST', path('mode'), json(200, { settings_rev: held.settings_rev }));
+    expect(button('Off').disabled).toBe(false);
+    await fireEvent.click(button('Off'));
+    expect(screen.getByText('In progress…')).toBeTruthy();
+    await advance(0);
+    expect(fake.http.sent('POST', path('mode')).map(({ body }) => JSON.parse(body!))).toEqual([{ mode: 'off' }]);
+    expect(screen.queryByText('In progress…')).toBeNull();
+    await advance(6000);
+    expect(screen.queryByText(t('command.not_confirmed'))).toBeNull();
+    // The mode in force is otherwise nothing to choose.
+    await send('charging', snapshot => { snapshot.warnings = ['user_settings_lost']; });
+    expect(button('Normal').disabled).toBe(true);
+  });
+
   it('mode Off sends Normal through the mode control', async () => {
     await start('modeOff');
     fake.http.on('POST', path('mode'), accepted());

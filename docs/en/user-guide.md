@@ -197,7 +197,7 @@ The page says **This version may be older** when it cannot tell that the version
 
 1. **First download the settings**: **Settings** > **Firmware**, **Settings file**, [Download the settings](installation.md#save-and-restore-the-settings). An older version may refuse this file: you are sure to be able to use it only once you are back on the newer version.
 2. After the installation, **check your limits and protections**. An older version ignores, without saying so, the settings that it does not know.
-3. **If Nova stays on Off or refuses your password**, switch the charger off and on again at its breaker: the newer version comes back. If it does not, install it again from this page. Never use the [reset button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board) for that: it erases your settings.
+3. **If Nova stays on Off or refuses your password**, switch the charger off and on again at its breaker: the newer version comes back. It comes back with its own mode, for example **Normal**, and may start to charge. To stay stopped, press **Off** again before you switch the charger off, or unplug the car. If the newer version does not come back, install it again from this page. Never use the [reset button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board) for that: it erases your settings.
 
 **No Internet, or a slow connection?** Use **Manual update**: you can still [send the update file](installation.md#update-the-firmware) from your phone or computer. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project. For example, download the file at home, then send it on the charger’s own Wi-Fi.
 
