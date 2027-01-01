@@ -188,6 +188,10 @@ curl -H "Authorization: Bearer $T" -H "Nova-Installer-Pin: $(printf %s "$PIN" | 
      "http://<unit>/api/v1/installer/firmware"
 ```
 
+`POST /api/v1/installer/firmware/download` with `{"version":"vX.Y.Z"}`, under the same session and PIN, makes the charger
+fetch that published version itself from `https://kipk.github.io/openevse-nova/` (`src/http/download.rs`), with the same
+answer at the end. It takes 10,240 B more of heap, and needs the time of day.
+
 A new image confirms itself 30 s after it starts. Until then its `otadata` entry says "not
 confirmed": an image that panics, resets or loses power in those 30 s is replaced by the previous image at the next
 restart, and the old image reports `last_update_failed`.

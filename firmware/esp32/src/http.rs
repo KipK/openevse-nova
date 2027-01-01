@@ -3,8 +3,9 @@
 //! served by one router, which is `api`'s pipeline and nothing else.
 //!
 //! The steps of a request, numbered in `call_path_router_service`:
-//! 1. **Firmware upload**: `/api/v1/installer/firmware`, whatever the method, leaves here for
-//!    `upload.rs`, before any buffer is taken (below): its body is a stream.
+//! 1. **Firmware update**: `/api/v1/installer/firmware` and `/api/v1/installer/firmware/download`,
+//!    whatever the method, leave here for `upload.rs` and `download.rs`, before any buffer is taken
+//!    (below).
 //! 2. **Captive answer**: on the access point, a foreign Host outside the API gets a redirect.
 //! 3. **Reply buffer**, from the heap (below); an upgrade of the event stream takes none.
 //! 4. **Framing and body**: a body whose length cannot be trusted is 400, one over `MAX_BODY` is left
@@ -48,10 +49,11 @@
 //! further one, 30 s in all (`http_socket.rs`). The
 //! socket additionally has picoserve's own keep-alive probe and 45 s idle timeout.
 //!
-//! Firmware upload (change `m1-ota`, task 3.1): `POST /api/v1/installer/firmware` is taken
-//! before `read_body` (its body is an image, not a 1 KB JSON document) and served by `upload.rs`
-//! in a heap future of its own; without memory for that future it is answered 503 `busy` after
-//! the Host and Origin check, like any refusal.
+//! Firmware update (changes `m1-ota`, task 3.1, and `m6-github-update`): an upload is taken before
+//! `read_body` (its body is an image, not a 1 KB JSON document) and served by `upload.rs`, a download
+//! by `download.rs`, each in a heap future of its own: no other route pays for it, nor one of them for
+//! the other. Without memory for that future the answer is 503 `busy` after the Host and Origin check,
+//! like any refusal.
 //!
 //! Held tokens (design D12, task 5.7): a 202 of restart or factory reset comes with a
 //! `reset_path::Held` that owns the `Restart` token or the `EraseOrder`. It is kept until the
@@ -105,6 +107,7 @@ use crate::{ota, report_path, schedule_path, sntp, storage, token_path, wifi};
 use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
 
+mod download;
 mod upload;
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -553,12 +556,24 @@ impl PathRouterService for Api {
         let arrived_ms = Instant::now().as_millis();
         // Before the body too: a report is refused if settings that it depends on are stored meanwhile.
         let admitted = MQTT_READINGS.revisions();
-        // 1. Firmware upload (module doc), before any buffer of this handler is taken.
-        let upload = parts.path().encoded().as_bytes() == api::firmware_update::PATH;
+        // 1. Firmware update (module doc), before any buffer of this handler is taken. Each future is
+        // awaited here and not through one `dyn`: its frame is then part of this one, and a download's
+        // handshake needs the 2,900 B of stack that this saves.
+        let path = parts.path().encoded().as_bytes();
+        let upload = path == api::firmware_update::PATH;
+        let update = upload || path == api::firmware_update::DOWNLOAD_PATH;
         let (mut body_connection, mut response_writer) = if upload {
             let args = (*self, parts, body_connection, response_writer);
             match try_box_with(args, |(api, parts, body, writer)| {
                 upload::serve(api, parts, body, writer)
+            }) {
+                Ok(serve) => return Box::into_pin(serve).await,
+                Err((_, _, body, writer)) => (body, writer),
+            }
+        } else if update {
+            let args = (*self, parts, body_connection, response_writer);
+            match try_box_with(args, |(api, parts, body, writer)| {
+                download::serve(api, parts, body, writer)
             }) {
                 Ok(serve) => return Box::into_pin(serve).await,
                 Err((_, _, body, writer)) => (body, writer),
@@ -610,7 +625,7 @@ impl PathRouterService for Api {
         // 4. Framing and body.
         let host = wanted.host.get(None);
         let origin = wanted.origin.get(Some(NULL_ORIGIN));
-        let body = if upload {
+        let body = if update {
             Err(ApiError::Busy)
         } else if wanted.framing_is_bad() {
             Err(ApiError::InvalidBody)

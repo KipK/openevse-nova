@@ -87,10 +87,14 @@ const RECLAIMED_BYTES: usize = 65_552;
 // `POST /debug/tls` add 744 B of `.data` (merged constants of the crypto libraries and switch tables,
 // which esp-hal links into DRAM) and 168 B to the HTTP tasks. `test esp32` keeps its 48 B over the
 // floor.
+// 816 B less in the classic release image and 112 B less in the test one since `m6-github-update` (tasks
+// 3.2 and 3.3), the first release with the TLS client: its 752 B of `.data`, and what the download adds.
+// Both keep their 48 B over the floor.
 #[cfg(all(feature = "esp32", not(feature = "test-hooks")))]
-const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288 - 944 + 14_560;
+const MAIN_BYTES: usize = 44 * 1024 - 2304 - 128 + 1280 - 912 - 288 - 944 + 14_560 - 816;
 #[cfg(all(feature = "esp32", feature = "test-hooks"))]
-const MAIN_BYTES: usize = 44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944 - 128 + 14_560 - 912;
+const MAIN_BYTES: usize =
+    44 * 1024 - 2048 - 1536 + 1280 - 928 - 272 - 944 - 128 + 14_560 - 912 - 112;
 // esp32s3: the same 1,280 B for the same reason, from a main stack of about 94 KB (bound 24,576 B).
 #[cfg(feature = "esp32s3")]
 const MAIN_BYTES: usize = 80 * 1024 + 1280 + 4096 + 14_560;

@@ -58,7 +58,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
 | `NOVA_L2_CONFIG` | unset | `1`: also run `test_config_storage.py` (nova-nvs images, task 2.4, below) |
 | `NOVA_L2_HTTP`, `NOVA_L2_NETWORK`, `NOVA_L2_SNTP` | unset | `1`: run the HTTP/API tests (`test_http.py`, `test_commands.py`, `test_installer.py`, `test_reset.py`, `test_scenarios.py`, `test_controller_health.py`, `test_controller_settings.py`, `test_controller_restart.py`, `test_controller_faults.py`, `test_led.py`, `test_display.py`, `test_auth.py`, `test_input_token.py`, `test_events*.py`, `test_session_history.py`, `test_ota*.py` ...), `test_network.py`, `test_sntp.py`; set by `ci-run.sh nova`, esp32s3 only |
-| `NOVA_L2_MQTT` | unset | `1`: run `test_mqtt.py`, `test_mqtt_state.py`, `test_mqtt_commands.py`, `test_mqtt_discovery.py`, `test_vehicle.py`, `test_shedding.py` (load shedding, `artifacts/shedding/`), `test_restart_without_button.py`, `test_solar.py` (solar charging, `artifacts/solar/`), `test_http_inputs.py`, `test_http_inputs_load.py`, `test_vehicle_http.py` (readings over HTTP, "Files of the suite" below), `test_tls_client.py`, `test_tls_timing.py` and `test_tls_series.py` ("TLS tests" below) and the MQTT test of `test_console_secrets.py` (a Mosquitto broker in Docker on the host, "MQTT tests" below); set by `ci-run.sh nova`, esp32s3 only |
+| `NOVA_L2_MQTT` | unset | `1`: run `test_mqtt.py`, `test_mqtt_state.py`, `test_mqtt_commands.py`, `test_mqtt_discovery.py`, `test_vehicle.py`, `test_shedding.py` (load shedding, `artifacts/shedding/`), `test_restart_without_button.py`, `test_solar.py` (solar charging, `artifacts/solar/`), `test_http_inputs.py`, `test_http_inputs_load.py`, `test_vehicle_http.py` (readings over HTTP, "Files of the suite" below), `test_tls_client.py`, `test_tls_timing.py` and `test_tls_series.py` ("TLS tests" below), `test_download.py` ("Update by download" below) and the MQTT test of `test_console_secrets.py` (a Mosquitto broker in Docker on the host, "MQTT tests" below); set by `ci-run.sh nova`, esp32s3 only |
 | `NOVA_L2_TLS_STALL` | unset | `1`: also run the two cases of `test_tls_client.py` that need a `tap` in a network namespace ("TLS tests" below). Not set by `ci-run.sh` |
 | `NOVA_L2_MQTT_IMAGE` | `eclipse-mosquitto@sha256:fa12172a...` (2.1.4) | the broker image, pinned by digest in `ci-run.sh` and `mqtt_support.py`; `ci-run.sh nova pull` pulls it |
 | `NOVA_L2_MQTT_SOAK_S` | `600` | the length of the manual 10 minute soak (shorter only with `NOVA_L2_TRIAL=1`); `ci-run.sh` does not set it |
@@ -465,6 +465,17 @@ export NOVA_L2_IMAGE=../../firmware/esp32/dist/nova-test-esp32s3.merged.bin     
 export NOVA_L2_SINGLE_IMAGE=../../firmware/esp32/dist/nova-test-single-esp32s3.merged.bin
 NOVA_L2_TLS_STALL=1 .venv/bin/pytest -q -s test_tls_client.py test_tls_timing.py test_tls_series.py
 ```
+
+## Update by download (change `m6-github-update`; L2 only)
+
+`test_download.py`: a published version that the charger fetches and installs by itself, about 5 min. The images are A
+and B of the OTA tests; `ci-run.sh` sets what the module needs. `download_support.py` has:
+
+- `published`, the tool that writes `0.0.0+vX.Y.Z` in the descriptor of a test image and seals it again: a build has a
+  commit there, never a tag;
+- `UpdateSite`, the site on the host, with a certificate under the RSA test authority. It can cut, refuse or slow down;
+- `use_site`: `POST /debug/update-site {"address","port","authority"}` of a test image sends the next downloads there.
+  The name checked and the path stay those of the release.
 
 ## CI
 

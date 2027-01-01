@@ -114,6 +114,7 @@ use api::reset::{
     SettleWait, after_log_flush, restart_allows_user_write, restart_hold_expired, restart_kind,
     restart_waits_for_input_token, restart_waits_for_reset, restart_waits_for_user_write,
 };
+use config::ConfigManager;
 use config::wifi::UnattendedRestart;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
@@ -274,14 +275,10 @@ impl Waited {
         };
         let flush = &mut self.flush;
         let (user_write, energy, history, verifier) = with_config(|c| {
-            let latest = published_user();
-            let latest = latest
-                .as_ref()
-                .map(|(s, user)| (&s.state.settings, user.session_limit, user.start_given));
             // With the `now` of `remaining_ms`, as for the history below.
             let ready = !observation && !publish && !inputs.read_only;
             restart_allows_user_write(c, now, remaining_ms, ready);
-            let user_write = restart_waits_for_user_write(c, latest, now_ms());
+            let user_write = user_write_due(c);
             // After the settings above, so a write they made pending defers the flush.
             let energy = flush.holds(c, t_req_ms, inputs);
             // After the flush, with the `now` of `remaining_ms`: a later one would push the last
@@ -316,6 +313,29 @@ impl Waited {
             self.flush, self.energy, self.history, self.verifier
         );
     }
+}
+
+/// Whether a change of the user is still to be stored. Called under the manager's lock, so that the
+/// latest published state is observed in the same step as it is read.
+fn user_write_due(c: &mut ConfigManager) -> bool {
+    let latest = published_user();
+    let latest = latest
+        .as_ref()
+        .map(|(s, user)| (&s.state.settings, user.session_limit, user.start_given));
+    restart_waits_for_user_write(c, latest, now_ms())
+}
+
+/// What a download waits for before it opens a connection (`m6-github-update` D4b): a command is under
+/// way, 1050 ms at most, and may ask for a store; a change of the user is due, for which the `config`
+/// task is woken; or something is being stored.
+pub fn user_write_waits() -> bool {
+    // First: a command gives its slot back once its change is in the published state read below.
+    let commanded = SLOTS.free_count() < api::queue::SLOTS;
+    let due = with_config(user_write_due).unwrap_or(false);
+    if due {
+        CONFIG_WAKE.signal(());
+    }
+    commanded || due || OP_IN_FLIGHT.load(Ordering::Acquire)
 }
 
 /// Whether a factory reset, the image mark or a restart of the controller holds the restart now

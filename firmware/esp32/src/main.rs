@@ -65,8 +65,6 @@ mod sntp;
 mod stack;
 mod status_led;
 mod storage;
-// Until the download of an update uses it.
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 mod tls;
 mod token_path;
 mod validity;

@@ -28,6 +28,9 @@
 //! most 500 ms (20 ms polls) for the session to hold no heap, at once when it holds none, never on
 //! the `yielded` status; then the work block as before. Held bytes not 0 in time: 503 `busy`.
 //!
+//! [`admission`], [`ready`], [`Image`], [`switch`] and [`answer`] are also those of an image that the
+//! charger downloads itself (`download.rs`).
+//!
 //! Exit paths: the `Upload` (latch and hub slot), the MQTT resume token, the progress and the work
 //! block are values of this future, dropped on every return; once the switch request has gone, the
 //! `config` task owns the `Upload`, the token and the outcome. The 202's restart token
@@ -45,10 +48,13 @@ use picoserve::request::{RequestBodyConnection, RequestParts};
 use picoserve::response::{IntoResponse, Response, ResponseWriter, StatusCode};
 
 use api::error::ApiError;
+use api::firmware_update::site::{Range, Version};
 use api::firmware_update::{
     self as fw, ACCEPTED_BUF, ChargerView, ContentLength, Heap, Unit, UploadCheck, UploadProof,
     render_accepted, vehicle_check,
 };
+use api::guard::HostPolicy;
+use api::installer_auth::InstallerAuth;
 use api::installer_auth::PinCheckStep;
 use api::pin::STEP_ITERATIONS;
 use api::render::Reply;
@@ -84,7 +90,7 @@ const CHIP_ID: u16 = nvs_map::CHIP_ESP32;
 #[cfg(feature = "esp32s3")]
 const CHIP_ID: u16 = nvs_map::CHIP_ESP32S3;
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
@@ -103,14 +109,15 @@ fn view(snapshot: &Option<Snapshot>) -> Option<ChargerView<'_>> {
     })
 }
 
-/// The heap figures of the rule of design D4 at this moment.
-fn heap_now() -> Heap {
+/// The heap figures of the rule of design D4 at this moment. `download_bytes`: what an update by
+/// download takes beside the work block.
+fn heap_now(download_bytes: usize) -> Heap {
     Heap {
         // The MQTT session's heap counts as free: it yields before the block is taken
         // (m2-mqtt-client D5 step 1).
         free_bytes: u32::try_from(crate::heap::free().saturating_add(mqtt::held_bytes()))
             .unwrap_or(u32::MAX),
-        work_block_bytes: ota::UPDATE_HEAP_BYTES as u32,
+        work_block_bytes: (ota::UPDATE_HEAP_BYTES + download_bytes) as u32,
         reserve_full_bytes: ota::HEAP_RESERVE_BYTES as u32,
         reserve_held_bytes: ota::HEAP_RESERVE_HELD_BYTES as u32,
     }
@@ -160,7 +167,7 @@ pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
 }
 
 /// Writes the end of an update: its 202, rendered in `buf`, or the refusal.
-async fn answer<R: Read, W: ResponseWriter<Error = R::Error>>(
+pub(super) async fn answer<R: Read, W: ResponseWriter<Error = R::Error>>(
     api: Api,
     body: RequestBodyConnection<'_, R>,
     response_writer: W,
@@ -227,35 +234,10 @@ async fn receive<R: Read>(
         // The very length that picoserve reads up to: the framing is good.
         ContentLength::Bytes(body.content_length() as u64)
     };
-    let request = fw::Request {
-        method: parts.method().as_bytes(),
-        path: parts.path().encoded().as_bytes(),
-        query: parts.query().map_or(&b""[..], |q| q.0.as_bytes()),
-        host: wanted.host.get(None),
-        origin: wanted.origin.get(Some(super::NULL_ORIGIN)),
-        content_type: wanted.content_type.get(Some(UNUSABLE)),
-        authorization: wanted.authorization.get(Some(UNUSABLE)),
-        installer_pin: wanted.installer_pin.get(Some(UNUSABLE)),
-        content_length,
-    };
-    // The snapshot and the unit that borrows it end with this block: neither is kept across the
-    // `.await`s below.
-    let (check, admitted) = {
-        let snapshot = latest();
-        let unit = Unit {
-            ota: ota::published().map(|p| p.state()),
-            storage_read_only: crate::storage::read_only(),
-            interface: api.interface(),
-            // The held figure at admission: the least an upload can need (design D3 step 1).
-            heap: heap_now(),
-            charger: view(&snapshot),
-            slots: &SLOTS,
-            hub: api.shared.hub,
-            latch: api.shared.ota.latch(),
-        };
-        api.with_policy(|policy| with_auth(|a| fw::admit(policy, &request, &unit, a, now_ms())))??
-    };
-
+    let request = request_of(parts, &wanted, content_length);
+    let (check, admitted) = admission(api, 0, |policy, unit, auth| {
+        fw::admit(policy, &request, unit, auth, now_ms())
+    })?;
     let ready = ready(api, check, admitted).await?;
     let total = ready.upload.fits(body.content_length() as u64)?;
     // In a block: the image and its parser end before the switch.
@@ -277,28 +259,69 @@ async fn receive<R: Read>(
                     return Err(ApiError::InvalidBody);
                 }
             };
-            image.got(n, &ready).await?;
+            image.got(n, &ready, None).await?;
         }
         image.written()?
     };
     switch(ready, written, buf).await
 }
 
+/// The request as `api` reads it.
+pub(super) fn request_of<'a>(
+    parts: &'a RequestParts<'_>,
+    wanted: &Wanted<'a>,
+    content_length: ContentLength,
+) -> fw::Request<'a> {
+    fw::Request {
+        method: parts.method().as_bytes(),
+        path: parts.path().encoded().as_bytes(),
+        query: parts.query().map_or(&b""[..], |q| q.0.as_bytes()),
+        host: wanted.host.get(None),
+        origin: wanted.origin.get(Some(super::NULL_ORIGIN)),
+        content_type: wanted.content_type.get(Some(UNUSABLE)),
+        authorization: wanted.authorization.get(Some(UNUSABLE)),
+        installer_pin: wanted.installer_pin.get(Some(UNUSABLE)),
+        content_length,
+    }
+}
+
+/// `admit` with the state of the unit at this moment. The snapshot that it borrows ends here, before
+/// the first `.await` of the caller. `download_bytes`: see [`heap_now`].
+pub(super) fn admission<T>(
+    api: Api,
+    download_bytes: usize,
+    admit: impl FnOnce(&HostPolicy, &Unit<'static, '_>, &mut InstallerAuth) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let snapshot = latest();
+    let unit = Unit {
+        ota: ota::published().map(|p| p.state()),
+        storage_read_only: crate::storage::read_only(),
+        interface: api.interface(),
+        // The held figure at admission: the least an update can need (design D3 step 1).
+        heap: heap_now(download_bytes),
+        charger: view(&snapshot),
+        slots: &SLOTS,
+        hub: api.shared.hub,
+        latch: api.shared.ota.latch(),
+    };
+    api.with_policy(|policy| with_auth(|auth| admit(policy, &unit, auth)))?
+}
+
 /// An admitted update that may write: what it holds until its end. Declared before what uses it, so
 /// that the hold and MQTT's token drop last, on an error too.
-struct Ready {
+pub(super) struct Ready {
     /// MQTT stays away while this lives.
     resume: ResumeToken,
     /// The hold, the update latch and the hub slot.
-    upload: fw::Upload<'static>,
-    live: Live,
+    pub(super) upload: fw::Upload<'static>,
+    pub(super) live: Live,
     /// The heap to leave free: the held reserve if the pause is proven, else the full one.
     reserve: usize,
 }
 
 /// The step-up PIN, the hold and its proof, then the memory of the MQTT session (module doc). Returns
 /// with no `.await` after that memory was seen free: the caller takes its own in the same step.
-async fn ready(
+pub(super) async fn ready(
     api: Api,
     check: UploadCheck,
     admitted: fw::Held<'static>,
@@ -337,7 +360,7 @@ async fn ready(
     // Design D7: with the proof the held reserve, else the full one. A foreign-confirmed upload
     // took no hold: nothing to prove, the full reserve.
     let proven = !upload.foreign_confirmed() && wait_for_proof(number).await;
-    let reserve = heap_now().reserve_bytes(proven) as usize;
+    let reserve = heap_now(0).reserve_bytes(proven) as usize;
     ota::note(
         number,
         if proven {
@@ -357,11 +380,11 @@ async fn ready(
 }
 
 /// The image being received, one sector of it in RAM.
-struct Image {
+pub(super) struct Image {
     /// Away while the `config` task writes the sector.
     block: Option<Block>,
     announced: Option<Announced>,
-    received: u32,
+    pub(super) received: u32,
     /// How much of the sector is in `block`, and its place in the flash.
     filled: usize,
     offset: u32,
@@ -377,7 +400,7 @@ struct Announced {
 
 impl Image {
     /// Takes the work block, the check on the real heap included.
-    fn new(ready: &Ready) -> Result<Image, ApiError> {
+    pub(super) fn new(ready: &Ready) -> Result<Image, ApiError> {
         Ok(Image {
             block: Some(Block::take(ready.reserve).ok_or(ApiError::Busy)?),
             announced: None,
@@ -389,7 +412,7 @@ impl Image {
     }
 
     /// The size of the image, before the first [`Self::got`].
-    fn announce(&mut self, total: u32, ready: &Ready) {
+    pub(super) fn announce(&mut self, total: u32, ready: &Ready) {
         let revision = esp_hal::efuse::chip_revision();
         let target = ChipTarget {
             chip_id: CHIP_ID,
@@ -402,7 +425,7 @@ impl Image {
         });
     }
 
-    fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         self.announced
             .as_ref()
             .is_some_and(|image| self.received >= image.total)
@@ -422,9 +445,30 @@ impl Image {
             .ok_or(ApiError::StorageError)
     }
 
+    /// What a download asks for next. It gives whole ranges to [`Self::got`], so a range starts with
+    /// its sector.
+    pub(super) fn next_range(&self) -> Range {
+        self.announced.as_ref().map_or(Range::FIRST, |image| {
+            Range::after(self.received, image.total)
+        })
+    }
+
+    /// The whole sector, for a download between two ranges: the headers of the answer come there first.
+    pub(super) fn sector(&mut self) -> Result<&mut [u8], ApiError> {
+        self.block
+            .as_mut()
+            .map(|block| &mut block.sector_mut()[..])
+            .ok_or(ApiError::StorageError)
+    }
+
     /// `n` more bytes are in [`Self::room`]. They are checked, and a sector that is full, or the last
-    /// one, goes to the flash.
-    async fn got(&mut self, n: usize, ready: &Ready) -> Result<(), ApiError> {
+    /// one, goes to the flash. `asked`: the version that a download must find in the image.
+    pub(super) async fn got(
+        &mut self,
+        n: usize,
+        ready: &Ready,
+        asked: Option<&Version>,
+    ) -> Result<(), ApiError> {
         let (Some(mut block), Some(image)) = (self.block.take(), self.announced.as_mut()) else {
             return Err(ApiError::StorageError);
         };
@@ -441,6 +485,9 @@ impl Image {
         if !self.identified
             && let Some(d) = image.parser.descriptor()
         {
+            if let Some(version) = asked {
+                version.check_image(d.is_nova(), d.version())?;
+            }
             identify(d, &ready.upload)?;
             self.identified = true;
         }
@@ -465,7 +512,7 @@ impl Image {
     }
 
     /// The verdict, once every sector is in the slot. The work block goes back to the heap.
-    fn written(self) -> Result<Written, ApiError> {
+    pub(super) fn written(self) -> Result<Written, ApiError> {
         let Some(image) = self.announced else {
             return Err(ApiError::StorageError);
         };
@@ -480,13 +527,17 @@ impl Image {
 }
 
 /// A whole and valid image in the slot, not switched to yet.
-struct Written {
+pub(super) struct Written {
     descriptor: AppDescriptor,
     progress: ProgressShown,
 }
 
 /// The switch, then the 202 rendered into `buf` with its restart token.
-async fn switch(ready: Ready, written: Written, buf: &mut [u8]) -> Result<(Reply, Held), ApiError> {
+pub(super) async fn switch(
+    ready: Ready,
+    written: Written,
+    buf: &mut [u8],
+) -> Result<(Reply, Held), ApiError> {
     let Written {
         descriptor,
         progress,

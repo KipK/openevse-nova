@@ -5,6 +5,8 @@
 //! - Until the first range is there, the first failure ends the update.
 //! - After it, a failure of the network leads to another opening, [`REOPEN_WAIT_MS`] later at the
 //!   earliest, with an address and without a change of the user to store.
+//! - A store that holds the openings back for [`STORE_WAIT_MAX_MS`] ends the update, which would
+//!   otherwise keep the charger paused for a store that fails.
 //! - A refused certificate, or an answer other than the one expected, ends the update at any time.
 //! - [`OPENINGS_WITHOUT_A_RANGE`], [`OPENINGS`] and [`DOWNLOAD_MAX_MS`] bound all of it.
 //!
@@ -18,6 +20,8 @@ use crate::error::ApiError;
 pub const DOWNLOAD_MAX_MS: u64 = 300_000;
 /// Between the end of a connection and the opening of the next one.
 pub const REOPEN_WAIT_MS: u64 = 2_000;
+/// The longest wait without a break for a store, before any opening.
+pub const STORE_WAIT_MAX_MS: u64 = 10_000;
 /// Openings in a row that gave no range.
 pub const OPENINGS_WITHOUT_A_RANGE: u8 = 3;
 /// Openings in all: a site that closes after each range would cause hundreds of them.
@@ -57,6 +61,8 @@ pub struct Attempts {
     ends_at_ms: u64,
     /// When the next opening may start; `None` while a connection is open.
     open_at_ms: Option<u64>,
+    /// Since when a store holds the next opening back.
+    store_since_ms: Option<u64>,
     openings: u8,
     without_a_range: u8,
     has_range: bool,
@@ -68,6 +74,7 @@ impl Attempts {
         Self {
             ends_at_ms: now_ms.saturating_add(DOWNLOAD_MAX_MS),
             open_at_ms: Some(now_ms),
+            store_since_ms: None,
             openings: 0,
             without_a_range: 0,
             has_range: false,
@@ -81,6 +88,14 @@ impl Attempts {
         let Some(open_at_ms) = self.open_at_ms else {
             return Ok(Step::Ask);
         };
+        if now.user_write_waits {
+            let since_ms = *self.store_since_ms.get_or_insert(now.now_ms);
+            if now.now_ms.saturating_sub(since_ms) >= STORE_WAIT_MAX_MS {
+                return Err(ApiError::Busy);
+            }
+        } else {
+            self.store_since_ms = None;
+        }
         let pause_ms = open_at_ms.saturating_sub(now.now_ms);
         // Without an address the first opening fails at once, and says so to the user.
         let reachable = now.has_address || self.openings == 0;

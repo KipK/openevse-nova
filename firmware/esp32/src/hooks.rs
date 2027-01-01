@@ -30,6 +30,7 @@
 //! | `POST /debug/rfid {"badge":"<hex>"\|null,"reader":"ok"\|"failed"\|"stalled"}` | only in the images with the simulated reader (`rfid::sim`; 404 on a classic ESP32 test image, which has the real one): replaces what is in front of the reader and how it behaves. `badge` is a number of 4, 7 or 10 bytes in hex, absent or `null` for an empty field; `reader` is `ok` when absent, `failed` fails every poll as a stuck bus line does (with its 50 ms of blocking), `stalled` never ends the poll. The number is not logged and not echoed |
 //! | `POST /debug/mqtt {"ack_delay_ms":0..=2000,"trace":0\|1}` | the MQTT task waits that long after each publish, as behind a broker that acknowledges late (`m3-mqtt-discovery` A23); with `trace` 1 it logs each publish's time (`mqtt: published in <us> us`) and each measurement message as it is decoded (`mqtt: decoded <payload>`) |
 //! | `POST /debug/tls {"address":"<IPv4>","port":1..=65535,"host":"<name>","authority":0..=2,"send":0..=65536,"read":0..=65536}` | one connection of `tls.rs` to that address, verified as `host` against the authorities of that number (0 the four of the release, 1 the RSA root and 2 the P-384 root of `tests/l2/fixtures/tls/`); `send` bytes are sent, then `read` bytes read. MQTT gives its memory up first, as for an update. Answers once it is over with `{"error":null\|"<name>","reason":..,"signatures":..,"connect_ms":..,"handshake_ms":..,"exchange_ms":..,"sent":..,"received":..,"box":<bytes of the handshake's box>,"heap_before":..,"heap_low":<free while the box was held>,"heap_after":..,"stack":<main stack high water>,"stack_size":..,"second":<what a second `Memory::take` said while connected, "busy">\|null}`. 10 s to connect, 15 s for the handshake, 5 s for each write and for the flush, 10 s for each read, 60 s in all (`timeout`). 503 `busy` at once when the reply buffer is too small for the answer, as under low heap (`m6-tls-client` D11) |
+//! | `POST /debug/update-site {"address":"<IPv4>","port":1..=65535,"authority":1\|2}` | the next downloads of an update go to that address, under that test authority of `/debug/tls`, until the restart. The name that is checked and the path stay those of the release (`m6-github-update` D9) |
 //! | `POST /debug/stats-reset` | zero every worst-case figure |
 //! | `GET /debug/stats` | the captive answers of the access point since boot (`captive.http` redirects chosen, `captive.dns` answers built; not reset), the longest join staging (`join.stage_worst_us`, its critical section, since boot), the memory of the access point's services (`ap.total`) and what they hold of it now (`ap.held`, `m6-ap-memory`), worst RAPI gap and round trip, worst `Slots::run` and `Applier::run`, worst snapshot age at serve time, stacks, heap, longest flash operation, parked write/erase calls with their core-1 turn waits (calls without a turn, longest wait) and parked reads (count, longest), the longest core-0 executor lag (`core0_lag_worst_us`, a 10 ms probe tick) and the longest time its thread was ready but off the CPU (`core0_wait_worst_us`, esp-rtos trace hooks), the longest store since the reset split into flash calls, D7 pacing, yields, the cache's own read service, preemption by other threads, failed attempts to hold core 1 and the rest, with its logical and flash reads and longest stretch without an await (`store_worst`, µs; every store's split is also logged), counters (`ops`, `reads`, `holds` and `hold_answer_sum_us` count since boot and are not reset: per-store figures are the differences of the `config: store` lines), WebSocket clients (the erase counters by partition are in `/api/v1/info`, every image) |
 //! | `GET /debug/log[?after=<next>]` | the console ring of `m1-debug-console` (`logger.rs`, design D3) as `{"boot":"<8 hex>","next":<u32>,"dropped":<u32>,"restarted":<bool>,"text":"<lines>"}`: whole lines (`\n`-ended, JSON-escaped in `text`) from the oldest held, or from the cursor `after` (a `next` of an earlier answer; the ring's cursor rules: a cursor before the oldest line reads from it with `dropped`, one outside the ring or off a line start reads as `restarted`), as many as the reply buffer holds (about 1.9 KB escaped): read on with `after=<next>` until `text` is empty. The same lines a console subscription gets (Nova's targets, other crates at `Warn` and above), with the same boot identifier (the cursor's `boot` is not checked here) |
@@ -58,8 +59,9 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use log::{info, warn};
 use pki_types::CertificateDer;
-use tls_client::{LETS_ENCRYPT, TlsConnection, TlsError, Trust};
+use tls_client::{LETS_ENCRYPT, TlsConnection, TlsError, Trust, TrustAnchor};
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use nvs_map::{PARTITION_TABLE_LEN, PARTITION_TABLE_OFFSET, find_scratch_sector};
 
@@ -1240,6 +1242,7 @@ pub fn serve(
         | b"/debug/join-restart-delay"
         | b"/debug/ap-window"
         | b"/debug/mqtt"
+        | b"/debug/update-site"
         | b"/debug/stats-reset" => true,
         #[cfg(not(rfid_driver))]
         b"/debug/rfid" => true,
@@ -1443,6 +1446,16 @@ pub fn serve(
                 write!(o, "{{\"ack_delay_ms\":{delay},\"trace\":{trace}}}")
             })
         }
+        b"/debug/update-site" => {
+            let peer = peer(body)?;
+            let number = required(body, "authority", 1, TLS_ROOTS.len() as u32)?;
+            let anchor = tls_root(number).ok_or(ApiError::InvalidBody)?;
+            // A few bytes for each request of a test, for the `'static` of the release's authorities.
+            let authorities = Box::leak(Box::new([anchor]));
+            UPDATE_SITE.lock(|site| site.set(Some((peer, &*authorities))));
+            info!("hooks: updates come from {peer}");
+            json(200, buf, |o| write!(o, "{{\"authority\":{number}}}"))
+        }
         #[cfg(not(rfid_driver))]
         b"/debug/rfid" => {
             use crate::rfid::sim::State;
@@ -1476,10 +1489,37 @@ pub fn serve(
 /// `POST /debug/tls` (`m6-tls-client` D11): it waits, so `http.rs` calls it, not [`serve`].
 pub const TLS_PATH: &[u8] = b"/debug/tls";
 /// The certificates of the test authorities, numbers 1 and 2: public, their keys are test fixtures.
-const TLS_ROOTS: [&[u8]; 2] = [
-    include_bytes!("../../../tests/l2/fixtures/tls/root-rsa.der"),
-    include_bytes!("../../../tests/l2/fixtures/tls/root-p384.der"),
+static TLS_ROOTS: [CertificateDer<'static>; 2] = [
+    CertificateDer::from_slice(include_bytes!(
+        "../../../tests/l2/fixtures/tls/root-rsa.der"
+    )),
+    CertificateDer::from_slice(include_bytes!(
+        "../../../tests/l2/fixtures/tls/root-p384.der"
+    )),
 ];
+
+fn tls_root(number: u32) -> Option<TrustAnchor<'static>> {
+    tls_client::authority(TLS_ROOTS.get(number.checked_sub(1)? as usize)?)
+}
+
+/// Where the image of an update comes from, and the authority of its certificate.
+type UpdateSite = (IpEndpoint, &'static [TrustAnchor<'static>]);
+static UPDATE_SITE: Mutex<CS, Cell<Option<UpdateSite>>> = Mutex::new(Cell::new(None));
+
+/// The site given to `/debug/update-site`, instead of the release's.
+pub fn update_site() -> Option<UpdateSite> {
+    UPDATE_SITE.lock(Cell::get)
+}
+
+/// The `address` and the `port` of a request.
+fn peer(body: &[u8]) -> Result<IpEndpoint, ApiError> {
+    let address: Ipv4Addr = text(body, "address")
+        .and_then(|a| a.parse().ok())
+        .ok_or(ApiError::InvalidBody)?;
+    let port = required(body, "port", 1, u32::from(u16::MAX))?;
+    let port = u16::try_from(port).map_err(|_| ApiError::InvalidBody)?;
+    Ok(IpEndpoint::new(address.into(), port))
+}
 const TLS_BYTES_MAX: u32 = 65_536;
 const TLS_HOST_MAX: usize = 64;
 const TLS_CONNECT: Duration = Duration::from_secs(10);
@@ -1554,13 +1594,8 @@ pub async fn tls(
     if buf.len() < TLS_ANSWER_MAX {
         return Err(ApiError::Busy);
     }
-    let address: Ipv4Addr = text(body, "address")
-        .and_then(|a| a.parse().ok())
-        .ok_or(ApiError::InvalidBody)?;
-    let port = required(body, "port", 1, u32::from(u16::MAX))?;
-    let port = u16::try_from(port).map_err(|_| ApiError::InvalidBody)?;
     let request = TlsRequest {
-        peer: IpEndpoint::new(address.into(), port),
+        peer: peer(body)?,
         // It goes to the log.
         host: text(body, "host")
             .filter(|h| h.len() <= TLS_HOST_MAX && h.bytes().all(|b| b.is_ascii_graphic()))
@@ -1642,15 +1677,13 @@ async fn tls_talk(
     request: &TlsRequest<'_>,
     run: &mut TlsRun,
 ) -> Result<(), TlsFailure> {
-    let certificate;
     let authority;
     let trust = Trust {
-        authorities: match request.authority.checked_sub(1) {
-            None => &LETS_ENCRYPT,
-            Some(number) => {
+        authorities: match request.authority {
+            0 => &LETS_ENCRYPT,
+            number => {
                 let invalid = ("invalid_authority", "not a certificate of an authority");
-                certificate = CertificateDer::from(*TLS_ROOTS.get(number as usize).ok_or(invalid)?);
-                authority = [tls_client::authority(&certificate).ok_or(invalid)?];
+                authority = [tls_root(number).ok_or(invalid)?];
                 &authority
             }
         },
@@ -1664,6 +1697,8 @@ async fn tls_talk(
     run.connect_ms = started.elapsed().as_millis();
     let talked = if matches!(connected, Ok(Ok(()))) {
         let mut connection = tls::connection(&mut socket, records);
+        // Or a box that is refused would show the figures of an earlier one.
+        note_handshake(0);
         let started = Instant::now();
         let opened = connection.handshake(request.host, trust).await;
         run.handshake_ms = started.elapsed().as_millis();

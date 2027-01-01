@@ -76,6 +76,20 @@ impl Glue {
         }
     }
 
+    /// A store is due from now on; each step is a wait for `ms`.
+    fn waits_for_a_store(&mut self, ms: u64) {
+        let from_ms = self.now.now_ms;
+        self.now.user_write_waits = true;
+        for waited_ms in (0..=ms).step_by(100) {
+            self.now.now_ms = from_ms + waited_ms;
+            let step = self.next();
+            assert!(
+                matches!(step, Ok(Step::Wait { .. })),
+                "{waited_ms} ms: {step:?}"
+            );
+        }
+    }
+
     fn failed(&mut self, error: ApiError) -> Result<(), ApiError> {
         self.attempts.failed(&self.now, error)
     }
@@ -261,6 +275,49 @@ fn no_opening_while_an_off_waits_to_be_stored() {
         }
         glue.now.user_write_waits = false;
         assert_eq!(glue.next(), Ok(Step::Open));
+    }
+}
+
+/// Before the first range as after it. A store that ends just in time lets the opening go on, and the next
+/// one may wait as long.
+#[test]
+fn a_store_that_does_not_end_ends_the_update_after_10_s() {
+    let after_a_cut = || {
+        let mut glue = Glue::started();
+        glue.now.now_ms = 60_000;
+        glue.failed(TCP).unwrap();
+        glue.now.now_ms += REOPEN_WAIT_MS;
+        glue
+    };
+    let starts: [fn() -> Glue; 2] = [Glue::new, after_a_cut];
+    for start in starts {
+        let mut glue = start();
+        glue.waits_for_a_store(9_900);
+        glue.now.now_ms += 100;
+        assert_eq!(glue.next(), Err(ApiError::Busy));
+
+        let mut glue = start();
+        glue.waits_for_a_store(9_900);
+        glue.now.user_write_waits = false;
+        assert_eq!(glue.next(), Ok(Step::Open));
+        glue.attempts.received();
+        glue.failed(TCP).unwrap();
+        glue.waits_for_a_store(9_900);
+        glue.now.now_ms += 100;
+        assert_eq!(glue.next(), Err(ApiError::Busy));
+    }
+}
+
+/// A minute of stores, each of them shorter than the limit.
+#[test]
+fn a_store_that_ends_starts_the_10_s_again() {
+    let mut glue = Glue::started();
+    glue.failed(TCP).unwrap();
+    glue.now.has_address = false;
+    for now_ms in (0..60_000).step_by(100) {
+        glue.now.now_ms = now_ms;
+        glue.now.user_write_waits = now_ms % 10_000 != 0;
+        assert!(matches!(glue.next(), Ok(Step::Wait { .. })), "{now_ms} ms");
     }
 }
 

@@ -30,6 +30,9 @@ const TCP_TX: usize = 1024;
 /// One record to send.
 const EMISSION: usize = 1024;
 
+/// What [`Memory::take`] takes, but for the box of the handshake.
+pub const MEMORY_BYTES: usize = RECEPTION + TCP_RX + TCP_TX + EMISSION;
+
 /// The whole handshake, waits for the server included.
 pub const HANDSHAKE_MAX: Duration = Duration::from_secs(15);
 /// Set by the caller around each read.

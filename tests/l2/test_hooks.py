@@ -42,6 +42,7 @@ HOOK_ROUTES = [
     ("POST", "/debug/history-hold", b'{"ms":0}'),
     ("POST", "/debug/rfid", b"{}"),
     ("POST", "/debug/tls", b"{}"),
+    ("POST", "/debug/update-site", b"{}"),
     ("POST", "/debug/button", b'{"hold_ms":0}'),
     ("POST", "/debug/ap-window", b'{"s":300}'),
     ("POST", "/debug/stats-reset", b""),

@@ -414,7 +414,8 @@ impl Slots {
         self.with_table(|t| t.published == t.runs)
     }
 
-    /// Slots not in use (diagnostics and tests).
+    /// Slots not in use. All of them: every command is over, applied ones are in a published snapshot
+    /// unless their answer could not wait for it ([`Self::runs_published`]).
     pub fn free_count(&self) -> usize {
         self.with(|slots| slots.iter().filter(|s| s.state.is_free()).count())
     }
