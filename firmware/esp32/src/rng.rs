@@ -57,18 +57,17 @@ pub enum Purpose {
     InputToken,
     /// The jitter of one MQTT reconnection delay (`m2-mqtt-client` D3). Not a secret.
     MqttJitter,
+    /// The 64 bytes of one TLS connection (`tls.rs`).
+    Tls,
     /// A draw made on purpose before the radio started (test images), which must be refused.
     #[cfg(feature = "test-hooks")]
     BeforeRadio,
     /// `GET /debug/rng` (test images only).
     #[cfg(feature = "test-hooks")]
     DebugRng,
-    /// The 64 bytes of one TLS connection (`tls.rs`, test images only so far).
-    #[cfg(feature = "test-hooks")]
-    Tls,
 }
 
-const PURPOSES: usize = if cfg!(feature = "test-hooks") { 10 } else { 9 };
+const PURPOSES: usize = if cfg!(feature = "test-hooks") { 10 } else { 8 };
 static FIRST: [AtomicBool; PURPOSES] = [const { AtomicBool::new(true) }; PURPOSES];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

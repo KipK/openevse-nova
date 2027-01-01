@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Negative checks of the image-kind guard (build.rs, design D13) and of the size gate (build.sh):
-# every command below must FAIL, and fail for the expected reason; then the default gate of each kind,
+# every command below must FAIL, and fail for the expected reason; then the default gate of each image,
 # and source invariants that must not match. Exit 0 = all refused, all as expected and all absent.
 # Needs: source ~/.cargo/env && . ~/export-esp.sh
 set -uo pipefail
@@ -76,9 +76,9 @@ expect_refused 'exceeds the gate of 500000 B' \
 expect_refused 'exceeds the gate of 500000 B' \
   "oversized emulator image with a lowered bound (emu kind has its own gate, m6-tls-client D10)" NOVA_SIZE_GATE=500000 \
   ./build.sh emu esp32
-# The gate of each kind when nothing overrides it (spec firmware-runtime), from the size gates of build.sh.
-for want in release=1422864 test=1769472 emu=1769472; do
-  got=$(unset NOVA_SIZE_GATE; kind=${want%=*}; eval "$(sed -n '/^# Size gates/,/^esac$/p' build.sh)"; echo "${gate:-none}")
+# The gate of each image when nothing overrides it (spec firmware-runtime), from the size gates of build.sh.
+for want in release-esp32=1572864 release-esp32s3=1769472 test-esp32=1769472 emu-esp32=1769472; do
+  got=$(unset NOVA_SIZE_GATE; image=${want%=*}; kind=${image%-*}; chip=${image#*-}; eval "$(sed -n '/^# Size gates/,/^esac$/p' build.sh)"; echo "${gate:-none}")
   if [ "$got" = "${want#*=}" ]; then
     echo "ok   default gate: $want B"
   else

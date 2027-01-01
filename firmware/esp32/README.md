@@ -11,7 +11,7 @@ cross-core statics live in `src/shared.rs`. Before core 1 starts it reads the pa
 (formats only blank or upstream ESP-IDF data, or an upstream format cut short), loads the records through the `nvs-map` crate on
 `ParkedFlash` and logs the configuration state; the `config` task owns the flash after that. Core 0 runs the `wifi`,
 `sntp`, `mdns`, HTTP (`src/http.rs`: the v1 API, the embedded UI shell `ui/index.html`, the event stream, installer routes, OTA) and
-supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No TLS or build-time credentials. `test` and `emu`
+supervision tasks (`src/watchdog.rs`, `src/validity.rs`, `src/restart.rs`), and the `mqtt` task (below). No build-time credentials. `test` and `emu`
 images add the `/debug/...` hook routes (`src/hooks.rs`); a release image answers 404 there.
 
 Badge reader (`src/rfid.rs`): the `rfid` task polls about every 250 ms, 5 s after a bus error.
@@ -125,9 +125,8 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination. Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
-`nvs` image + app, for esp-emu). The build limits are 1,422,864 B for `release` and
-1,769,472 B for `test` and `emu`, which carry the TLS client and never ship. The release limit reserves 150,000 B
-for TLS.
+`nvs` image + app, for esp-emu). The build limits are 1,572,864 B for `release esp32` and
+1,769,472 B for the images that never ship: `test`, `emu`, and `release esp32s3`, which only runs in the emulator.
 Use `NOVA_SIZE_GATE` to lower the limit for any image kind. `build.rs`
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 131,072 B and prints its size; the
 same file is included by the host test `crates/api/tests/ui_budget.rs`. On esp32 `build.sh` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION=100` so the image
@@ -290,7 +289,7 @@ ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its 
    OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):
    ```sh
    source ~/.cargo/env && . ~/export-esp.sh
-   firmware/esp32/build.sh test esp32        # fails above 1,769,472 B (release: 1,422,864 B); prints the size
+   firmware/esp32/build.sh test esp32        # fails above 1,769,472 B (release: 1,572,864 B); prints the size
    python3 -c "import struct;d=open('firmware/esp32/dist/nova-test-esp32.bin','rb').read(24);print('min chip rev',struct.unpack('<H',d[15:17])[0])"
    ```
    The header must say 100 (a build without the setting says 300 and the 4 MB board's bootloader refuses it).

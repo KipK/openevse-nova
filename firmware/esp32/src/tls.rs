@@ -1,6 +1,5 @@
 //! The encrypted connections that Nova opens (change `m6-tls-client`, design D4, D5, D7): the memory
 //! of one, its handshake in a box of its own, and the badge reader's bus during the computations.
-//! Test images only until the first use of it (D10).
 //!
 //! The owner holds the [`Memory`], then the socket, then the [`Connection`], and ends them in the
 //! reverse order, which the borrows enforce: the socket goes to [`reset`]. A drop at any wait frees
@@ -281,11 +280,6 @@ pub struct Connection<'a, 's> {
     /// that is dropped or out of time ends it (`tls_client::TlsConnection`).
     pub tls: TlsConnection<'a, Paced<'a, 's>>,
     bus: &'a Bus,
-    /// Signatures of certificates computed by the handshake; 0 after a timeout.
-    pub signatures: u8,
-    /// The box of the handshake, and the free heap while it was held.
-    pub box_bytes: usize,
-    pub free_in_handshake: usize,
 }
 
 pub fn connection<'a, 's>(
@@ -296,9 +290,6 @@ pub fn connection<'a, 's>(
     Connection {
         tls: TlsConnection::new(Paced { socket, bus }, records.reception, records.emission),
         bus,
-        signatures: 0,
-        box_bytes: 0,
-        free_in_handshake: 0,
     }
 }
 
@@ -318,10 +309,7 @@ impl Connection<'_, '_> {
     }
 
     async fn open(&mut self, host: &str, trust: Trust<'_>) -> Result<(), Error> {
-        let (handshake, box_bytes) =
-            boxed(&mut self.tls, host, trust, &mut self.signatures).ok_or(Error::NoMemory)?;
-        self.box_bytes = box_bytes;
-        self.free_in_handshake = crate::heap::free();
+        let handshake = boxed(&mut self.tls, host, trust).ok_or(Error::NoMemory)?;
         let bus = self.bus;
         bus.wanted.set(true);
         let _bus = Handshaking(bus);
@@ -339,26 +327,25 @@ impl Connection<'_, '_> {
 
 type Handshake<'f> = Pin<Box<dyn Future<Output = Result<(), TlsError>> + 'f>>;
 
-/// The handshake's future in a heap block of its own, the verifier in it, with its size. Never
-/// inlined, or the compiler could see through the `dyn` and give the caller the handshake's frame
-/// (A11).
+/// The handshake's future in a heap block of its own, the verifier in it. Never inlined, or the
+/// compiler could see through the `dyn` and give the caller the handshake's frame (A11).
 #[inline(never)]
 fn boxed<'f, 'a: 'f, 's: 'a>(
     tls: &'f mut TlsConnection<'a, Paced<'a, 's>>,
     host: &'f str,
     trust: Trust<'f>,
-    signatures: &'f mut u8,
-) -> Option<(Handshake<'f>, usize)> {
-    let args = (tls, host, trust, signatures);
-    let future = try_box_with(args, |(tls, host, trust, signatures)| async move {
+) -> Option<Handshake<'f>> {
+    let future = try_box_with((tls, host, trust), |(tls, host, trust)| async move {
         let mut verifier = Verifier::new(host, trust)?;
         let opened = tls.open(&mut verifier, unix_s(), random).await;
-        *signatures = verifier.signatures();
+        #[cfg(feature = "test-hooks")]
+        crate::hooks::note_signatures(verifier.signatures());
         opened
     })
     .ok()?;
-    let bytes = size_of_val(&*future);
-    Some((Box::into_pin(future), bytes))
+    #[cfg(feature = "test-hooks")]
+    crate::hooks::note_handshake(size_of_val(&*future));
+    Some(Box::into_pin(future))
 }
 
 fn random(bytes: &mut [u8; 64]) -> bool {

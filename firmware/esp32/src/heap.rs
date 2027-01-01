@@ -9,7 +9,7 @@ use log::info;
 use log::warn;
 
 // Classic ESP32: DRAM left after .data/.bss/stacks. Sizes are chosen so the image links and
-// leaves room for Wi-Fi (~50-60 KB) + one future TLS session (~40 KB) + TCP/HTTP buffers.
+// leaves room for Wi-Fi (~50-60 KB) + one TLS session (~12 KB) + TCP/HTTP buffers.
 // On esp32 this is the whole of esp-hal's `dram2_seg` (0x3ffe7e30, 98,768 B): the region freed by
 // the second-stage bootloader. Filling it means the linker can only place `RECLAIMED` at the
 // segment's origin, which `reclaim_rom_ram` relies on.

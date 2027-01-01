@@ -15,9 +15,9 @@
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
-#         than its gate: 1,422,864 B for `release` (no TLS: the 1,572,864 B bound, 80 % of the 1,966,080 B OTA
-#         slot, minus the 150,000 B kept for TLS 1.3 only with `embedded-tls`; spec firmware-runtime, M6), 1,769,472 B
-#         (90 % of the slot) for `test` and `emu`, which carry TLS and never ship (`m6-tls-client` design D10).
+#         than its gate: 1,572,864 B for `release esp32` (80 % of the 1,966,080 B OTA slot; spec firmware-runtime),
+#         1,769,472 B (90 %) for the images that never ship: `test`, `emu` and `release esp32s3`, which only runs
+#         in the emulator (`m6-tls-client` design D10).
 #         NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
 #         131,072 B gzipped.
@@ -69,16 +69,11 @@ else
   unset NOVA_FAIL_BOOT_EARLY
 fi
 cd "$(dirname "$0")"
-# Size gates (`m1-web-ui` design D13, owner Q1, 2026-12-14; raised from 1,074,560 / 1,474,560 B by the
-# owner on 2026-12-16, task 6.6). `release` is 1,422,864 B: 1,572,864 B
-# minus the 150,000 B kept free for TLS (`m1-firmware-integration` D14 had 400,000 B; lowered by the owner
-# to 200,000 B on 2026-12-19, `m2-mqtt-client` D2/A7: TLS 1.3 only, `embedded-tls`, in M6; and to
-# 150,000 B on 2026-12-25, `m3-vehicle-data`: the TLS size itself is measured in M6). `test` and `emu`
-# images are never shipped and carry TLS since `m6-tls-client` (design D10), so they are gated at 1,769,472 B,
-# 90 % of the slot. The release image has no TLS yet: with its first use (`m6-github-update`) its gate
-# becomes 1,572,864 B. NOVA_SIZE_GATE overrides the gate of any kind (to lower it).
-case "$kind" in
-  release) gate=${NOVA_SIZE_GATE:-1422864} ;;
+# Size gates (spec firmware-runtime): 80 % of the OTA slot for the image that ships, TLS included
+# (`m6-github-update` D8); 90 % for the others (`m6-tls-client` D10). NOVA_SIZE_GATE overrides the gate of any
+# image (to lower it).
+case "$kind-$chip" in
+  release-esp32) gate=${NOVA_SIZE_GATE:-1572864} ;;
   *) gate=${NOVA_SIZE_GATE:-1769472} ;;
 esac
 target=xtensa-$chip-none-elf

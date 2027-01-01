@@ -1492,6 +1492,23 @@ const TLS_TALK_MAX: Duration = Duration::from_secs(60);
 /// request is then refused at once, not after the connection.
 const TLS_ANSWER_MAX: usize = 512;
 
+/// The last handshake of `tls.rs`, for `/debug/tls`: the size of its box, the heap free while it was
+/// held, the signatures of certificates it computed (0 after a timeout).
+static TLS_BOX_BYTES: AtomicU32 = AtomicU32::new(0);
+static TLS_HEAP_LOW: AtomicU32 = AtomicU32::new(0);
+static TLS_SIGNATURES: AtomicU8 = AtomicU8::new(0);
+
+/// The box of a handshake was just taken.
+pub fn note_handshake(box_bytes: usize) {
+    TLS_BOX_BYTES.store(box_bytes as u32, Relaxed);
+    TLS_HEAP_LOW.store(crate::heap::free() as u32, Relaxed);
+    TLS_SIGNATURES.store(0, Relaxed);
+}
+
+pub fn note_signatures(count: u8) {
+    TLS_SIGNATURES.store(count, Relaxed);
+}
+
 /// What the answer tells beside the error.
 #[derive(Default)]
 struct TlsRun {
@@ -1501,9 +1518,9 @@ struct TlsRun {
     exchange_ms: u64,
     sent: usize,
     received: usize,
-    box_bytes: usize,
+    box_bytes: u32,
     heap_before: usize,
-    heap_low: usize,
+    heap_low: u32,
     heap_after: usize,
     /// What a second [`tls::Memory::take`] said while the connection was open.
     second: Option<&'static str>,
@@ -1650,9 +1667,9 @@ async fn tls_talk(
         let started = Instant::now();
         let opened = connection.handshake(request.host, trust).await;
         run.handshake_ms = started.elapsed().as_millis();
-        run.signatures = connection.signatures;
-        run.box_bytes = connection.box_bytes;
-        run.heap_low = connection.free_in_handshake;
+        run.signatures = TLS_SIGNATURES.load(Relaxed);
+        run.box_bytes = TLS_BOX_BYTES.load(Relaxed);
+        run.heap_low = TLS_HEAP_LOW.load(Relaxed);
         match opened {
             Ok(()) => {
                 // The route holds MQTT's token: no other request reaches this refusal.
