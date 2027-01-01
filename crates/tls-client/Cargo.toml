@@ -9,29 +9,39 @@ license = "GPL-3.0-only"
 workspace = true
 
 [dependencies]
-# The protocol (design D1): published, unchanged, pinned because Nova relies on how it behaves
-# (order of its calls to the verifier, random bytes drawn). Apache-2.0, no_std.
-embedded-tls = { version = "=0.19.0", default-features = false }
+# The protocol (design D1). Apache-2.0, no_std. Pinned because Nova relies on how it behaves (order of its
+# calls to the verifier, random bytes drawn). The owner's fork: the library's `main` and its PR #245, until
+# a version with both is published. Its signature features are what it offers to the server.
+embedded-tls = { git = "https://github.com/KipK/embedded-tls", rev = "4ba435579f6ac85303018f5a20fe7fe9f1af0676", default-features = false, features = ["signature-rsa", "signature-p256", "signature-p384", "key-share-p256"] }
+# The cryptography that embedded-tls asks for, without the signatures that Nova never makes.
+tls-drivers = { path = "../tls-drivers" }
 # RSA and ECDSA P-384 signatures (design D2), and the DER reader.
 tls-verify = { path = "../tls-verify" }
 # The path of certificates, their names and dates (design D1). Without `alloc`: nothing a server
 # sends can then ask for memory. no_std, ISC.
 rustls-webpki = { version = "0.103.17", default-features = false }
 pki-types = { package = "rustls-pki-types", version = "1.12", default-features = false }
-# P-256 signatures, and the types of the random generator and of the transcript that embedded-tls
-# asks for, in its versions: RustCrypto, no_std, MIT or Apache-2.0.
-p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "sha256"] }
-sha2 = { version = "0.10", default-features = false }
+# P-256 signatures, in the version of the key exchange: RustCrypto, no_std, MIT or Apache-2.0.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 # The socket traits, already in the firmware with this version (minimq, embassy-net).
 embedded-io-async = "0.7"
 # One function: lets the other tasks run between two records. Already in the firmware.
 embassy-futures = "0.1"
 
 [dev-dependencies]
-# The test server's own key schedule.
+# The tests open connections in several threads.
+tls-drivers = { path = "../tls-drivers", features = ["std"] }
+# The test server, on the line of RustCrypto before the one of the client.
+p256-13 = { package = "p256", version = "0.13", features = ["ecdh", "ecdsa", "sha256"] }
+sha2 = "0.10"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 hmac = { version = "0.12", default-features = false }
 p384 = "0.13"
 rsa = { version = "0.9", features = ["sha2"] }
 rand_chacha = "0.3"
+# The MQTT client of the firmware, over an encrypted connection whose calls are dropped (`tests/mqtt.rs`),
+# and the clock of its keepalive.
+minimq = { version = "=0.13.6", default-features = false }
+embassy-time = { version = "0.5.2", features = ["mock-driver", "generic-queue-8"] }
+critical-section = { version = "1", features = ["std"] }
 proptest = "1"

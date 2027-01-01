@@ -196,6 +196,8 @@ impl Read for Paced<'_, '_> {
         self.bus.free().await;
         let read = self.socket.read(buf).await?;
         if read > 0 {
+            // Bytes already taken: dropped at one of these two waits, this read would lose them. They
+            // wait during the handshake only, which ends the connection when it is dropped.
             self.bus.let_store_end().await;
             self.bus.take().await;
         }
@@ -311,8 +313,8 @@ fn text_of<T: PartialEq>(texts: &[(T, &'static str)], of: T, other: &'static str
 
 /// One connection, over a socket that its owner has resolved and connected.
 pub struct Connection<'a, 's> {
-    /// For the caller's reads and writes, once [`handshake`](Self::handshake) has succeeded. A call
-    /// that is dropped or out of time ends it (`tls_client::TlsConnection`).
+    /// For the caller's reads and writes, once [`handshake`](Self::handshake) has succeeded. A
+    /// dropped call loses nothing (`tls_client::TlsConnection`).
     pub tls: TlsConnection<'a, Paced<'a, 's>>,
     bus: &'a Bus,
 }

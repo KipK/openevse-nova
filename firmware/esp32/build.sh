@@ -79,7 +79,7 @@ esac
 target=xtensa-$chip-none-elf
 part=../../partitions/min_spiffs.csv
 
-# Two builds of one commit embed the same bytes (task 1.5): the build time of esp-bootloader-esp-idf
+# Two builds of one commit from the same path embed the same bytes (task 1.5): the build time of esp-bootloader-esp-idf
 # follows SOURCE_DATE_EPOCH, which defaults to the commit time (never "now").
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   SOURCE_DATE_EPOCH=$(git log -1 --format=%ct 2>/dev/null || true)
@@ -91,8 +91,9 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
 NOVA_TREE_STATE=$(git describe --always --dirty 2>/dev/null || true)
 export NOVA_TREE_STATE
 
-# Machine-independent paths in panic locations and debug info: no home directory in the image, and
-# the same bytes whatever the checkout and target directory. RUSTFLAGS replaces `.cargo/config.toml`
+# Machine-independent paths in panic locations and debug info: no home directory in the image. The bytes
+# are the same for two builds from the same path only: cargo puts the absolute path of the crates outside
+# the firmware's workspace in `-C metadata`, which no remap changes. RUSTFLAGS replaces `.cargo/config.toml`
 # `build.rustflags`, so the linker flag of that file is repeated here. On a match the LAST remap
 # wins, so the more specific prefixes come last.
 # Limit: RUSTFLAGS is split on spaces, so a checkout, target or toolchain path containing a space breaks
@@ -104,6 +105,7 @@ sysroot=$(rustc --print sysroot)
 export RUSTFLAGS="-C link-arg=-nostartfiles \
  --remap-path-prefix=$sysroot=/rust \
  --remap-path-prefix=$cargo_home/registry/src=/cargo-registry \
+ --remap-path-prefix=$cargo_home/git/checkouts=/cargo-git \
  --remap-path-prefix=$root=/nova \
  --remap-path-prefix=$tdir=/target"
 # `sha2`: its default unrolls the 64 rounds (10 KB), and the rest of the image is built for size (`update-dependencies` 1.4).

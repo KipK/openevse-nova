@@ -4,8 +4,13 @@ members = ["crates/*", "tools/nova-nvs"]
 # Spikes and the firmware need the Xtensa toolchain and must never be built by `cargo test --workspace`.
 exclude = ["spikes", "firmware"]
 
-# Every target of every member (lib, tests, examples, benches). `rapi` and `api` cannot inherit
-# this table: they declare `unsafe_code = "deny"` and must copy any other entry added here
+# In place of a crate that embedded-tls links to sign, which Nova never does (`crates/rsa-stub`). The
+# tests of tls-verify keep the real one, in version 0.9.
+[patch.crates-io]
+rsa = { path = "crates/rsa-stub" }
+
+# Every target of every member (lib, tests, examples, benches). `rapi`, `api` and `tls-drivers` cannot
+# inherit this table: they declare `unsafe_code = "deny"` and must copy any other entry added here
 # (change `m1-api-v1`, design D13; `crates/rapi/tests/unsafe_policy.rs` checks it).
 [workspace.lints.rust]
 unsafe_code = "forbid"

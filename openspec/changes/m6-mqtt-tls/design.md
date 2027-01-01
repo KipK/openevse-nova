@@ -11,17 +11,28 @@ The connection itself is `m6-tls-client`; its facts A1 to A34 and D1b, D5 and D7
 | C1 | A record holds at most 560 B, and the MQTT record can be near it. A certificate does not fit | `config/src/codec.rs`, `MAX_RECORD_LEN` |
 | C2 | The data partition has 32 sectors on the 4 MB table, 864 on the 16 MB one. Used: 0 and 1 by the history, 2 to 29 by the language packs (`m6-language-packs`), the last one by the flash test of the test images. Sector 30 is free on both | `partitions/*.csv`; `nvs-map/src/partition.rs` |
 | C3 | The session runs `poll()` in a `select` and drops it when a publish is due | `firmware/esp32/src/mqtt.rs`, `session` |
-| C4 | `poll()` also writes and flushes: the PINGREQ and what is left to send. It can be dropped only if the read, the write and the flush under it can. Our `TlsConnection` ends the connection on any dropped call | `minimq` 0.13.6, `session/drive.rs`; `tls-client/src/connection.rs`, `start` |
+| C4 | `poll()` also writes and flushes: the PINGREQ and what is left to send. It can be dropped only if the read, the write and the flush under it can. Since `m6-tls-client` 1.8 they can. Tried with both versions of MQTT, one byte at a time, each wait dropped: no message lost or repeated (0.1) | `minimq` 0.13.6, `session/drive.rs`; `tls-client/tests/mqtt.rs`, `dropped_calls.rs` |
 | C5 | `minimq` costs 28,896 B; built twice, for a clear and an encrypted connection, it could cost that twice | `firmware/esp32/Cargo.toml` |
 | C6 | `rustls-webpki` refuses a self-signed certificate used by the broker itself. This is what one `openssl req -x509` command makes | host probe |
 | C7 | Private authorities with P-256, RSA 2048 and RSA 4096 keys are accepted, by name or by address | host probe, `m6-tls-client` A10 |
 | C8 | 4 MB board, two event streams, no MQTT session: 93,180 B free. A clear session holds 6,456 B | `m6-tls-client` 4.1, 2026-12-31; `m3-mqtt-discovery` A4 |
-| C9 | A broker's data records stay small. The 512 B announced in MQTT 5 bounds a packet, not a record: a burst of retained messages may share one | **unverified**, probe 0.2 |
+| C9 | A broker may put several packets in one record, up to 16,401 B, in MQTT 5 and 3.1.1 alike: table below. With the TLS option that asks for records of 4,096 B, the three brokers obey, 4,113 B at most | probe 0.2, 2027-01-01, brokers on the PC |
 | C10 | `release esp32` is 1,548,864 B of 1,572,864 B: 24,000 B left. The page has 1,577 B left and its prototype needs about 1,600 | builds of 2027-01-01 |
 | C11 | `main` of `embedded-tls` made the test image larger by about 206,000 B, bench included, against 120,928 B for 0.19.0 | `m6-tls-client` A26 |
 | C12 | MQTT settings are refused (409) until the running image is confirmed. An image that goes back by itself does it before that | `config/src/manager.rs`, `mqtt_stage_allowed`; `firmware/esp32/src/validity.rs` |
 | C13 | A request buffer holds 2,048 B with the headers, a body 1,024 B. The `config` task alone writes the flash | `firmware/esp32/src/http.rs`; `api/src/guard.rs`; `config_task.rs` |
 | C14 | The stored settings have a revision. When it changes, every reading is cleared, a connected session closes in order within 1 s, another attempt is cut at once | `mqtt.rs`, `completed`, `watch`; `api/src/mqtt/dispatch.rs` |
+
+Largest record (C9), with the option that asks for 4,096 B and without it:
+
+| Received | Mosquitto 2.1.4 | EMQX 5.8.6 | HiveMQ CE | With the option |
+|---|---:|---:|---:|---:|
+| 200 messages per second, 60 and 400 B | 430 | 430 | 1,685 | not read |
+| 300 retained messages of 200 B, one subscription | 229 | **16,401** | 245 | 4,113 |
+| 50 messages of 60 B sent at once, 40 times per second | 89 | 3,567 | 3,633 | not read |
+| 50 messages of 400 B sent at once, 20 times per second | 430 | **16,401** | **16,400** | 4,113 |
+
+Nova is far from the bold cases: one subscription at a time, each waited for, to topics without wildcard except the commands. Only live messages can then share a record, and it takes 6,100 B of them at the same moment. Session tickets, sent after each opening: 1,286 B at most.
 
 ## Decisions
 
@@ -72,7 +83,7 @@ The entry needs its line among the exceptions of `schema.rs`: an older image ign
 
 One type of connection with two cases, clear and encrypted, so `minimq` is built once (C5). The session goes on owning its socket: `tls::Memory` replaces its two TCP buffers, and `tls::handshake` runs between the TCP connection and the CONNECT. `held_bytes()` reads 0 only once that memory is freed. The end keeps its order, `offline`, DISCONNECT, abort, without a TLS close.
 
-The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the `embedded-tls` of `m6-tls-client` 1.8 (C4), the owner's fork pinned until the next published version. It must fit: `release esp32` at most **1,560,864 B** with it, which leaves the 12,000 B of this change (C10, C11).
+The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. This needs the `embedded-tls` of `m6-tls-client` 1.8 (C4), the owner's fork pinned until the next published version. It had to fit: `release esp32` at most **1,560,864 B** with it, which left the 12,000 B of this change (C10, C11). That stop no longer applies: the owner raised the limit to 1,671,168 B on 2027-01-01 (`m6-language-packs` D12).
 
 **It fits, with a stub** (probe 0.3, 2027-01-01, `main` `b976b3c` with PR #245; the published version may differ):
 
@@ -82,7 +93,7 @@ The loop stays as it is: `poll()` in a `select`, dropped when a publish is due. 
 | The next version as documented | 1,628,064 |
 | With our own drivers that cannot sign, and a stub in the place of the `rsa` crate | **1,551,280** |
 
-What makes it larger is the signature of client certificates, which Nova never makes. The library links the `rsa` crate as soon as RSA is offered, and RSA must be offered: without it `kipk.github.io` sends no certificate. The stub, 60 lines through `[patch.crates-io]`, has a key that cannot exist. The same schemes are offered and no server is lost. A setter for the offered schemes in the library would remove it (4 lines; for the owner to propose, if they want). Dropped reads, writes and flushes were resumed without a loss, one byte at a time. Verifying with a P-256 key takes 3,552 B more of stack: to be added up in 3.2.
+What makes it larger is the signature of client certificates, which Nova never makes. The library links the `rsa` crate as soon as RSA is offered, and RSA must be offered: without it `kipk.github.io` sends no certificate. The stub, 60 lines through `[patch.crates-io]`, has a key that cannot exist. The same schemes are offered and no server is lost. A setter for the offered schemes in the library would remove it (4 lines; for the owner to propose, if they want). Dropped reads, writes and flushes were resumed without a loss, one byte at a time. **In the tree of 1.8**: 1,563,360 B (2027-01-01), with the rest of this branch in it; 0.19.0 was not built on the same tree. The stack is in D7.
 
 **If it does not fit, or comes too late**: 0.19.0, with reads dropped only before the first byte of a record. Nothing is lost then: the header is the first thing read, and nothing is kept before it (`record_reader.rs`, `next_record_header`). `TlsConnection` would count the bytes of the record, and the loop would let one that has begun end before it publishes; keepalives would need the same care. **Unverified**, and the two panics would stay: publishing is then a question for the owner.
 
@@ -110,14 +121,16 @@ An update waits **2,000 ms** instead of 500 for MQTT's memory: a computation kee
 | Clear session | 6,456 |
 | More when encrypted: TLS buffers 7,168, state 1,296, TCP reception 1,024 | 9,488 |
 | **Free, encrypted session** | **77,236** |
-| More during the handshake: its box 1,776, the certificate 2,048 | 3,824 |
-| **Free, during the handshake** | **73,412** |
+| More during the handshake: its box 1,712, the certificate 2,048 | 3,760 |
+| **Free, during the handshake** | **73,476** |
 
 Calculated, to be read in 4.2 and 6.1. Limit: 73,728 B once connected.
 
-MQTT holds this memory as long as it is connected, so it takes it only if `CACHE_HOT_RESERVE` and the table of the fast cache (`CACHE_SLOT_TABLE_BYTES`) stay free beside it, the handshake included: a page can then be opened to give an Off, and its store stays fast. That is about 56,000 B, against 73,412 B calculated. Nothing is kept for the access point (`m6-ap-memory` D3).
+MQTT holds this memory as long as it is connected, so it takes it only if `CACHE_HOT_RESERVE` and the table of the fast cache (`CACHE_SLOT_TABLE_BYTES`) stay free beside it, the handshake included: a page can then be opened to give an Off, and its store stays fast. That is about 56,000 B, against 73,476 B calculated. Nothing is kept for the access point (`m6-ap-memory` D3).
 
-Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in 3.2, against 24,576 B.
+Stack, with today's frames of the MQTT task (144 + 240 + 3,344) and those of `m6-tls-client` D5, two intermediates: 20,736 B with P-384, **22,480 B with a P-256 authority**, against 24,576 B. Added up again in 3.2, which changes the task's own frame.
+
+**Small records are asked for** (C9; coordinator, 2027-01-01): in 3.2, the MQTT connection asks the broker for records of 4,096 B at most, through the library's setting. No burst can then pass the 6,144 B buffer. The price: a broker that obeys splits a certificate message above about 4,080 B, which is refused, instead of 6,100 B. Two certificates with RSA keys take about 3,000 B, and the guide says to keep the chain short (5.2).
 
 ## Failure modes
 
@@ -138,7 +151,7 @@ Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in
 | | Damaged certificate | No encrypted connection, `tls_certificate`, charging not affected |
 | | No usable data partition | 503 to a store; the known authorities apply |
 | Connection | Certificate refused | `tls_certificate`, 60 s |
-| | TLS 1.2, clear port, client certificate asked for, chain over 6,144 B | `tls_handshake`, or `timeout` if the broker stays silent; usual delay |
+| | TLS 1.2, clear port, client certificate asked for, certificate message over about 4,080 B (D7) | `tls_handshake`, or `timeout` if the broker stays silent; usual delay |
 | | Cut, broker that starts again | The same errors, usual delay |
 | | Accepted, then closed by the broker | Usual delay |
 | | No clock, dates to check | `clock_not_set` (D6) |
@@ -146,8 +159,8 @@ Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in
 | | Certificate or settings changed meanwhile | Cut at once, new attempt with the new ones |
 | | Restart or update asked meanwhile, at any point before the session is open | The computation under way ends, 1,200 ms at most, then all is freed. A session already open goes on until the reset |
 | | Off, overrun signal or badge meanwhile | As in `m6-tls-client` D1b and D7 |
-| | Record that makes `embedded-tls` 0.19.0 panic | Reset of the Wi-Fi board at each opening: gone with 1.8. The controller goes on, a new image on trial is kept (D6) |
-| Session | Record above 6,144 B | Session ended, counted as oversized, usual delay |
+| | Record that made `embedded-tls` 0.19.0 panic | An error since 1.8, usual delay. Should another defect reset the board: the controller goes on, a new image on trial is kept (D6) |
+| Session | Record above 6,144 B, from a broker that ignores the size asked for (D7) | Session ended, counted as oversized, usual delay |
 | | Certificate replaced or removed | Session ended, readings cleared (D3) |
 | | Broker certificate renewed, exact match stored | `tls_certificate` until the new one is given. The guide advises to give the authority |
 | | Update, factory reset, network lost | As today: dropped and freed |

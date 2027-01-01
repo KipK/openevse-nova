@@ -61,7 +61,7 @@ def boots(text: str) -> int:
 
 def connect(unit, port: int, **kw) -> dict:
     """One connection of the unit to `port` of the host, its answer."""
-    status, doc = api(unit, "POST", ROUTE, body(port, **kw), timeout=unit.get("route_timeout", 90))
+    status, doc = api(unit, "POST", ROUTE, body(port, **kw), timeout=90)
     assert status == 200, (status, doc)
     return doc
 

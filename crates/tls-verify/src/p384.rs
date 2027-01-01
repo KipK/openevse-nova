@@ -279,6 +279,8 @@ fn verify_digest(key: &[u8], digest: &[u8], signature: &[u8]) -> bool {
 
 /// ECDSA P-384. `key` is the uncompressed point (97 bytes), `signature` the DER
 /// `Ecdsa-Sig-Value`.
+// Never inlined, as the two of `rsa.rs`: the caller's frame stays small when it calls another one.
+#[inline(never)]
 pub fn verify(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     verify_digest(key, hash.digest(message).as_bytes(), signature)
 }

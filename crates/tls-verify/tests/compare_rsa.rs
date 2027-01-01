@@ -6,7 +6,7 @@ use rsa::rand_core::{CryptoRng, RngCore, SeedableRng};
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Signer, Verifier};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use rsa::{pkcs1v15, pss, BigUint, RsaPrivateKey, RsaPublicKey};
-use sha2::{Sha256, Sha384, Sha512};
+use sha2_10::{Sha256, Sha384, Sha512};
 use tls_verify::{rsa_pkcs1, rsa_pss_sha256, Hash};
 
 /// The generator `p384` also uses, seeded: a failure can be replayed.

@@ -201,7 +201,7 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
   WebSocket API, the web UI, over-the-air updates, load shedding, solar and
   scheduled charging, session limits, access by badge, and the history of the last charges.
-  Two builds of the same commit are byte-identical on any machine.
+  Two builds of the same commit from the same path are byte-identical.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
   - the RAPI codec;
   - the charger state machine;

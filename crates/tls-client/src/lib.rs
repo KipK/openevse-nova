@@ -7,25 +7,23 @@
 //! connection.open(&mut verifier, now_s, fill_random).await?;
 //! ```
 //!
-//! The protocol is `embedded-tls` 0.19.0, unchanged. The verifier is Nova's, and [`TlsConnection`]
-//! carries no data unless that verifier accepted the server: the library alone opens a connection
-//! with a server that sends no certificate.
+//! The protocol is `embedded-tls`, its `main` and one correction, pinned (design D1). The cryptography
+//! it asks for is in `tls-drivers`. The verifier is Nova's, and [`TlsConnection`] carries no data
+//! unless that verifier accepted the server.
 //!
 //! # What the library does not do
 //!
-//! Kept until its next version (design D1, upstream issue #243):
-//! - **two panics** can be reached from the network: an encrypted record with nothing in it, from
-//!   anyone who answers the handshake, and a handshake message that is not a ticket in an open
-//!   session, which anyone on the path can inject in clear;
-//! - a `close_notify` in clear is believed, and a ticket in clear is ignored;
-//! - the order of the server's messages is not enforced: the verifier only takes one certificate,
-//!   then its proof;
+//! - a `close_notify` in clear is believed. A session ticket in clear, and an encrypted handshake
+//!   record with no message in it, are passed over;
+//! - the other messages of the server may come in any order around the certificate, its proof and the
+//!   end of the handshake, which have to follow each other;
 //! - a handshake message split over several records, a key update and a second ClientHello are
 //!   not supported;
 //! - the version, the cipher and the session that the ServerHello names are not checked against what
 //!   was offered: the client goes on with its own, and the server still has to prove its key;
 //! - a server that asks for a client certificate gets an empty one, and may refuse later;
-//! - its list of offered signatures cannot be narrowed to what the verifier takes;
+//! - its list of offered signatures is the one of its features, with two that the verifier does not
+//!   take: RSA-PSS with SHA-384 and SHA-512;
 //! - its errors say little: most refusals of the protocol are [`TlsError::Protocol`].
 
 // Cargo `[lints]` do not reach doctests (design D13).

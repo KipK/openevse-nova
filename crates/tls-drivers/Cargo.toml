@@ -1,0 +1,29 @@
+[package]
+name = "tls-drivers"
+version = "0.1.0"
+edition = "2021"
+description = "The cryptography that embedded-tls asks of its user, for Nova's only profile (no_std, no alloc)"
+license = "GPL-3.0-only"
+
+[dependencies]
+# What embedded-tls calls, and the software that answers: RustCrypto, no_std, MIT or Apache-2.0. Not
+# published yet: the commit is the one that embedded-tls names, or there would be two copies. To be
+# replaced by versions of crates.io with embedded-tls itself (`m6-tls-client` D1).
+embassy-crypto = { git = "https://github.com/embassy-rs/embassy", rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab" }
+embassy-crypto-rustcrypto = { git = "https://github.com/embassy-rs/embassy", rev = "443643e3291cad2b46d536b708bc2fc8fe2b17ab", default-features = false, features = ["embassy-crypto-sha256", "embassy-crypto-hmac-sha256", "embassy-crypto-aes128-gcm", "embassy-crypto-p256-ecdh"] }
+# The lock of the random bytes. Already in the firmware.
+critical-section = "1"
+
+[dev-dependencies]
+critical-section = { version = "1", features = ["std"] }
+
+[features]
+# For the tests of tls-client, which open connections in several threads at once: the random bytes are
+# each thread's own.
+std = []
+
+# The workspace forbids unsafe code. A driver is a function exported under a fixed name, which counts as
+# such: this crate denies it instead, and one module of `src/lib.rs` allows it. This table copies the
+# workspace one (`crates/rapi/tests/unsafe_policy.rs` checks it).
+[lints.rust]
+unsafe_code = "deny"

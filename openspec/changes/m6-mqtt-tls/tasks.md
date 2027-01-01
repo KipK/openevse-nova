@@ -4,9 +4,9 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 
 ## 0. Probes and reviews
 
-- [ ] 0.1 [L1] After `m6-tls-client` 1.8 (a trial on `main` can come first): `minimq` over an encrypted connection, `poll()` dropped at any wait, in a read, a write or a flush, the PINGREQ included (D5). Check: messages arriving during publishes, one byte at a time, for 10 minutes against Mosquitto; no lost session; the keepalive still goes out
-- [ ] 0.2 [L1] Largest record sent by Mosquitto, EMQX and HiveMQ with 200 messages per second and a burst of retained messages, MQTT 5 and 3.1.1. Check: C9 filled in, buffers confirmed or changed
-- [x] 0.3 [link] `release esp32` with the next version of `embedded-tls` and its correction of the empty record. Check: size written in D5. **Stop**: above 1,560,864 B, 3.2 does not start before the library is smaller, or the fallback of D5 is tried. Done 2027-01-01: 1,551,280 B with a stub of the `rsa` crate, 9,584 B under the stop
+- [x] 0.1 [L1] After `m6-tls-client` 1.8 (a trial on `main` can come first): `minimq` over an encrypted connection, `poll()` dropped at any wait, in a read, a write or a flush, the PINGREQ included (D5). Check: messages arriving during publishes, one byte at a time, for 10 minutes against Mosquitto; no lost session; the keepalive still goes out. Result 2027-01-01, to be verified: 10 minutes against Mosquitto 2.1.4, one byte at a time, `poll()` dropped at random: 7,505 messages received of 7,505 and 2,024 published, in order, session kept by 15 keepalives alone during five silences of 90 s. In the repository: `tls-client/tests/mqtt.rs`, both versions of MQTT
+- [x] 0.2 [L1] Largest record sent by Mosquitto, EMQX and HiveMQ with 200 messages per second and a burst of retained messages, MQTT 5 and 3.1.1. Check: C9 filled in, buffers confirmed or changed. Result 2027-01-01, to be verified: no more than 1,685 B at 200 messages per second, but 16,401 B for a burst with EMQX and HiveMQ. 6,144 B stay enough for what Nova subscribes to, and for any burst once it asks for small records, as decided for 3.2 (D7)
+- [x] 0.3 [link] `release esp32` with the next version of `embedded-tls` and its correction of the empty record. Check: size written in D5. **Stop**: above 1,560,864 B, 3.2 does not start before the library is smaller, or the fallback of D5 is tried (no longer applies: limit raised by the owner on 2027-01-01, D5). Done 2027-01-01: 1,551,280 B with a stub of the `rsa` crate, 9,584 B under the stop
 - [x] 0.4 Owner: decision on the free memory. Done 2026-12-31, written in the proposal
 - [x] 0.5 Design review by a fresh `architect` and `safety-reviewer`. Done 2027-01-01: three and two high findings, all folded in
 
@@ -27,7 +27,7 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 ## 3. Firmware
 
 - [x] 3.1 One connection type for the session, on the clear connection first; no attempt once a restart is requested, and one under way ends then (D6); 2,000 ms for an update to get the memory. Check: L2 MQTT and update tests unchanged; size recorded
-- [ ] 3.2 The encrypted case, after 1.8 and 0.3: `tls::Memory` in the admission with the reserve of D7, certificate read from the flash by the `config` task and given to the MQTT task after the revision, handshake, wipe, errors, nothing before the image is confirmed. Check: size against 1,572,864 B, stack added up again, `HELD_BYTES` exact
+- [ ] 3.2 The encrypted case, after 1.8 and 0.3: `tls::Memory` in the admission with the reserve of D7, certificate read from the flash by the `config` task and given to the MQTT task after the revision, handshake, records of 4,096 B asked for (D7), wipe, errors, nothing before the image is confirmed. Check: size against the limit in force (1,671,168 B once `m6-language-packs` is merged), stack added up again, `HELD_BYTES` exact
 - [ ] 3.3 Code review by a read-only `senior-dev` and safety review of the group. Check: no open finding
 
 ## 4. Emulator

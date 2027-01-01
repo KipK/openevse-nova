@@ -70,14 +70,14 @@ fn ec_public_key(curve: &[u8], point: &[u8]) -> Vec<u8> {
 }
 
 pub enum Key {
-    P256(p256::ecdsa::SigningKey),
+    P256(p256_13::ecdsa::SigningKey),
     P384(p384::ecdsa::SigningKey),
     Rsa(Box<RsaPrivateKey>),
 }
 
 impl Key {
     pub fn p256(seed: u64) -> Self {
-        Self::P256(p256::ecdsa::SigningKey::random(
+        Self::P256(p256_13::ecdsa::SigningKey::random(
             &mut ChaCha8Rng::seed_from_u64(seed),
         ))
     }
@@ -133,7 +133,7 @@ impl Key {
         };
         match self {
             Self::P256(key) => {
-                let signature: p256::ecdsa::Signature = key.sign_prehash(&digest).unwrap();
+                let signature: p256_13::ecdsa::Signature = key.sign_prehash(&digest).unwrap();
                 (ecdsa(), signature.to_der().as_bytes().to_vec())
             }
             Self::P384(key) => {
@@ -169,7 +169,7 @@ impl Key {
     pub fn prove(&self, message: &[u8]) -> (u16, Vec<u8>) {
         match self {
             Self::P256(key) => {
-                let signature: p256::ecdsa::Signature = key.sign(message);
+                let signature: p256_13::ecdsa::Signature = key.sign(message);
                 (0x0403, signature.to_der().as_bytes().to_vec())
             }
             Self::P384(key) => {

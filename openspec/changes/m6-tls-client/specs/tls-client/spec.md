@@ -35,6 +35,7 @@ Nova SHALL send no application data unless, in this very connection, the server 
 #### Scenario: Record in clear in an open session
 - **WHEN** a record in clear is injected into an open connection, a close notice included
 - **THEN** the connection ends, and the unit does not reset
+- **AND** a session ticket in clear is the exception: it is passed over, changes no key and gives nothing to the caller
 
 ### Requirement: The server is always verified
 Before it sends any application data, Nova SHALL verify that the server holds the private key of its certificate. Unless that certificate is the exact one stored for this server, Nova SHALL also verify that it leads to an authority trusted for that connection, that every certificate sent by the server and used on that path is within its dates, and that the certificate is not limited to another use than a server and names the host that was asked for among its alternative names.
@@ -118,6 +119,7 @@ A record or a handshake message that does not fit the 6,144 B reception buffer S
 #### Scenario: Unexpected encrypted message
 - **WHEN** a server sends a correctly encrypted record that holds no content type, an empty handshake message or a handshake message out of place, before or after the handshake
 - **THEN** the connection ends with an error, and Nova neither panics nor resets
+- **AND** a handshake record with nothing in it is the exception: it is passed over, changes no key and gives nothing to the caller
 
 ### Requirement: A handshake never delays the charger
 While a handshake runs, the gap between two RAPI frames SHALL stay below 2000 ms, a user change to Off SHALL be stored within 2000 ms of its arrival (5000 ms during the download of an update), and the verification of the server SHALL keep core 0 for at most 1200 ms in one go. The other tasks SHALL run between two records received from the server. A handshake that has not finished 15 s after the TCP connection SHALL be ended. This SHALL hold with one core as with two.

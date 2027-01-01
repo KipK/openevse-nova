@@ -56,10 +56,10 @@ fn ends(more: impl Fn(&mut Session)) -> TlsError {
     outcome.read.unwrap_err()
 }
 
-/// Fact A20: the library alone opens a connection with each of the first of these.
+/// Fact A20: `embedded-tls` 0.19.0 opened a connection with each of the first of these.
 #[test]
 fn scenario_server_that_sends_no_certificate() {
-    let unproven = TlsError::InvalidSignature;
+    let unproven = TlsError::Protocol;
     let error = refused_flight(|_, s| vec![s.encrypted_extensions(), s.finished()]);
     assert_eq!(error, unproven);
     // A certificate that is accepted, without the proof of its key.
@@ -202,27 +202,29 @@ fn scenario_record_in_clear_in_an_open_session() {
     }
 }
 
-/// Fact A21, expected until the next version of `embedded-tls` (upstream issue #243, task 1.8):
-/// anyone who answers the handshake can restart the board with a record that holds nothing.
+/// Fact A21, a panic in `embedded-tls` 0.19.0: an encrypted record that holds nothing, or nothing but
+/// its padding.
 #[test]
-#[should_panic(expected = "called `Option::unwrap()` on a `None` value")]
-fn known_panic_on_an_empty_encrypted_record() {
-    Setup::good().run(|s| {
-        s.server_hello();
-        s.seal_inner(&[]);
-    });
+fn an_empty_encrypted_record() {
+    for inner in [&[][..], &[0], &[0; 50]] {
+        let during_the_handshake = refused(|_, s| {
+            s.server_hello();
+            s.seal_inner(inner);
+        });
+        assert_eq!(during_the_handshake, TlsError::Protocol);
+        assert_eq!(ends(|s| s.seal_inner(inner)), TlsError::Protocol);
+    }
 }
 
-/// Fact A21, expected until the next version of `embedded-tls` (upstream issue #243, task 1.8):
-/// anyone on the path can restart the board with a handshake message in clear.
+/// Fact A21, a panic in `embedded-tls` 0.19.0, in clear or not.
 #[test]
-#[should_panic(expected = "not implemented")]
-fn known_panic_on_a_handshake_message_in_an_open_session() {
-    let setup = Setup::good();
-    setup.run(|s| {
-        setup.answer(s);
-        s.clear(HANDSHAKE, &message(8, &[0, 0]));
-    });
+fn a_handshake_message_in_an_open_session() {
+    let extensions = message(8, &[0, 0]);
+    assert_eq!(
+        ends(|s| s.clear(HANDSHAKE, &extensions)),
+        TlsError::Protocol
+    );
+    assert_eq!(ends(|s| s.seal(HANDSHAKE, &extensions)), TlsError::Protocol);
 }
 
 #[test]
@@ -412,9 +414,6 @@ proptest! {
         kind in prop_oneof![Just(DATA), Just(HANDSHAKE), Just(ALERT), any::<u8>()],
         place in 0..6,
     ) {
-        // A handshake message in an open session: the known panic above.
-        prop_assume!(place != 4 || bytes.first() != Some(&HANDSHAKE));
-        prop_assume!(place != 5 || kind != HANDSHAKE);
         let setup = Setup::good();
         let outcome = setup.run(|s| {
             match place {
@@ -506,7 +505,7 @@ fn a_server_that_resumes_a_session() {
         s.seal(HANDSHAKE, &flight);
         s.open();
     });
-    assert_eq!(error, TlsError::InvalidSignature);
+    assert_eq!(error, TlsError::Protocol);
 }
 
 #[test]
@@ -532,6 +531,23 @@ fn tickets_and_empty_data_before_the_data() {
         s.seal(HANDSHAKE, &ticket);
         s.seal(DATA, b"");
         s.seal(HANDSHAKE, &ticket);
+        s.seal(DATA, b"hello");
+    });
+    assert_eq!(outcome.read, Ok(b"hello".to_vec()));
+}
+
+/// What the specification asks to refuse and the library passes over (`m6-tls-client` D1). Nothing of it
+/// reaches the caller.
+#[test]
+fn records_that_are_passed_over() {
+    let setup = Setup::good();
+    let ticket = message(4, &[0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 1, 7, 0, 0]);
+    let outcome = setup.run(|s| {
+        s.server_hello();
+        s.seal(HANDSHAKE, b"");
+        s.flight(&setup.chain, &setup.key);
+        s.seal(HANDSHAKE, b"");
+        s.clear(HANDSHAKE, &ticket);
         s.seal(DATA, b"hello");
     });
     assert_eq!(outcome.read, Ok(b"hello".to_vec()));

@@ -7,11 +7,6 @@ the module, a Mosquitto broker, an SNTP responder that stays silent until the fi
 `tls_support` on the host. No controller: a connection needs none. The last connection of the module checks that the
 unit never panicked.
 
-Four behaviours of `embedded-tls` 0.19.0 miss the specs; their tests assert the specs and end as `xfail` only on
-that very symptom: a restart of the Wi-Fi board (design D1, upstream issue #243; on a second unit), a handshake record
-with nothing in it or a session ticket in clear, passed over, and a Finished before the certificate, taken. Any other
-failure fails.
-
 Two cases need a network that esp-emu's `user` mode cannot give: it acknowledges TCP itself and has no link to cut.
 They run the unit on a `tap` in a network namespace (`tls_netns.py`, `unshare -Urn`, `nft`) and only with
 NOVA_L2_TLS_STALL=1: GitHub's runners refuse unprivileged user namespaces (AppArmor), so CI does not set it.
@@ -20,7 +15,6 @@ L2 evidence only: esp-emu's network and clock, OpenSSL and a server written for 
 NOVA_L2_HTTP=1, NOVA_L2_MQTT=1 and NOVA_L2_SNTP=1 (ci-run.sh sets them on esp32s3).
 """
 import contextlib
-import http.client
 import json
 import os
 import shutil
@@ -31,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from console_support import api, emu_log, login, pytest_missing, stats, try_state
+from console_support import api, emu_log, login, pytest_missing, stats
 from mqtt_support import TOPICS, Broker, nvs_args, put, settings, wait_reading, wait_state
 from nvs_support import copy_with_nvs, nova_nvs_image
 from rfid_support import BADGE_A, FAILED_LINE, KNOWN_LINE, present, reader
@@ -295,7 +289,7 @@ def test_scenario_server_recorded_earlier(clocked):
 # --- records in clear, out of place, broken ------------------------------------------------------------------------
 
 def _in_open_session(u, inject) -> dict:
-    """A good handshake, then `inject(session)` and data: the connection has to end before the data."""
+    """A good handshake, then `inject(session)` and data."""
 
     def script(session, seen):
         session.flight(RAW_CHAIN, RAW_KEY)
@@ -327,20 +321,25 @@ IN_CLEAR = {
     "change cipher spec": lambda s: s.clear(CHANGE_CIPHER, b"\x01"),
     "data": lambda s: s.clear(DATA, b"\x07" * 50),
     "a session ticket": lambda s: s.clear(HANDSHAKE, TICKET),
+    "another handshake message": lambda s: s.clear(HANDSHAKE, message(8, b"\x00\x00")),
 }
 
 
-def _ended(doc: dict) -> None:
-    """The handshake opened, then an error before a byte of the server's data."""
-    assert doc["error"] == "exchange" and doc["received"] == 0, doc
+# Passed over (design D1): the keys stay the same and nothing of it reaches the caller, so the data that follows is read.
+PASSED_OVER = ("an empty handshake record", "a session ticket")
+
+
+def _ended(what: str, doc: dict, error: tuple = ("exchange",)) -> None:
+    """An error before a byte of the server's data, or that data alone after what is passed over."""
+    if what in PASSED_OVER:
+        assert _opened(doc)["received"] == 16, doc
+    else:
+        assert doc["error"] in error and doc["received"] == 0, doc
 
 
 @pytest.mark.parametrize("what", IN_CLEAR)
 def test_scenario_record_in_clear_in_an_open_session(clocked, what):
-    """Another handshake message in clear restarts the board: `test_scenario_record_in_clear_that_restarts`."""
-    doc = _in_open_session(clocked, IN_CLEAR[what])
-    _passed_over(what, doc)
-    _ended(doc)
+    _ended(what, _in_open_session(clocked, IN_CLEAR[what]))
 
 
 def _flight(*kinds):
@@ -363,19 +362,8 @@ def _record_between(put):
     return order
 
 
-# Breaches that `embedded-tls` 0.19.0 takes: the connection opens and the data passes, from a server that has proven
-# its key all the same (`test_scenario_server_that_sends_no_certificate`).
-TAKEN = {"an empty handshake record": "passes over a handshake record with nothing in it",
-         "the finished first": "takes a Finished that comes before the certificate",
-         "a session ticket": "passes over a session ticket in clear"}
-
-
-def _passed_over(what: str, doc: dict) -> None:
-    if what in TAKEN and doc["error"] is None:
-        pytest.xfail(f"embedded-tls 0.19.0 {TAKEN[what]}")
-
-
 BEFORE = {
+    "an empty record": _record_between(lambda s: s.seal_inner(b"")),
     "only zeros": _record_between(lambda s: s.seal_inner(bytes(8))),
     "an empty handshake record": _record_between(lambda s: s.seal(HANDSHAKE, b"")),
     "an empty handshake message": _flight("ee", message(11, b""), "cert", "proof", "fin"),
@@ -388,14 +376,12 @@ BEFORE = {
 
 @pytest.mark.parametrize("what", BEFORE)
 def test_scenario_unexpected_encrypted_message(clocked, what):
-    """Before the handshake is over. An empty record, and a handshake message in an open session, restart the board:
-    `test_scenario_unexpected_encrypted_message_that_restarts`."""
-    doc = _in_the_flight(clocked, BEFORE[what])
-    _passed_over(what, doc)
-    assert doc["error"] is not None and doc["received"] == 0, doc
+    _ended(what, _in_the_flight(clocked, BEFORE[what]), ("tls_handshake", "exchange"))
 
 
 AFTER = {
+    "an empty record": lambda s: s.seal_inner(b""),
+    "a handshake message": lambda s: s.seal(HANDSHAKE, message(8, b"\x00\x00")),
     "only zeros": lambda s: s.seal_inner(bytes(8)),
     "an empty handshake record": lambda s: s.seal(HANDSHAKE, b""),
 }
@@ -403,9 +389,7 @@ AFTER = {
 
 @pytest.mark.parametrize("what", AFTER)
 def test_scenario_unexpected_encrypted_message_after_the_handshake(clocked, what):
-    doc = _in_open_session(clocked, AFTER[what])
-    _passed_over(what, doc)
-    _ended(doc)
+    _ended(what, _in_open_session(clocked, AFTER[what]))
 
 
 def test_scenario_forged_chain(clocked):
@@ -593,43 +577,6 @@ def test_scenario_encrypted_connection_with_a_reader_stuck_in_a_transfer(clocked
         reader(clocked)
     _figures("reader stuck", {"handshake_ms": doc["handshake_ms"]})
     _still_works(clocked)
-
-
-# --- what restarts the Wi-Fi board today ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def doomed():
-    """A unit of its own for the connections that restart it."""
-    with _unit("restarts") as u:
-        u["route_timeout"] = 25  # a unit that restarts answers nothing
-        yield u
-
-
-def _no_restart(u, run) -> None:
-    wait_until(lambda: try_state(u), timeout_s=120, what="the unit back")
-    u.pop("clock", None)
-    _clock(u)
-    before = boots(emu_log(u))
-    try:
-        doc = run(u)
-    except (OSError, http.client.HTTPException):
-        doc = None
-    time.sleep(3)  # for the boot line of a unit that restarted
-    if boots(emu_log(u)) > before:
-        pytest.xfail("the unit restarted: embedded-tls 0.19.0 panics (design m6-tls-client D1, issue #243)")
-    _ended(doc)
-
-
-def test_scenario_record_in_clear_that_restarts(doomed):
-    """A handshake message that is no session ticket."""
-    _no_restart(doomed, lambda u: _in_open_session(u, lambda s: s.clear(HANDSHAKE, message(8, b"\x00\x00"))))
-
-
-@pytest.mark.parametrize("what", ["an empty record", "a handshake message in an open session"])
-def test_scenario_unexpected_encrypted_message_that_restarts(doomed, what):
-    put_in = {"an empty record": lambda s: s.seal_inner(b""),
-              "a handshake message in an open session": lambda s: s.seal(HANDSHAKE, message(8, b"\x00\x00"))}[what]
-    _no_restart(doomed, lambda u: _in_open_session(u, put_in))
 
 
 # --- a network esp-emu's user mode cannot give ---------------------------------------------------------------------

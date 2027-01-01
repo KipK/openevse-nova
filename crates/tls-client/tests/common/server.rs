@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 
 use aes_gcm::{AeadInPlace, Aes128Gcm, KeyInit};
 use hmac::{Hmac, Mac};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
-use p256::{PublicKey, SecretKey};
+use p256_13::elliptic_curve::sec1::ToEncodedPoint;
+use p256_13::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
 
 use super::certificates::Key;
@@ -127,6 +127,8 @@ pub struct Session {
     pub writing: Option<Direction>,
     /// The keys of the open session, the server's first.
     application: Option<(Direction, Direction)>,
+    /// The client's Finished was read.
+    finished: bool,
     /// What the client's Finished covers.
     finished_hash: [u8; 32],
     /// Cleared by a test that says messages after its Finished: the library's keys and Finished
@@ -137,7 +139,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(client_hello: &[u8]) -> Self {
+    pub fn new(client_hello: &[u8]) -> Self {
         Self {
             client_hello: client_hello.to_vec(),
             transcript: client_hello.to_vec(),
@@ -145,6 +147,7 @@ impl Session {
             reading: None,
             writing: None,
             application: None,
+            finished: false,
             finished_hash: [0; 32],
             check_sent: true,
             out: Vec::new(),
@@ -185,7 +188,7 @@ impl Session {
         change(&mut hello);
         let message = self.say(hello.encode());
 
-        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
+        let shared = p256_13::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
         let empty: [u8; 32] = Sha256::digest(b"").into();
         let early = hmac(&[0; 32], &[&[0; 32]]);
         let salt = expand(&early, "derived", &empty, 32);
@@ -312,25 +315,27 @@ impl Session {
     }
 
     /// The content of the records that the client sent after its hello, each with its type.
-    /// The first is its Finished, which is checked.
     pub fn received(&mut self, sent: &[u8]) -> Vec<(u8, Vec<u8>)> {
         let records = records(sent);
         assert_eq!(records.concat(), sent, "a record sent in part");
-        let mut out = Vec::new();
-        for (i, record) in records[1..].iter().enumerate() {
-            let mut inner = self.reading.as_mut().unwrap().open(record).unwrap();
-            let kind = inner.pop().unwrap();
-            if i == 0 {
-                let secret = &self.reading.as_ref().unwrap().secret;
-                let key = expand(secret, "finished", b"", 32);
-                assert_eq!(kind, HANDSHAKE);
-                assert_eq!(inner, message(20, &hmac(&key, &[&self.finished_hash])));
-                self.reading = Some(self.application.as_ref().unwrap().1.clone());
-            } else {
-                out.push((kind, inner));
-            }
+        let after_hello = records[1..].iter();
+        after_hello.filter_map(|record| self.read(record)).collect()
+    }
+
+    /// The next record of the client after its hello. The first is its Finished, which is checked.
+    pub fn read(&mut self, record: &[u8]) -> Option<(u8, Vec<u8>)> {
+        let keys = self.reading.as_mut().unwrap();
+        let mut inner = keys.open(record).unwrap();
+        let kind = inner.pop().unwrap();
+        if self.finished {
+            return Some((kind, inner));
         }
-        out
+        let key = expand(&keys.secret, "finished", b"", 32);
+        assert_eq!(kind, HANDSHAKE);
+        assert_eq!(inner, message(20, &hmac(&key, &[&self.finished_hash])));
+        self.reading = Some(self.application.as_ref().unwrap().1.clone());
+        self.finished = true;
+        None
     }
 }
 
@@ -374,6 +379,8 @@ pub struct Wire<'s> {
     pub session: Option<Session>,
     pub to_client: VecDeque<u8>,
     pub from_client: Vec<u8>,
+    /// How much of it was there at the last flush.
+    pub flushed: usize,
     /// The most bytes moved by one call.
     pub chunk: usize,
     /// Every other call has to wait.
@@ -388,6 +395,7 @@ impl<'s> Wire<'s> {
             session: None,
             to_client: VecDeque::new(),
             from_client: Vec::new(),
+            flushed: 0,
             chunk: usize::MAX,
             slow: false,
             waited: false,
@@ -443,6 +451,7 @@ impl embedded_io_async::Write for Wire<'_> {
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
         self.wait().await;
+        self.flushed = self.from_client.len();
         Ok(())
     }
 }

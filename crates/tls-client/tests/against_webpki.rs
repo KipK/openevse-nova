@@ -24,7 +24,7 @@ impl SignatureVerificationAlgorithm for P256 {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+        use p256_13::ecdsa::{signature::Verifier, Signature, VerifyingKey};
         let key = VerifyingKey::from_sec1_bytes(public_key).map_err(|_| InvalidSignature)?;
         let signature = Signature::from_der(signature).map_err(|_| InvalidSignature)?;
         key.verify(message, &signature)

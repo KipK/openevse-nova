@@ -9,13 +9,14 @@ license = "GPL-3.0-only"
 workspace = true
 
 [dependencies]
-# SHA-256 and SHA-384. 0.10 is the version embedded-tls brings, so the image holds one copy of
-# it; the compact form saves flash (change `m6-tls-client`). no_std, RustCrypto.
-sha2 = { version = "0.10", default-features = false, features = ["force-soft-compact"] }
+# SHA-256, SHA-384 and SHA-512, in the version of the rest of the image. no_std, RustCrypto.
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 # Reference implementations for the comparison tests. Never in the firmware.
 rsa = { version = "0.9", features = ["sha2"] }
+# The hashes of these two, one version behind.
+sha2-10 = { package = "sha2", version = "0.10" }
 p384 = "0.13"
 proptest = "1"
 # The seeded generator of the comparison tests; already under `proptest`.

@@ -10,14 +10,13 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use core::time::Duration;
 
 use embedded_tls::{
-    Aes128GcmSha256, CertificateEntryRef, CertificateRef, CertificateVerifyRef, SignatureScheme,
-    TlsVerifier,
+    embassy_crypto::Sha256, Aes128GcmSha256, CertificateEntryRef, CertificateRef,
+    CertificateVerifyRef, SignatureScheme, TlsVerifier,
 };
 use pki_types::{
     alg_id, AlgorithmIdentifier, CertificateDer, InvalidSignature, ServerName,
     SignatureVerificationAlgorithm, TrustAnchor, UnixTime,
 };
-use sha2::{Digest, Sha256};
 use tls_verify::{der, Hash};
 use webpki::{EndEntityCert, KeyUsage};
 
@@ -209,6 +208,7 @@ impl Scheme {
     }
 }
 
+// Never inlined: its numbers take 4,800 B of stack, which the other algorithms must not pay.
 #[inline(never)]
 fn ecdsa_p256(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     use p256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};

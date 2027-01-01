@@ -108,6 +108,7 @@ fn open(key: &[u8], signature: &[u8]) -> Option<Opened> {
 }
 
 /// RSASSA-PKCS1-v1_5. `key` is a DER `RSAPublicKey`.
+#[inline(never)]
 pub fn verify_pkcs1(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let Some(opened) = open(key, signature) else {
         return false;
@@ -125,6 +126,7 @@ pub fn verify_pkcs1(hash: Hash, key: &[u8], message: &[u8], signature: &[u8]) ->
 
 /// RSASSA-PSS with SHA-256, MGF1 with SHA-256 and a salt of 32 bytes, as TLS 1.3 and the
 /// certificates use it. `key` is a DER `RSAPublicKey`.
+#[inline(never)]
 pub fn verify_pss_sha256(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let Some(mut opened) = open(key, signature) else {
         return false;

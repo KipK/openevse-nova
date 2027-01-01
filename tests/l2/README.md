@@ -438,8 +438,6 @@ release and emu images (`firmware/esp32/check-guard.sh`).
 - `test_tls_client.py`: the scenarios of `tls-client` and `rfid-access` the emulator can show, about 6 min (and 2.5 min
   for the two cases below). The servers
   are in `tls_support.py`: OpenSSL (Python's `ssl`), and a TLS 1.3 server of raw bytes for what OpenSSL refuses to say.
-  An `xfail` is a scenario `embedded-tls` 0.19.0 does not meet: a restart (design D1), an empty record or a ticket in
-  clear passed over, or a Finished taken before the certificate.
 - `test_tls_timing.py` and `test_tls_series.py`: the Off, the RAPI gap, core 0 and the stack during handshakes, on two
   cores and with the single-core image (`NOVA_L2_SINGLE_IMAGE`), about 8 and 4 min. Their times are not the board's:
   esp-emu computes faster.

@@ -150,7 +150,8 @@ an older firmware version in `tests/l2/test_ota_handover.py`, built by `ci-run.s
 (`SOURCE_DATE_EPOCH`, else the commit time, never below 2026-01-01) are functions of the commit and of its version
 tag, not of the wall clock. The revision is the tag `vX.Y.Z` of the commit, else its hash, with `-dirty` after either
 when a tracked file differs (`revision.rs`, tested by `crates/api/tests/version_revision.rs`); `build.sh` exports `SOURCE_DATE_EPOCH` (the bootloader crate's build time follows it) and remaps
-the home, checkout, target and toolchain paths, so a clean build of one commit is byte-identical anywhere.
+the home, checkout, target and toolchain paths, so that no home directory is in the image. Two clean
+builds of one commit from the same path are byte-identical; from two paths they most likely are not (cargo's `-C metadata`).
 
 `test` images only: `--version-suffix <s>` (<= 8 chars of `[A-Za-z0-9.-]`) makes `NOVA_VERSION` and the app descriptor version
 `<crate>+<describe>.<s>`, and `--fail-boot <seconds>` adds the `fail-boot` feature (a panic that many seconds after start, decimals

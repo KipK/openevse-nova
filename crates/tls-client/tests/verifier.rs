@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256_13::elliptic_curve::sec1::ToEncodedPoint;
 
 use common::certificates::{Certificate, Key, Signing, NOW, OID_CLIENT_AUTH};
 use common::server::{Session, Wire, DATA, HANDSHAKE};
@@ -516,13 +516,16 @@ fn scenario_generator_not_ready() {
     }
 }
 
-/// Drawn once for each connection that starts, and not at all by one that cannot.
+/// Drawn once for each connection that starts, and not at all by one that cannot. The halves differ:
+/// the secret one must never be the one that is sent.
 #[test]
 fn random_numbers_are_drawn_once() {
     static DRAWN: AtomicU8 = AtomicU8::new(0);
     let mut setup = Setup::good();
     setup.fill_random = |random| {
-        random.fill(1 + DRAWN.fetch_add(1, Relaxed));
+        let n = 1 + DRAWN.fetch_add(1, Relaxed);
+        random[..32].fill(n);
+        random[32..].fill(0x80 + n);
         true
     };
     let hello = |setup: &Setup| {
@@ -531,13 +534,13 @@ fn random_numbers_are_drawn_once() {
         hello
     };
     let (first, second) = (hello(&setup), hello(&setup));
-    // What the library draws: the 32 bytes it sends, then the secret key of the exchange.
-    let secret = p256::SecretKey::from_slice(&[1; 32]).unwrap();
+    // What the library draws: the secret key of the exchange, then the 32 bytes it sends.
+    let secret = p256_13::SecretKey::from_slice(&[1; 32]).unwrap();
     let public = secret.public_key().to_encoded_point(false);
     assert!(first.windows(65).any(|part| part == public.as_bytes()));
     assert_eq!(
         (&first[6..38], &second[6..38]),
-        (&[1; 32][..], &[2; 32][..])
+        (&[0x81; 32][..], &[0x82; 32][..])
     );
     assert_eq!(DRAWN.load(Relaxed), 2);
     setup.now_s = None;

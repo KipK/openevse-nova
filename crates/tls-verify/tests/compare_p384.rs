@@ -7,7 +7,7 @@ use p384::elliptic_curve::{
 };
 use p384::{AffinePoint, EncodedPoint, FieldBytes, ProjectivePoint, Scalar};
 use rand_chacha::rand_core::{RngCore, SeedableRng};
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2_10::{Digest, Sha256, Sha384, Sha512};
 use tls_verify::{ecdsa_p384, Hash};
 
 const N: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";

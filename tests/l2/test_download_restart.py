@@ -1,7 +1,7 @@
 """L2: what stops the unit during a download (change `m6-github-update`, task 4.1; spec `published-updates`): a restart,
 a factory reset, a power cut at the three moments (in a sector, between the two calls of the switch, in the first 30 s
-of the new image), and the empty record that `embedded-tls` 0.19.0 does not survive. Each time the image of before
-starts again, with what the user had set.
+of the new image), and an empty record, which restarted the unit with `embedded-tls` 0.19.0. Each time the image of
+before starts again, with what the user had set.
 
 The tests run in order on one unit without a controller; the factory reset comes last. The cuts between two flash calls
 are those of `POST /debug/ota-reset` (test_ota_hooks.py), the last one is the chip held in reset.
@@ -167,9 +167,9 @@ def test_scenario_off_while_a_connection_opens_then_power_cut_on_trial(unit, sit
 
 
 def test_scenario_empty_record_after_the_first_range(unit, site, images):
-    """An empty record restarts the unit as long as `embedded-tls` panics on it (design, failure modes). Restarted or
-    not, the image of before runs and nothing is switched. The site sends it once the unit has accepted the first range,
-    which starts the erase of the slot."""
+    """An empty record restarted the unit with `embedded-tls` 0.19.0 (design, failure modes). Restarted or not, the
+    image of before runs and nothing is switched. The site sends it once the unit has accepted the first range, which
+    starts the erase of the slot."""
     chain, image = Issuer(WORKDIR / "certs").chain("site", "inter-rsa"), images["site"]["v1.2.0"]
 
     def answers(sock, seen):

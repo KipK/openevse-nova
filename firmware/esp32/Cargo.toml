@@ -194,3 +194,8 @@ opt-level = 3
 # No `opt-level = "z"` override for the cold crates (minimq, api, postcard, heapless): measured
 # on the final code it adds 5,488 B, because generics instantiated in both levels are compiled twice, and
 # `api` is on core 1 and holds the PIN hash (m2-mqtt-client D2, task 5.9). The whole image at "z" does not link.
+
+# In place of a crate that embedded-tls links to sign, which Nova never does (`crates/rsa-stub`): without this
+# line `release esp32` grows by 57,776 B. Goes away with that crate.
+[patch.crates-io]
+rsa = { path = "../../crates/rsa-stub" }

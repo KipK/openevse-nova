@@ -2,14 +2,14 @@
 //!
 //! `InstallerGrant::new` is `unsafe` so that the compiler confines who can create an
 //! installer grant. These tests check that the confinement holds:
-//! - the `[lints]` tables: every member inherits the workspace `forbid`, except `rapi` and
-//!   `api`, which `deny` and otherwise copy the workspace table;
+//! - the `[lints]` tables: every member inherits the workspace `forbid`, except `rapi`, `api` and
+//!   `tls-drivers`, which `deny` and otherwise copy the workspace table;
 //! - every line of every `.rs` file of every member (code, comments, attributes, macros,
 //!   doc comments, in `src/`, `tests/`, `examples/`, `benches/` and build scripts) that names
 //!   the lint must be one of an exact allowlist of `(file, previous line, line, next line)`:
-//!   the three D13 `allow` sites, and one `doc(test(attr(..)))` line per member, because
-//!   Cargo `[lints]` do not reach doctests. **Any other mention of the lint name fails**,
-//!   including prose in a comment; the lists are compared with their multiplicity;
+//!   the three D13 `allow` sites, the one of `tls-drivers`, and one `doc(test(attr(..)))` line
+//!   per member, because Cargo `[lints]` do not reach doctests. **Any other mention of the lint
+//!   name fails**, including prose in a comment; the lists are compared with their multiplicity;
 //! - no Cargo config, CI workflow, build script or shell script lowers the lint;
 //! - no crate outside the workspace that depends on `rapi` or `api` (spikes, a future
 //!   `firmware/`) names `InstallerGrant`;
@@ -87,9 +87,9 @@ fn rel(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// `rapi` and `api` deny the lint (they hold the allow sites); every other member forbids it.
+/// The members that hold an allow site deny the lint; every other member forbids it.
 fn level(name: &str) -> &'static str {
-    if matches!(name, "rapi" | "api") {
+    if matches!(name, "rapi" | "api" | "tls-drivers") {
         "deny"
     } else {
         "forbid"
@@ -131,7 +131,7 @@ fn lint_key() -> String {
 }
 
 #[test]
-fn lint_tables_forbid_everywhere_but_rapi_and_api() {
+fn lint_tables_forbid_everywhere_but_where_it_is_allowed() {
     let root = root();
     let ws = manifest(&root.join("Cargo.toml"));
     let ws_lints = ws
@@ -169,7 +169,7 @@ fn lint_tables_forbid_everywhere_but_rapi_and_api() {
         }
     }
     deny_members.sort();
-    assert_eq!(deny_members, ["api", "rapi"]);
+    assert_eq!(deny_members, ["api", "rapi", "tls-drivers"]);
 }
 
 /// Spec "Normal commands" in any build configuration: `rapi` has no cargo features.
@@ -245,6 +245,17 @@ fn d13_sites() -> Vec<Mention> {
     ]
 }
 
+/// The functions that `tls-drivers` exports under fixed names, for `embedded-tls` (change
+/// `m6-tls-client`, design D1). No `unsafe` block, and nothing of the grant.
+fn exported_drivers() -> Mention {
+    mention(
+        "crates/tls-drivers/src/lib.rs",
+        "/// Each macro exports its functions under the names that `embassy-crypto` calls.",
+        &allow(),
+        "mod exported {",
+    )
+}
+
 /// One doctest line per member, at its own level.
 fn doctest_line(root: &Path, dir: &Path) -> Mention {
     let level = level(&package_name(dir));
@@ -280,6 +291,7 @@ fn only_allowlisted_lines_name_the_lint() {
     let root = root();
     let mut files = Vec::new();
     let mut allowed = d13_sites();
+    allowed.push(exported_drivers());
     for dir in members(&root) {
         allowed.push(doctest_line(&root, &dir));
         for file in rust_files(&dir) {

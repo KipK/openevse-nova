@@ -2,10 +2,7 @@
 
 use embassy_futures::yield_now;
 use embedded_io_async::{ErrorType, Read, Write};
-use embedded_tls::{
-    Aes128GcmSha256, CryptoProvider, CryptoRng, CryptoRngCore, TlsConfig, TlsContext, TlsVerifier,
-};
-use p256::elliptic_curve::rand_core::{Error, RngCore};
+use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsContext};
 use p256::SecretKey;
 
 use crate::verifier::Verifier;
@@ -13,13 +10,15 @@ use crate::TlsError;
 
 /// A TLS connection over `Socket`.
 ///
-/// # What must not be dropped
+/// # Dropped calls
 ///
-/// No call should be dropped before its end, in a `select` for instance: `embedded-tls` would
-/// lose bytes it was reading, or use a nonce twice after a write. A connection whose
-/// [`open`](Self::open), [`read`](Self::read), [`write`](Self::write) or [`flush`](Self::flush)
-/// was dropped is therefore over: every later call returns [`TlsError::NotOpen`], and the socket
-/// must be aborted.
+/// A [`read`](Self::read), [`write`](Self::write) or [`flush`](Self::flush) may be dropped before its
+/// end, in a `select` for instance: what it had received or sent is kept, and the next call goes on
+/// from there. A dropped `read` gave nothing, a dropped `write` took nothing. This asks the same of the
+/// socket, call by call.
+///
+/// A connection whose [`open`](Self::open) was dropped is over: every later call returns
+/// [`TlsError::NotOpen`], and the socket must be aborted.
 ///
 /// # Time
 ///
@@ -28,7 +27,7 @@ use crate::TlsError;
 ///
 /// # Errors
 ///
-/// The first error of any call ends the connection in the same way. The end of the stream is
+/// The first error of any call ends the connection, as a dropped `open` does. The end of the stream is
 /// always an error: [`TlsError::ConnectionClosed`] when the server closed in order,
 /// [`TlsError::ConnectionCut`] when the socket ended without it.
 pub struct TlsConnection<'a, Socket: Read + Write + 'a> {
@@ -58,7 +57,7 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
     ) -> Self {
         Self {
             library: embedded_tls::TlsConnection::new(
-                Sharing(socket),
+                Sharing::new(socket),
                 record_read_buf,
                 record_write_buf,
             ),
@@ -83,25 +82,24 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
         }
         self.state = State::Over;
         verifier.start(now_s)?;
-        let mut random = Drawn::new(fill_random).ok_or(TlsError::Random)?;
-        // Without `enable_rsa_signatures`, a server with an RSA key would have nothing to choose.
-        let mut config = TlsConfig::new().enable_rsa_signatures();
+        let random = draw(fill_random).ok_or(TlsError::Random)?;
+        let mut config = TlsConfig::new();
         if let Some(name) = verifier.server_name() {
             config = config.with_server_name(name);
         }
-        let provider = Provider {
-            random: &mut random,
-            verifier: &mut *verifier,
-        };
-        let opened = self.library.open(TlsContext::new(&config, provider)).await;
+        let context = TlsContext::new(&config, &mut *verifier);
+        // Taken by the first poll of `open`: no wait may come between the two.
+        tls_drivers::give_random(random);
+        let opened = self.library.open(context).await;
         if let Some(refusal) = verifier.refusal() {
             return Err(refusal);
         }
-        if random.overdrawn {
+        if tls_drivers::take_overdrawn() {
             return Err(TlsError::Random);
         }
         opened.map_err(translate)?;
-        // The library also succeeds when the server sent no certificate, or no proof.
+        // The library refuses a server without a certificate or a proof. Checked here as well: the
+        // password goes to whoever passes.
         if !verifier.is_proven() {
             return Err(TlsError::InvalidSignature);
         }
@@ -109,57 +107,56 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
         Ok(())
     }
 
-    /// Reads at least one byte, unless `buf` is empty. Must not be dropped, see above.
+    /// Reads at least one byte, unless `buf` is empty.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, TlsError> {
         if buf.is_empty() {
             return Ok(0);
         }
-        self.start()?;
+        self.check_open()?;
         let result = self.library.read(buf).await;
         self.finish(result)
     }
 
     /// Takes at least one byte of `buf`, unless it is empty, and returns how many. They are sent
-    /// when the buffer is full, or by [`flush`](Self::flush). Must not be dropped, see above.
+    /// when the buffer is full, or by [`flush`](Self::flush).
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, TlsError> {
         // The library would open a record with nothing in it.
         if buf.is_empty() {
             return Ok(0);
         }
-        self.start()?;
+        self.check_open()?;
         let result = self.library.write(buf).await;
         self.finish(result)
     }
 
-    /// Sends all that was written, and flushes the socket. Must not be dropped, see above.
+    /// Sends all that was written, and flushes the socket.
     pub async fn flush(&mut self) -> Result<(), TlsError> {
-        self.start()?;
+        self.check_open()?;
         let result = self.library.flush().await;
         self.finish(result)
     }
 
     /// Sends all that was written, then the notice that nothing follows.
-    pub async fn close(mut self) -> Result<(), TlsError> {
-        self.start()?;
+    pub async fn close(self) -> Result<(), TlsError> {
+        self.check_open()?;
         match self.library.close().await {
             Ok(_) => Ok(()),
             Err((_, error)) => Err(translate(error)),
         }
     }
 
-    /// Over until [`finish`](Self::finish), so that a call dropped at any wait leaves it so.
-    fn start(&mut self) -> Result<(), TlsError> {
-        match core::mem::replace(&mut self.state, State::Over) {
+    fn check_open(&self) -> Result<(), TlsError> {
+        match self.state {
             State::Open => Ok(()),
             State::New | State::Over => Err(TlsError::NotOpen),
         }
     }
 
     fn finish<T>(&mut self, result: Result<T, embedded_tls::TlsError>) -> Result<T, TlsError> {
-        if result.is_ok() {
-            self.state = State::Open;
-        }
-        result.map_err(translate)
+        result.map_err(|error| {
+            self.state = State::Over;
+            translate(error)
+        })
     }
 }
 
@@ -183,10 +180,38 @@ impl<'a, Socket: Read + Write + 'a> Write for TlsConnection<'a, Socket> {
     }
 }
 
-/// Lets the other tasks run before each read. A socket that already holds the whole answer never
-/// waits, and the library, which reads record by record, would compute the certificates, the proof
-/// and the end of the handshake in one go.
-struct Sharing<Socket>(Socket);
+/// Lets the other tasks run before each read of the handshake. A socket that already holds the whole
+/// answer never waits, and the library, which reads record by record, would compute the certificates,
+/// the proof and the end of the handshake in one go.
+///
+/// Not once the connection is open: a caller that gives up its read for something else that is ready
+/// would never get the data that waits in the socket. One poll of a read then computes at most what the
+/// socket holds, 2,048 B in the firmware (93 records of 22 B with nothing in them), and ends with the
+/// first data: one record, as large as the reception buffer at most.
+struct Sharing<Socket> {
+    socket: Socket,
+    handshake: Handshake,
+}
+
+/// Followed from the direction of the bytes: the library does not lend its socket.
+#[derive(PartialEq, Eq)]
+enum Handshake {
+    /// The first message goes out.
+    Hello,
+    /// The server answers, and its answer is checked.
+    Answer,
+    /// The client has written again: it accepted the answer, or gave up.
+    Over,
+}
+
+impl<Socket> Sharing<Socket> {
+    fn new(socket: Socket) -> Self {
+        Self {
+            socket,
+            handshake: Handshake::Hello,
+        }
+    }
+}
 
 impl<Socket: ErrorType> ErrorType for Sharing<Socket> {
     type Error = Socket::Error;
@@ -194,18 +219,24 @@ impl<Socket: ErrorType> ErrorType for Sharing<Socket> {
 
 impl<Socket: Read> Read for Sharing<Socket> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Socket::Error> {
-        yield_now().await;
-        self.0.read(buf).await
+        if self.handshake != Handshake::Over {
+            self.handshake = Handshake::Answer;
+            yield_now().await;
+        }
+        self.socket.read(buf).await
     }
 }
 
 impl<Socket: Write> Write for Sharing<Socket> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Socket::Error> {
-        self.0.write(buf).await
+        if self.handshake == Handshake::Answer {
+            self.handshake = Handshake::Over;
+        }
+        self.socket.write(buf).await
     }
 
     async fn flush(&mut self) -> Result<(), Socket::Error> {
-        self.0.flush().await
+        self.socket.flush().await
     }
 }
 
@@ -223,84 +254,14 @@ fn translate(error: embedded_tls::TlsError) -> TlsError {
     }
 }
 
-/// The random bytes of one connection, drawn before it starts, because the generator the library
-/// takes cannot fail. It asks for 32 bytes that it sends, then 32 for the secret key of the
-/// exchange.
-struct Drawn {
-    bytes: [u8; 64],
-    used: usize,
-    /// More was asked than drawn: the connection is refused.
-    overdrawn: bool,
-}
-
-impl Drawn {
-    fn new(fill_random: fn(&mut [u8; 64]) -> bool) -> Option<Self> {
-        let mut bytes = [0; 64];
-        if !fill_random(&mut bytes) {
-            return None;
-        }
-        // Zero or too large, all but impossible unless the generator gave nothing: the library
-        // would ask again, for ever.
-        SecretKey::from_slice(bytes.split_last_chunk::<32>()?.1).ok()?;
-        Some(Self {
-            bytes,
-            used: 0,
-            overdrawn: false,
-        })
+/// The random bytes of one connection: 32 for the secret key of the exchange, then 32 that are sent.
+fn draw(fill_random: fn(&mut [u8; 64]) -> bool) -> Option<[u8; 64]> {
+    let mut bytes = [0; 64];
+    if !fill_random(&mut bytes) {
+        return None;
     }
-}
-
-impl RngCore for Drawn {
-    fn next_u32(&mut self) -> u32 {
-        let mut bytes = [0; 4];
-        self.fill_bytes(&mut bytes);
-        u32::from_le_bytes(bytes)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut bytes = [0; 8];
-        self.fill_bytes(&mut bytes);
-        u64::from_le_bytes(bytes)
-    }
-
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        for to in out {
-            if let Some(byte) = self.bytes.get(self.used) {
-                *to = *byte;
-                self.used += 1;
-            } else {
-                // Not zero, which a search for a secret key would refuse for ever.
-                *to = 1;
-                self.overdrawn = true;
-            }
-        }
-    }
-
-    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Error> {
-        self.fill_bytes(out);
-        Ok(())
-    }
-}
-
-impl CryptoRng for Drawn {}
-
-struct Provider<'r, 'v, 'a> {
-    random: &'r mut Drawn,
-    verifier: &'v mut Verifier<'a>,
-}
-
-impl CryptoProvider for Provider<'_, '_, '_> {
-    type CipherSuite = Aes128GcmSha256;
-    /// Of a client certificate, which Nova does not have.
-    type Signature = p256::ecdsa::DerSignature;
-
-    fn rng(&mut self) -> impl CryptoRngCore {
-        &mut *self.random
-    }
-
-    fn verifier(
-        &mut self,
-    ) -> Result<&mut impl TlsVerifier<Aes128GcmSha256>, embedded_tls::TlsError> {
-        Ok(&mut *self.verifier)
-    }
+    // Zero or too large, all but impossible unless the generator gave nothing: the library would ask
+    // for another one, and there is none.
+    SecretKey::from_slice(bytes.first_chunk::<32>()?).ok()?;
+    Some(bytes)
 }
