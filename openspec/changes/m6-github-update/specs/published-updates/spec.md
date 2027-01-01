@@ -68,7 +68,7 @@ On request, for a version `vX.Y.Z` or `vX.Y.Z-beta.N` and a tested commit, the p
 - **THEN** nothing is published
 
 ### Requirement: The site holds a copy of the published images
-The project's GitHub Pages site SHALL hold the images of the two highest stable versions, of the two highest betas and of the last two runs that gave a development image, each at an address made of its version and chip, and a file that names the version of each channel. Each image SHALL be the very one that was published, and carry the version of its address. The site SHALL be made again from its sources after each publication, and on request.
+The project's GitHub Pages site SHALL hold the images of the two highest stable versions, of the two highest betas and of the last two commits that gave a development image, each at an address made of its version and chip, and a file that names the version of each channel. Each image SHALL be the very one that was published, and carry the version of its address. The site SHALL be made again from its sources after each publication, and on request.
 
 #### Scenario: Site after a release
 - **WHEN** `v1.2.0` is released after `v1.1.0`

@@ -186,8 +186,9 @@ image. `latest.json` on <https://kipk.github.io/openevse-nova/latest.json> then 
 later).
 
 Without the tests, to try something on a board at once: **Actions** > **development** > **Run workflow**, branch
-`main`. Only for a board that you can reach with a USB cable: nothing but the build was checked. Such a commit becomes
-a beta only after a green **nightly** run.
+`main`. Only for a board that you can reach with a USB cable: nothing but the build was checked. Yet every charger set to
+Development is offered it: if the **nightly** run then fails on that commit, delete its **development** run and run
+**site**. Such a commit becomes a beta only after a green **nightly** run.
 
 ### 2. Beta
 

@@ -187,7 +187,7 @@ You can close the page: the charger goes on by itself. Open it again to see the 
 | **Beta** | The next version before it is finished, for example `v1.3.0-beta.2` | You want to try it early and report problems |
 | **Development** | The latest changes, named by 7 characters, for example `1a2b3c4`. It can change every day | You help to test a fix, for example |
 
-Beta and Development are **test versions**, tried little or never on a real charger: the page says so. A channel may have nothing yet: the page then says **No other version in this channel.**
+Beta and Development are **test versions**, tried little or never on a real charger: the page says so. A development version may not even have passed all the automatic tests. A channel may have nothing yet: the page then says **No other version in this channel.**
 
 The page does not remember your choice: it starts on the channel of the version that runs. After you install a stable version, it is on **Stable** again, so choose **Beta** again for the next beta.
 
@@ -197,7 +197,7 @@ The page says **This version may be older** when it cannot tell that the version
 
 1. **First download the settings**: **Settings** > **Firmware**, **Settings file**, [Download the settings](installation.md#save-and-restore-the-settings). An older version may refuse this file: you are sure to be able to use it only once you are back on the newer version.
 2. After the installation, **check your limits and protections**. An older version ignores, without saying so, the settings that it does not know.
-3. **If Nova stays on Off or refuses your password**, switch the charger off and on again at its breaker: the newer version comes back. Never use the [reset button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board) for that: it erases your settings.
+3. **If Nova stays on Off or refuses your password**, switch the charger off and on again at its breaker: the newer version comes back. If it does not, install it again from this page. Never use the [reset button of the Wi-Fi board](installation.md#the-button-of-the-wi-fi-board) for that: it erases your settings.
 
 **No Internet, or a slow connection?** You can still [send the update file](installation.md#update-the-firmware) from your phone or computer. Published versions are on the [Releases page](https://github.com/KipK/openevse-nova/releases) of the project. For example, download the file at home, then send it on the charger’s own Wi-Fi.
 

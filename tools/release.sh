@@ -165,6 +165,7 @@ site() {
   while [ "$kept" -lt 2 ] && read -r run sha <&3 && [ -n "$run" ]; do
     found=$(api "actions/runs/$run/artifacts" --jq ".artifacts[] | select(.name == \"$artifact\" and (.expired | not)) | .id")
     [ -n "$found" ] || continue
+    [ ! -e "$work/site/firmware/${sha:0:7}" ] || continue # a commit built twice takes one place
     gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$work/run-$run"
     place "${sha:0:7}" "$work/run-$run/nova-release-esp32.bin" "$work/site"
     dev=${dev:-${sha:0:7}}

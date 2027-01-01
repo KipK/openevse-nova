@@ -309,7 +309,7 @@ expect "artifact gone: the run before" '{"development":"aaaaaaa"}' "$(latest)"
 
 tested_runs "4:$c" "3:$c" "2:$b"
 accepted "two runs of one commit" site
-expect "the last two runs" "ccccccc" "$(tree)"
+expect "a commit built twice takes one place" "bbbbbbb ccccccc" "$(tree)"
 
 # A run that does not count gives no image, even listed first with one.
 tested_runs "9:$c" "1:$a"
