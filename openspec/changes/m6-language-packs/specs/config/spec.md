@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The display text is kept
-Who writes the display SHALL be an optional entry of the system record: the controller by default, or Nova in English, French, Spanish, German, Czech, Dutch, Italian or Portuguese. The values stored by earlier images SHALL keep their meaning. Whether that display goes off at rest SHALL be another one, yes by default. An unreadable record or a value that the image does not know SHALL read as the controller, and an unknown value SHALL NOT make the record unreadable. A change SHALL apply without a restart, once it is stored.
+Who writes the display SHALL be an optional entry of the system record: the controller by default, or Nova in English, French, Spanish, German, Czech, Dutch, Italian or Portuguese. Whether it goes off at rest SHALL be another one, yes by default. Values of earlier images SHALL keep their meaning. An unreadable record or an unknown value SHALL read as the controller, and that value SHALL NOT make the record unreadable. A stored change SHALL apply without a restart.
 
 #### Scenario: Restart
 - **WHEN** French is chosen and Nova restarts

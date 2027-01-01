@@ -1,25 +1,33 @@
 ## ADDED Requirements
 
-### Requirement: Languages are published with each version
-For each tag `vX.Y.Z`, the project SHALL publish on the same site the ten packs at an address made of that version and the code, before the file that names the latest version. The packs of the three latest versions SHALL stay available. The packs of `main` SHALL be published after each change of a translation on that branch, at an address of their own.
+### Requirement: The site holds the languages
+Each time the site is made, it SHALL hold the ten packs of every version tag, each made from the files of that tag at an address made of the version and the code, and those of `main` at an address of their own. The packs of a tag SHALL stay when its release is withdrawn. The file that names the versions SHALL hold nothing else than one version for each channel. A language file that cannot be read SHALL leave the site as it is.
 
 #### Scenario: New version
-- **WHEN** the latest version becomes `v1.2.0`
-- **THEN** the ten packs of `v1.2.0` can already be read
+- **WHEN** the site names `v1.2.0` as the latest version
+- **THEN** the ten packs of `v1.2.0` can be read on it
 
-#### Scenario: Change on main
-- **WHEN** a French text is corrected on `main` and the checks pass
-- **THEN** the pack of `main` holds the correction, and the packs of the published versions do not change
+#### Scenario: Charger on an old version
+- **WHEN** five versions were published after `v1.0.0`
+- **THEN** the packs of `v1.0.0` can still be read, and are those of its tag
+
+#### Scenario: Development version
+- **WHEN** a development image is published and a French text was corrected on `main`
+- **THEN** the pack `fr` of `main` holds the correction, and those of the versions do not change
+
+#### Scenario: Page of an earlier image
+- **WHEN** a page that does not know the languages reads the file of the versions
+- **THEN** it finds the three channels as before
 
 ## MODIFIED Requirements
 
 ### Requirement: Nova never looks for updates by itself
-Nova SHALL contact the site only for a download that a user asked for, and, after an update of Nova, to bring the languages it keeps to its version.
+Nova SHALL contact the site only when a page asks for it: for an update that a user asked for, or for a language that a user asked for or reads.
 
 #### Scenario: Unit left alone
-- **WHEN** Nova runs for 24 h, nobody asks for an update or a language, and its languages are of its version
+- **WHEN** Nova runs for 24 h and nobody asks for an update
 - **THEN** it opens no connection to the site
 
-#### Scenario: No language kept
-- **WHEN** Nova starts for the first time after an update and keeps no language
+#### Scenario: Language kept, no page opened
+- **WHEN** Nova starts for the first time after an update, keeps `fr` of the former version, and no page is opened
 - **THEN** it opens no connection to the site
