@@ -1,5 +1,6 @@
 //! The encrypted connections that Nova opens (change `m6-tls-client`, design D4, D5, D7): the memory
-//! of one, its handshake in a box of its own, and the badge reader's bus during the computations.
+//! of one, its handshake in a box of its own, and what goes before the computations: a store of the
+//! user, and the badge reader's transfer.
 //!
 //! The owner holds the [`Memory`], then the socket, then the [`Connection`], and ends them in the
 //! reverse order, which the borrows enforce: the socket goes to [`reset`]. A drop at any wait frees
@@ -13,13 +14,14 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use embassy_futures::yield_now;
 use embassy_net::tcp::{self, TcpSocket};
-use embassy_time::{Duration, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_io_async::{ErrorType, Read, Write};
 use log::warn;
 use tls_client::{CertificateError, TlsConnection, TlsError, Trust, Verifier};
 
 use crate::http::{try_box_with, try_buffer};
 use crate::reader_bus;
+use crate::restart::user_write_waits;
 use crate::rng::{self, Purpose};
 use crate::sntp::unix_s;
 
@@ -39,6 +41,10 @@ pub const HANDSHAKE_MAX: Duration = Duration::from_secs(15);
 pub const READ_MAX: Duration = Duration::from_secs(10);
 /// The same, around a write and its flush.
 pub const WRITE_MAX: Duration = Duration::from_secs(5);
+/// How long one handshake waits for stores in all: one that fails and is tried again must not hold
+/// the connection. The longest store takes about 900 ms.
+const STORE_WAIT_MAX: Duration = Duration::from_secs(2);
+const STORE_POLL: Duration = Duration::from_millis(10);
 /// The RST of an aborted socket goes out at the stack's next poll.
 const FLUSH_MAX: Duration = Duration::from_millis(200);
 
@@ -112,14 +118,29 @@ impl Memory {
 /// The bus of the badge reader (A27). In a handshake the computations follow the bytes received,
 /// and none may fall in a transfer: the bus is held from those bytes to the next wait on the network,
 /// never during one, the ACK of our own messages included.
+///
+/// Before it is taken, a store of the user goes first (D1b): a computation leaves it one turn every
+/// few hundred milliseconds, and it needs many.
 #[derive(Default)]
 struct Bus {
+    /// What is left of [`STORE_WAIT_MAX`], zero outside a handshake.
+    store_wait: Cell<Duration>,
     /// A handshake is under way, and no wait for the bus has run out in it.
     wanted: Cell<bool>,
     held: Cell<Option<reader_bus::Held>>,
 }
 
 impl Bus {
+    /// Waits until nothing of the user is left to store. Never while the bus is held.
+    async fn let_store_end(&self) {
+        while self.store_wait.get() > Duration::MIN && user_write_waits() {
+            let started = Instant::now();
+            Timer::after(STORE_POLL).await;
+            let left = self.store_wait.get().checked_sub(started.elapsed());
+            self.store_wait.set(left.unwrap_or_default());
+        }
+    }
+
     /// Waits for the end of a transfer, 250 ms at most: then the computation goes on, and so do the
     /// following ones, or a reader that keeps its bus would add 250 ms for each.
     async fn take(&self) {
@@ -140,17 +161,27 @@ impl Bus {
     }
 }
 
-/// The bus is the handshake's while this lives, a dropped handshake included.
+/// The handshake waits for stores and takes the bus while this lives, a dropped handshake included.
 struct Handshaking<'a>(&'a Bus);
+
+impl<'a> Handshaking<'a> {
+    fn start(bus: &'a Bus) -> Self {
+        bus.wanted.set(true);
+        bus.store_wait.set(STORE_WAIT_MAX);
+        Self(bus)
+    }
+}
 
 impl Drop for Handshaking<'_> {
     fn drop(&mut self) {
+        self.0.store_wait.set(Duration::MIN);
         self.0.wanted.set(false);
         drop(self.0.held.take());
     }
 }
 
-/// The socket as TLS sees it: the reader's bus is taken when bytes arrive, freed before each wait.
+/// The socket as TLS sees it: when bytes arrive, a store of the user ends, then the reader's bus is
+/// taken. It is freed before each wait.
 pub struct Paced<'a, 's> {
     socket: &'a mut TcpSocket<'s>,
     bus: &'a Bus,
@@ -165,6 +196,7 @@ impl Read for Paced<'_, '_> {
         self.bus.free().await;
         let read = self.socket.read(buf).await?;
         if read > 0 {
+            self.bus.let_store_end().await;
             self.bus.take().await;
         }
         Ok(read)
@@ -314,8 +346,7 @@ impl Connection<'_, '_> {
     async fn open(&mut self, host: &str, trust: Trust<'_>) -> Result<(), Error> {
         let handshake = boxed(&mut self.tls, host, trust).ok_or(Error::NoMemory)?;
         let bus = self.bus;
-        bus.wanted.set(true);
-        let _bus = Handshaking(bus);
+        let _handshaking = Handshaking::start(bus);
         let opening = async {
             // Before the first message: the key of the exchange is computed for it.
             bus.take().await;

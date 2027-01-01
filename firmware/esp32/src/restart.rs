@@ -325,9 +325,11 @@ fn user_write_due(c: &mut ConfigManager) -> bool {
     restart_waits_for_user_write(c, latest, now_ms())
 }
 
-/// What a download waits for before it opens a connection (`m6-github-update` D4b): a command is under
-/// way, 1050 ms at most, and may ask for a store; a change of the user is due, for which the `config`
-/// task is woken; or something is being stored.
+/// What a download waits for before it opens a connection (`m6-github-update` D4b), and a handshake
+/// before it computes: a command is under way, 1050 ms at most, and may ask for a store; a change of the
+/// user is due, for which the `config` task is woken; or something is being stored. Never inlined: the
+/// published state is copied here, not on the stack of a handshake.
+#[inline(never)]
 pub fn user_write_waits() -> bool {
     // First: a command gives its slot back once its change is in the published state read below.
     let commanded = SLOTS.free_count() < api::queue::SLOTS;

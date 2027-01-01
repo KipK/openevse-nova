@@ -27,7 +27,7 @@ import pytest
 
 from console_support import api, emu_log, pytest_missing, state, stats, stats_reset, try_state
 from mqtt_support import STACK_BOUND, Broker, main_stack_high_water, nvs_args, wait_state
-from rfid_support import BADGE_A, FAILED_LINE, UNKNOWN, present, reader
+from rfid_support import BADGE_A, CLEAR_MS, FAILED_LINE, UNKNOWN, UNKNOWN_LINE, guest_sleep, present, reader
 from sntp_server import SntpServer
 from test_flash_churn import stored_after, stores
 from test_http import wait_until
@@ -172,3 +172,58 @@ def test_scenario_off_during_a_handshake(layout, after_ms):
         assert off["store_erases"] == 1, f"the Off's store did not collect: {figures}"
         assert off["off_stored_ms"] <= OFF_STORED_MS, figures
         _check(figures)
+
+
+def test_scenario_a_store_goes_before_the_certificates():
+    """An Off given at the start of an opening is stored before the three signatures are verified, and the connection
+    opens. A store that does not come holds the opening for 2 s, in which the badge reader works, then it goes on."""
+    with _charger("single", "before") as unit:
+        hello, answer, opened = threading.Event(), threading.Event(), {}
+        with tls_server(*fixture("server-p384"), hello=hello, answer=answer) as server:
+
+            def off_at_the_start(then=lambda: None) -> int:
+                """The Off is answered before the server says anything, and `then` is done while the unit has the
+                server's answer. The guest's time once the connection is over."""
+                hello.clear()
+                answer.clear()
+                call = threading.Thread(target=lambda: opened.update(connect(unit, server.port, authority=P384_ROOT)))
+                call.start()
+                assert hello.wait(30), "no ClientHello"
+                assert api(unit, "POST", "/api/v1/commands/mode", {"mode": "off"})[0] == 200
+                answer.set()
+                then()
+                call.join(timeout=90)
+                assert opened["error"] is None and opened["signatures"] == 3, opened
+                return stats(unit)["uptime_ms"]
+
+            mark = len(emu_log(unit))
+            over = off_at_the_start()
+            stored = [s for s in stores(emu_log(unit)[mark:]) if s["key"] == "User"]
+            # The signatures are the longest computation: a store that ended after them leaves less before the end.
+            signatures_ms = stats(unit)["flash"]["core0_lag_worst_us"] / 1000
+            figures = {"stored_before_the_end_ms": over - stored[0]["t1"] if stored else None,
+                       "signatures_ms": signatures_ms, "handshake_ms": opened["handshake_ms"]}
+            _figures("single, off before the server's answer", {**figures, **_costs(unit)})
+            assert stored and stored[0]["erases"] == 1, stored
+            assert over - stored[0]["t1"] > signatures_ms, figures
+
+            mark = len(emu_log(unit))
+            assert api(unit, "POST", "/api/v1/commands/mode", {"mode": "normal"})[0] == 200
+            wait_until(lambda: "config: UserStored" in emu_log(unit)[mark:], timeout_s=60, what="the Normal stored")
+            alone_ms = connect(unit, server.port, authority=P384_ROOT)["handshake_ms"]
+            reader(unit)
+            guest_sleep(unit, CLEAR_MS)
+            seen = emu_log(unit).count(UNKNOWN_LINE)
+
+            def badge() -> None:
+                """The reader has its bus during the wait: it sees a badge before the 2 s are over."""
+                reader(unit, UNKNOWN)
+                wait_until(lambda: emu_log(unit).count(UNKNOWN_LINE) > seen, timeout_s=1.5, step_s=0.05,
+                           what="a badge seen while the handshake waits")
+
+            assert api(unit, "POST", "/debug/config-delay", {"ms": 5000})[0] == 200
+            off_at_the_start(badge)
+            assert api(unit, "POST", "/debug/config-delay", {"ms": 0})[0] == 200
+            figures = {"alone_ms": alone_ms, "behind_a_store_that_does_not_come_ms": opened["handshake_ms"]}
+            _figures("single, a store that does not come", figures)
+            assert 1700 < opened["handshake_ms"] - alone_ms < 3000, figures

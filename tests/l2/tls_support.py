@@ -126,8 +126,9 @@ def _drain(sock) -> None:
 
 
 def tls_server(chain: Path, key: Path, *, send: int = 16, reply: int = 16, end: str = "wait",
-               tls12: bool = False, address: str = "127.0.0.1", hello: threading.Event | None = None) -> Server:
-    """OpenSSL: `send` bytes read, `reply` bytes of `PAYLOAD` written in records of `RECORD`, then `end`: `wait` for
+               tls12: bool = False, address: str = "127.0.0.1", hello: threading.Event | None = None,
+               answer: threading.Event | None = None) -> Server:
+    """`hello` is set when the ClientHello arrives, and the server then waits for `answer`. OpenSSL: `send` bytes read, `reply` bytes of `PAYLOAD` written in records of `RECORD`, then `end`: `wait` for
     the client's close, `notify` a close_notify, `cut` the TCP connection with no close_notify."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     # Signatures that OpenSSL itself would not offer (SHA-1) are what one test sends.
@@ -139,18 +140,20 @@ def tls_server(chain: Path, key: Path, *, send: int = 16, reply: int = 16, end: 
     context.load_cert_chain(str(chain), str(key))
 
     def handle(sock, seen):
-        if hello:  # set at the first byte of the ClientHello
+        if hello:
             sock.recv(1, socket.MSG_PEEK)
             hello.set()
+        if answer:
+            answer.wait(30)
         tls = context.wrap_socket(sock, server_side=True)
         while len(seen["data"]) < send:
             chunk = tls.recv(4096)
             if not chunk:
                 return
             seen["data"] += chunk
-        answer = (PAYLOAD * (reply // len(PAYLOAD) + 1))[:reply]
-        for at in range(0, len(answer), RECORD):
-            tls.sendall(answer[at:at + RECORD])
+        data = (PAYLOAD * (reply // len(PAYLOAD) + 1))[:reply]
+        for at in range(0, len(data), RECORD):
+            tls.sendall(data[at:at + RECORD])
         if end == "wait":
             _drain(tls)
         elif end == "notify":

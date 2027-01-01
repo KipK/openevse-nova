@@ -23,7 +23,7 @@ SECONDS = {
     "test_manual_start": 950,  # measured on a developer host, 2026-12-31: seven units, minimum off times in real time
     "test_rfid": 300,  # measured on a developer host, 2026-12-28: minimum off times count in real time
     "test_rfid_admin": 300, "test_rfid_remote": 250, "test_rfid_faults": 700, "test_rfid_load": 300, "test_rfid_ota": 250,
-    "test_tls_client": 390, "test_tls_timing": 430, "test_tls_series": 220,  # measured on a developer host, 2026-12-31
+    "test_tls_client": 390, "test_tls_timing": 490, "test_tls_series": 220,  # measured on a developer host, 2026-12-31
     "test_download": 300,  # measured on a developer host, 2026-12-31
     "test_restart_without_button": 250,  # measured on a developer host, 2026-12-27
     # measured on a developer host, 2026-12-27: restarts 60 s apart and the 30 s minimum off time count in real time

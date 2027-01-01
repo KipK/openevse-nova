@@ -450,7 +450,7 @@ rows) stay in the suite. With the flag but without the baseline image the tests 
   An `xfail` is a scenario `embedded-tls` 0.19.0 does not meet: a restart (design D1), an empty record or a ticket in
   clear passed over, or a Finished taken before the certificate.
 - `test_tls_timing.py` and `test_tls_series.py`: the Off, the RAPI gap, core 0 and the stack during handshakes, on two
-  cores and with the single-core image (`NOVA_L2_SINGLE_IMAGE`), about 7 and 4 min. Their times are not the board's:
+  cores and with the single-core image (`NOVA_L2_SINGLE_IMAGE`), about 8 and 4 min. Their times are not the board's:
   esp-emu computes faster.
 - Two cases need a server that stops acknowledging and a link that dies, which esp-emu's `user` network cannot give.
   `NOVA_L2_TLS_STALL=1` runs them on a `tap` inside `unshare -Urn` (`tls_netns.py`): no root, but unprivileged user

@@ -285,8 +285,6 @@ async fn restart_asked() {
     }
 }
 
-/// Never inlined: the latest state of the charger is copied here, not on the stack of a handshake.
-#[inline(never)]
 fn now(stack: Stack<'static>) -> Now {
     Now {
         now_ms: now_ms(),
