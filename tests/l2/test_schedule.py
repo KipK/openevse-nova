@@ -57,6 +57,8 @@ SCHEDULE = "/api/v1/schedule"
 MODE = "/api/v1/commands/mode"
 BOOST = "/api/v1/commands/boost"
 STOP_BOOST = "/api/v1/commands/stop-boost"
+PAUSE = "/api/v1/commands/pause"
+RESUME = "/api/v1/commands/resume"
 SYSTEM = "/api/v1/installer/system"
 UTC = {"name": "UTC", "offset_min": 0, "summer": None}
 # The largest name a zone takes (40 characters), for the largest `PUT`.
