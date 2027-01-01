@@ -40,9 +40,9 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 
 ## 5. Page and guides
 
-- [ ] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`40be4eb4`): check and installation in English and French with the dialog and the password field of the file, D3b, each failure. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`
-- [ ] 5.2 Both guides: update from the charger, the charger needs Internet, sending a file as before or if the connection is too slow. Check: help and guide tests
-- [ ] 5.3 `tools/check.sh` on the merged tree. Check: every job passes
+- [x] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`40be4eb4`): check and installation in English and French with the dialog and the password field of the file, D3b, each failure. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`. Done 2027-01-01: 132,553 B, 1,591 B left for `m6-mqtt-tls`; code review, each correction with a test that fails without it
+- [x] 5.2 Both guides: update from the charger, the charger needs Internet, sending a file as before or if the connection is too slow. Check: help and guide tests. Done 2027-01-01
+- [x] 5.3 `tools/check.sh` on the merged tree. Check: every job passes. Done 2027-01-01 on `56eabd1e`; `release esp32` 1,548,848 B
 
 ## 6. Hardware, owner
 
