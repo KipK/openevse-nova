@@ -225,7 +225,7 @@ Bounds: 10 s for the name, for the connection and for a read, 5 s for a request 
 
 | From the hold to the restart, at worst | Seconds |
 |---|---:|
-| Proof of the pause, MQTT's memory | 3.5 |
+| Proof of the pause 3, MQTT's memory 2 (`m6-mqtt-tls` D6), free heap 0.5 | 5.5 |
 | Download | 300 |
 | Last flash call with a store of the user in between, final check | about 10 |
 | Restart: 3 s after the switch, then `UNATTENDED_RESTART_WAIT_MS` | 63 |

@@ -126,10 +126,14 @@ Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in
 | Sending | Client gone before the end, body too long, not a certificate | Nothing stored, the former one stays |
 | | Client gone after it | The store goes on |
 | | A store and a removal at once, or with another MQTT change | The second one gets 503 `busy` |
+| | Less heap than `HEAP_RESERVE_BYTES` left beside the copies, during an update for example | 503 `busy` to a store: an Off stored meanwhile must keep its read cache. A removal takes no copy and is not refused |
+| | Restart already asked | 503 `busy`: the erase could be cut by the end of the wait, and the former certificate lost for nothing |
+| | Storage that is read only | 503 `storage_error`, as every setting |
 | Store | Power cut or restart, at any step | The former one before the erase, the new one after the mark, none between. Cut during the erase itself: possibly a damaged one (D1) |
 | | Write error | 503, none stored, the session ends |
 | | Factory reset | The step under way ends, the job is dropped, sector 30 is erased in its turn |
 | | Off by the user | Stored before the next step |
+| | Update under way | One step between two flash calls of the update, never at the same time |
 | Start | Another firmware's data in the sector | None stored |
 | | Damaged certificate | No encrypted connection, `tls_certificate`, charging not affected |
 | | No usable data partition | 503 to a store; the known authorities apply |
@@ -140,7 +144,7 @@ Stack: 18,400 B with P-384 by an addition older than `tls.rs`; added up again in
 | | No clock, dates to check | `clock_not_set` (D6) |
 | | Not enough memory, or `busy` | `no_memory`, usual delay |
 | | Certificate or settings changed meanwhile | Cut at once, new attempt with the new ones |
-| | Restart or update asked meanwhile | The computation under way ends, 1,200 ms at most, then all is freed |
+| | Restart or update asked meanwhile, at any point before the session is open | The computation under way ends, 1,200 ms at most, then all is freed. A session already open goes on until the reset |
 | | Off, overrun signal or badge meanwhile | As in `m6-tls-client` D1b and D7 |
 | | Record that makes `embedded-tls` 0.19.0 panic | Reset of the Wi-Fi board at each opening: gone with 1.8. The controller goes on, a new image on trial is kept (D6) |
 | Session | Record above 6,144 B | Session ended, counted as oversized, usual delay |

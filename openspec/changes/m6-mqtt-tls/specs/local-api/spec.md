@@ -31,11 +31,15 @@ The installer MQTT resource SHALL report and store `tls` (boolean), and SHALL re
 - **THEN** the stored certificate and the session to the broker are unchanged
 
 ### Requirement: Changes of the broker certificate are refused when they cannot be stored
-A PUT or DELETE of the broker certificate SHALL be refused, changing nothing, with 409 `image_not_confirmed` before the image mark, and with 503 `busy` during a factory reset, while another MQTT change is being stored, or without the memory for the body. A store that fails SHALL answer 503 `storage_error`; the former certificate may then be lost, and a GET SHALL show it.
+A PUT or DELETE of the broker certificate SHALL be refused, changing nothing, with 409 `image_not_confirmed` before the image mark, and with 503 `busy` during a factory reset, once a restart is requested or while another MQTT change is being stored, and with 503 `storage_error` when the storage is read only. A PUT SHALL also get 503 `busy` without the memory for it. A store that fails SHALL answer 503 `storage_error`; the former certificate may then be lost, and a GET SHALL show it.
 
 #### Scenario: Store and removal at once
 - **WHEN** a DELETE arrives while a PUT is being stored
 - **THEN** it gets 503 `busy` and the certificate of the PUT is stored whole
+
+#### Scenario: Store asked while a restart waits
+- **WHEN** a PUT arrives after a restart was requested and before the unit restarts
+- **THEN** it gets 503 `busy`, and the former certificate is there after the restart
 
 #### Scenario: Failed write
 - **WHEN** the flash refuses the write of a second certificate
