@@ -12,17 +12,17 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 
 ## 1. Storage
 
-- [ ] 1.1 [L1] `config`: the option, default, password rule, its line in `schema.rs`. Check: scenarios of `config` and `local-api`, earlier records unchanged, a full record
-- [ ] 1.2 [L1] `nvs-map`: sector 30, format, states, store and removal, one flash call per step. Check: both partition tables, a smaller and a malformed one; power cut at each flash word and in each erase; data of another firmware; damaged byte; sectors 0 to 29 and 31 untouched
-- [ ] 1.3 [L1] Job in the MQTT slot, steps after the settings, new revision also after a failure, factory reset. Check: store and removal at once; reset and Off between two steps; write error
-- [ ] 1.4 Firmware: the job in the `config` task, the certificate given to the MQTT task. Check: both images link
-- [ ] 1.5 Review of the group. Check: no open finding
+- [x] 1.1 [L1] `config`: the option, default, password rule, its line in `schema.rs`. Check: scenarios of `config` and `local-api`, earlier records unchanged, a full record. Done 2027-01-01
+- [x] 1.2 [L1] `nvs-map`: sector 30, format, states, store and removal, one flash call per step. Check: both partition tables, a smaller and a malformed one; power cut at each flash word and in each erase; data of another firmware; damaged byte; sectors 0 to 29 and 31 untouched. Done 2027-01-01
+- [x] 1.3 [L1] Job in the MQTT slot, steps after the settings, new revision also after a failure, factory reset. Check: store and removal at once; reset and Off between two steps; write error. Done 2027-01-01
+- [ ] 1.4 Firmware: the job in the `config` task as `history_step` does, back to the records after each flash call; the longer body; the key checked before the configuration is locked; the HTTP heap floor; the certificate given to the MQTT task. Check: both images link; [L2] stored, replaced, removed, restart, factory reset, Off during a store
+- [ ] 1.5 Review of the group. Check: no open finding. Host part reviewed 2027-01-01 with group 2, code and safety: no high finding, corrected
 
 ## 2. API
 
-- [ ] 2.1 [L1] `tls` and `certificate_set` in the resource, certificate route and its body, session rule, three errors, `openapi.yaml`. Check: scenarios of `local-api` and `api-auth`; client gone in the middle of the body
-- [ ] 2.2 [L1] `tls-client`: whether a certificate has a key that Nova can use; `Trust` from a stored certificate. Check: scenarios of "Trust comes from…", including an exact match without the key and a version 1 certificate
-- [ ] 2.3 [L1] Waits of D6 in `api::mqtt::reconnect`. Check: each line of the table; the clock set during a wait; readings refused after a change of certificate
+- [x] 2.1 [L1] `tls` and `certificate_set` in the resource, certificate route and its body, session rule, three errors, `openapi.yaml`. Check: scenarios of `local-api` and `api-auth`; client gone in the middle of the body. Done 2027-01-01
+- [x] 2.2 [L1] `tls-client`: whether a certificate has a key that Nova can use; `Trust` from a stored certificate. Check: scenarios of "Trust comes from…", including an exact match without the key and a version 1 certificate. Done 2027-01-01
+- [x] 2.3 [L1] Waits of D6 in `api::mqtt::reconnect`. Check: each line of the table; the clock set during a wait; readings refused after a change of certificate. Done 2027-01-01
 
 ## 3. Firmware
 
