@@ -72,21 +72,27 @@ struct Ready { upload: Upload<'static>, live: Live, reserve: usize, resume: Resu
 /// PIN, hold, proof of the pause, MQTT's memory.
 async fn ready(api: Api, check: UploadCheck, admitted: Held<'static>) -> Result<Ready, ApiError>;
 
-struct Image { /* block, parser, progress, total, received, filled, offset */ }
+struct Image { /* block, size once known, parser, progress, received, filled, offset */ }
 impl Image {
-    fn room(&mut self) -> Result<&mut [u8], ApiError>;
+    fn new(ready: &Ready) -> Result<Image, ApiError>; // takes the work block
+    fn announce(&mut self, total: u32, ready: &Ready);
+    fn room(&mut self) -> Result<&mut [u8], ApiError>;   // upload
+    fn sector(&mut self) -> Result<&mut [u8], ApiError>; // download: headers and range
     /// Parser, identity before the first erase, sector to `config` once full.
     async fn got(&mut self, n: usize, ready: &Ready, asked: Option<&Version>) -> Result<(), ApiError>;
-    async fn switch(self, ready: Ready) -> Result<(Reply, Held), ApiError>;
+    fn written(self) -> Result<Written, ApiError>; // frees the block
 }
-// upload: total = Content-Length
+async fn switch(ready: Ready, written: Written, buf: &mut [u8]) -> Result<(Reply, Held), ApiError>;
+// upload: `announce(Content-Length)`, then
 while !image.complete() { let n = read(image.room()?).await?; image.got(n, ..).await?; }
-// download: `Memory::take`, then `Block::take`, in one step without a wait
-let first = ranges.get(0, block.sector_mut()).await?;
-let mut image = Image::new(&ready, block, upload.fits(first.total)?);
-image.got(first.len, ..).await?;
-while !image.complete() { let n = ranges.get(image.received, image.room()?).await?; image.got(n, ..).await?; }
-drop(ranges); // before the switch
+// download: `Memory::take`, then `Image::new`, in one step without a wait
+while !image.complete() {
+    // one connection: name, TCP, handshake, then ranges until it fails or the image is whole;
+    // the first range gives the size to `announce`
+    let ended = site.connection(&mut socket, records, &ready, &mut image).await;
+    tls::reset(socket).await;
+    // refused image: the end; lost connection: `Attempts::failed` says whether another one follows
+}
 ```
 
 - **Two boxed futures**, one per route: in a single one, every upload would pay for the connection's state.
@@ -97,7 +103,7 @@ drop(ranges); // before the switch
 |---|---|
 | The parser is given whole ranges only: a cut has nothing to undo | 2.4, 4.1 |
 | The socket ends first, then `Memory`, both before the switch and before MQTT's token. Otherwise MQTT would open a 13th socket, and the unit would reset (`m6-tls-client` A28) | 3.2, 4.1 |
-| The hold and MQTT's token drop last, on an error too: `ready` is declared before `ranges` and `image` | 3.3, 4.1 |
+| The hold and MQTT's token drop last, on an error too: `ready` is declared before `Memory` and `image` | 3.3, 4.1 |
 | Nothing is erased before the size, the chip, the project and the version are checked | 2.3, 4.1 |
 | The hold outlasts the download and the restart: about 380 s, against 400 s (D4b) | 2.4, 4.2 |
 | No opening starts while an Off waits to be stored, nor once a restart or a factory reset is asked | 2.4, 4.1 |
@@ -130,7 +136,7 @@ Accepted: status 206, `Content-Range` with the expected start and an unchanged t
 | Never | Certificate refused, answer other than the one expected |
 | After the first range | Name not found, connection or handshake that fails, cut, 10 s without a record, no memory for the handshake |
 
-Then Nova waits 2 s, and longer while the station has no address or while a change of the user is due or being stored (`user_write_due`, `OP_IN_FLIGHT`). None of this is an opening. It resolves the name again, connects, and asks for the same range. Three openings in a row without a range end the update, and so does a cut on the tenth in all: a site that closes after each range would otherwise cause hundreds of openings, each one delaying an Off (`m6-tls-client` D1b).
+Then Nova waits 2 s, and longer while the station has no address or while a change of the user is due or being stored (`user_write_due`, `OP_IN_FLIGHT`). None of this is an opening. **A change that is still to be stored after 10 s in a row ends the update with `busy`**, before the first range as after it: a write that keeps failing would otherwise keep the charge paused for the whole 300 s. Nova then resolves the name again, connects, and asks for the same range. Three openings in a row without a range end the update, and so does a cut on the tenth in all: a site that closes after each range would otherwise cause hundreds of openings, each one delaying an Off (`m6-tls-client` D1b).
 
 Bounds: 10 s for the name, for the connection and for a read, 5 s for a request to leave, the 15 s of the handshake, 300 s in all. The 300 s are real time from the moment the download could open its first connection, with the wait for an Off to be stored, the flash calls and every wait included: each wait of the network is cut at what is left of them. A flash call under way ends normally, and once the last byte is there the switch goes on.
 
@@ -163,7 +169,7 @@ The admission adds `Memory` to what an update needs. The box of the handshake, 1
 
 ### D5b. Stack
 
-`m6-tls-client` D5 gives 23,616 B of 24,576 B, with its test route in the place of the update. Added up again in 3.2, before any test on the emulator. To keep it: one function opens every connection, the first one and the next ones; the headers and the request are handled by plain functions, never inlined. If it passes the limit: one intermediate certificate for this use instead of two, which is enough for GitHub (22,128 B).
+`m6-tls-client` D5 gives 23,616 B of 24,576 B, with its test route in the place of the update. Added up again with the real download (2026-12-31): **23,408 B in the release image, 23,536 B in the test image**. The board read 544 B more than the sum with the test route (24,160 B), so about 23,950 B are expected from a release, to be read on the board in 6.1. To keep it: one function opens every connection, the first one and the next ones; the headers and the request are handled by plain functions, never inlined. If it passes the limit: one intermediate certificate for this use instead of two, which is enough for GitHub (22,128 B).
 
 ### D6. What makes an image trusted
 
@@ -177,7 +183,7 @@ The page could read the image from the same site (B2) and send it as a file: no 
 
 ### D8. The release image gets TLS
 
-`tls.rs` leaves `test-hooks`. The release limit becomes 1,572,864 B, the one already set for an image with TLS, and the limit without TLS goes away. The client takes static RAM (912 B in the test image, `m6-tls-client` A2, part of it for the test route), which the heap gives. About 36,000 B of flash are left for this change and `m6-mqtt-tls`.
+`tls.rs` leaves `test-hooks`. The release limit becomes 1,572,864 B, the one already set for an image with TLS, and the limit without TLS goes away. The client takes static RAM (912 B in the test image, `m6-tls-client` A2, part of it for the test route), which the heap gives. Measured after 3.3 (2026-12-31): 1,547,056 B, so **25,808 B are left** for the page of group 5 (3,072 B at most) and `m6-mqtt-tls`. The image of the ESP32-S3 is about 20,000 B larger; it only runs in the emulator, so its `release` takes the limit of the test images, 1,769,472 B.
 
 ### D9. Another site for the tests
 

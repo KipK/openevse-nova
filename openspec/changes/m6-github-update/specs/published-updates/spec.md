@@ -136,7 +136,7 @@ A failure before the first range is received SHALL end the update without anothe
 - **THEN** the update ends at once with the reason `tls_certificate`, without a switch
 
 ### Requirement: A cut resumes, within bounds
-After a connection lost past the first range, Nova SHALL connect again and go on from the first sector it has not received. Before each opening it SHALL wait at least 2 s, until the station has an address and no user change is due or being stored. The update SHALL end without a switch after 3 openings in a row without a sector, after 10 in all, or when bytes are missing 300 s after the download began. A connection without a whole record for 10 s SHALL count as lost.
+After a connection lost past the first range, Nova SHALL connect again and go on from the first sector it has not received. Before each opening it SHALL wait at least 2 s, until the station has an address. The update SHALL end without a switch after 3 openings in a row without a sector, after 10 in all, or when bytes are missing 300 s after the download began. A connection without a whole record for 10 s SHALL count as lost.
 
 #### Scenario: Short cut
 - **WHEN** the connection is lost once at 600,000 B of a 1,500,000 B image and the site answers again
@@ -157,6 +157,13 @@ After a connection lost past the first range, Nova SHALL connect again and go on
 #### Scenario: Internet lost
 - **WHEN** the connection is lost at 600,000 B and the site does not answer any more
 - **THEN** the update ends within 300 s of its beginning with 502 `download_failed`, the hold is released, and the running version goes on
+
+### Requirement: A download lets the user's changes be stored first
+Nova SHALL open no connection while a change of the user is due or being stored. A change still not stored after 10 s SHALL end the update with `busy`.
+
+#### Scenario: Setting that cannot be stored
+- **WHEN** a mode change of the user cannot be written, and a download is asked for
+- **THEN** the update ends with `busy` within 15 s of the end of MQTT's session, no connection is opened, and the hold is released
 
 ### Requirement: The download goes on without the page
 Once admitted, a download SHALL go on to its end whether or not the client that asked for it is still connected, and the restart SHALL follow the switch. A restart or a factory reset asked meanwhile SHALL end it with `busy`, before any new connection or range.

@@ -46,7 +46,7 @@ Done 2026-12-31: `api` and `config` 2,045 tests pass, reviewed (no high nor medi
 
 ## 6. Hardware, owner
 
-- [ ] 6.1 [L3] 4 MB dev board: a real version installed with the page open, then closed; network cut during the download. Check: time, lowest heap and result noted here
+- [ ] 6.1 [L3] 4 MB dev board: a real version installed with the page open, then closed; network cut during the download. Check: time, lowest heap, main stack (24,576 B at most, D5b) and result noted here
 - [ ] 6.2 [L3] Test charger: a real version installed with MQTT connected and two pages open. Check: result noted here
 
 ## 7. End

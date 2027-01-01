@@ -170,15 +170,12 @@ impl Memory {
     pub fn split(&mut self) -> (Tcp<'_>, Records<'_>);
 }
 /// The bus of the badge reader (below).
-struct Bus { wanted: Cell<bool>, held: Cell<Option<reader_bus::Held>> }
+struct Bus { store_wait: Cell<Duration>, wanted: Cell<bool>, held: Cell<Option<reader_bus::Held>> }
 pub struct Paced<'a, 's> { socket: &'a mut TcpSocket<'s>, bus: &'a Bus } // Read + Write
 
 pub struct Connection<'a, 's> {
     pub tls: TlsConnection<'a, Paced<'a, 's>>, // the caller's reads and writes, after `handshake`
     bus: &'a Bus,
-    pub signatures: u8,
-    pub box_bytes: usize,
-    pub free_in_handshake: usize,
 }
 /// On a socket that the caller has resolved and connected, 10 s each.
 pub fn connection<'a, 's>(socket: &'a mut TcpSocket<'s>, records: Records<'a>) -> Connection<'a, 's>;
@@ -203,10 +200,11 @@ pub const WRITE_MAX: Duration = Duration::from_secs(5); // the same, around each
 pub async fn reset(socket: TcpSocket<'_>);
 ```
 
-`Memory::wipe`, for the MQTT password, and the size of `Memory` as a constant come with their first use. A connection is a structure and not only the library's type: the handshake needs the reader's bus, which the library hides.
+`Memory::wipe`, for the MQTT password, comes with its first use. The number of signatures, the size of the box and the free heap during a handshake are notes of the test images. A connection is a structure and not only the library's type: the handshake needs the reader's bus, which the library hides.
 
 - **Time limits** are Embassy timers: those of the network stack stop with the link (A33). A call that runs out of time is dropped, and the connection is then over.
 - **Reader** (A27): the computations of a handshake follow the bytes received. The bus is held from those bytes to the next wait on the network, and **never during a wait on the network, the ACK of our own messages included**: `Paced` frees it before each read, write and flush, and takes it when a read brings bytes. `handshake` takes it before the first message. When it frees it, `Paced` lets the other tasks run **twice**: the executor starts with the task woken last, and after a single pause the handshake could take the bus back before the reader. A wait for the bus that runs out (250 ms, as elsewhere) is the last of that handshake, which goes on without it: a stalled reader would else cost 250 ms at each record. After the handshake `Paced` leaves the bus alone, or each sector written would wait for it.
+- **Store of the user** (D1b): when bytes have arrived, and before it takes the bus, `Paced` waits until no change is due, no command is under way and no store runs, 2,000 ms in all for one handshake.
 - **No TLS close**: neither use needs one. MQTT has sent its DISCONNECT, the update has its whole answer; the socket is then aborted.
 - **Log**: the reason of a refusal is written as a fixed text, not with `{:?}`, whose names would go to the static RAM.
 
