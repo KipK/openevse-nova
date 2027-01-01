@@ -73,4 +73,3 @@ If the page says that the badge settings are damaged, press **Turn protection of
 
 - **A badge can be copied.** It keeps a passer-by from using your charger, but it is not a high-security lock.
 - Nova never shows or sends the number of a badge. Names appear only on the **Access** page.
-- **An older firmware may ignore badges.** If you [install one](installation.md#go-back-to-an-older-firmware), then check who can charge.

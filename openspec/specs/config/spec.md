@@ -635,7 +635,7 @@ When an image writes a record that holds options it does not know, it SHALL writ
 - **THEN** the new limit applies, and the option has its default
 
 ### Requirement: Safety settings are never optional entries
-An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. Three MAY be entries: the list of open pages, whose loss closes all but Schedule; a comfort limit on a session, with whether it was reached; the random start window, whose loss starts a charge at the planned time. An image SHALL find a record of a format version above its own unreadable.
+An optional entry SHALL never carry, lower, or change the meaning of: Off, the installer maximum, the phase count, a load shedding limit, fallback or input (topic, unit, sign), a permission gate, or access. Exceptions: "Settings that may be optional entries". An image SHALL find a record of a format version above its own unreadable.
 
 #### Scenario: Installer record of a newer format
 - **WHEN** an image reads an installer record of a format version above its own
@@ -947,3 +947,75 @@ Only a verifier SHALL be persisted in a separate record. An absent, corrupt, reg
 #### Scenario: Unconfirmed image
 - **WHEN** the running update has yet to be confirmed
 - **THEN** source edits and token mutations are refused as `image_not_confirmed` and no new record kind, version or tombstone is introduced before possible rollback
+
+### Requirement: The overrun signal is stored with the measurement sources
+The topic of the overrun signal, its HTTP selection and the overrun delay SHALL be stored in the MQTT record, in a fixed part of a new version, so that the delay is never kept without the source. The defaults SHALL be no source and 15 s. The delay SHALL be 10 to 60 s, and the topic SHALL follow the rules of the measurement topics. A topic and the HTTP selection SHALL never both be set. A record without them SHALL read with the defaults, and the update SHALL write no record.
+
+#### Scenario: Update of an existing unit
+- **WHEN** a unit with eight measurement topics and connection settings stored is updated
+- **THEN** every setting is unchanged, the overrun signal has no source, the delay is 15 s and no record is written
+
+#### Scenario: Signal stored
+- **WHEN** the installer stores a signal topic and a delay of 20 s, then Nova restarts
+- **THEN** both are read back, and every other topic and connection setting is unchanged
+
+#### Scenario: Signal never set
+- **WHEN** the installer stores the measurements with no signal source and a delay of 15 s
+- **THEN** the record keeps the format that it has without this input
+
+#### Scenario: Power cut during the store
+- **WHEN** power is lost while the signal topic is being stored
+- **THEN** after the restart the old or the new settings are read whole
+
+#### Scenario: Before the image mark
+- **WHEN** a signal source is submitted before the running image is marked valid
+- **THEN** it is refused as image not confirmed and nothing is stored
+
+#### Scenario: Topic and HTTP both chosen
+- **WHEN** the installer submits a signal topic and `grid_overrun` in the HTTP inputs, or a stored record holds both
+- **THEN** the submission is refused naming `http_inputs` and nothing is stored, and the record is treated like any other MQTT record that breaks a rule
+
+### Requirement: Settings that may be optional entries
+Only these five settings close to a permission SHALL be entries: the list of open pages, whose loss closes all but Schedule; a comfort limit on a session, with whether it was reached; the random start window, whose loss starts a charge at the planned time; the manual start option, whose loss gives back the automatic start; the start given to a car, whose loss makes it wait.
+
+#### Scenario: Start dropped by an older image
+- **WHEN** an older image writes the user record during a started charge, and the new image is installed again
+- **THEN** with the option on, the car waits for a new start
+
+### Requirement: The manual start option is kept
+The option of `manual-start` SHALL be an optional entry of the system record, off by default and with an unreadable record, kept across restarts and cleared by a factory reset.
+
+#### Scenario: Record of an earlier image
+- **WHEN** Nova starts with a system record written before this option existed
+- **THEN** the option is off, the other settings are as stored, and nothing is written at start
+
+### Requirement: The start of a charge is stored at once
+Whether a car seen connected was started SHALL be an optional entry of the user record, "no" when absent. A change of it SHALL be stored at once, without the delay of a limit or the minimum time between changes of mode, and a planned restart SHALL wait for that write as for a change of mode. It SHALL never delay or prevent a change to mode Off. Nova SHALL write nothing for it while it does not change.
+
+#### Scenario: Power cut after a start
+- **WHEN** a start is accepted for a car seen connected and the power is cut 2000 ms later, with storage working
+- **THEN** the stored record says that the car was started
+
+#### Scenario: Restart right after a start
+- **WHEN** a start is accepted with the minimum off time passed, and a planned restart follows 100 ms later
+- **THEN** the restart waits for the write, and the charge goes on after it
+
+#### Scenario: Start right after a change of mode
+- **WHEN** mode Normal was stored 2000 ms ago and a start is accepted
+- **THEN** the start is stored within 1000 ms, with storage working
+
+#### Scenario: No car seen yet
+- **WHEN** a start is accepted while the presence is unknown
+- **THEN** nothing is written for it before a car is seen
+
+#### Scenario: Write failure
+- **WHEN** the write of a start fails
+- **THEN** the charge goes on, the warning "settings not saved" is exposed, and the write is tried again at least every 1000 ms
+
+#### Scenario: Off right after a start
+- **WHEN** mode Off follows a start by 100 ms, with at least the 24 hot read cache lines available to storage
+- **THEN** mode Off is stored within 1000 ms
+
+#### Scenario: Unreadable user record
+- **WHEN** the user record is unreadable at start
+- **THEN** Nova is in mode Off and no start is in force

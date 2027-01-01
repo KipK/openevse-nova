@@ -105,7 +105,7 @@ Some chargers have a colour light on their Wi-Fi board; others have none. The co
 | **Green** | no car plugged in |
 | **Yellow** | car plugged in, not charging |
 | **Teal** (blue-green) | charging |
-| **Violet** | paused or **Off** |
+| **Violet** | paused, **Off**, or waiting for your go-ahead: badge, **Start**, schedule. With or without a car |
 | **Red** | fault: see [troubleshooting](troubleshooting.md#if-something-is-wrong) |
 | **White** | state not known yet, for example just after start-up, or contact lost inside the charger |
 
@@ -157,6 +157,8 @@ The **History** tab lists your last 50 charges, the newest first: when you plugg
     5/4/27, 1:30 AM    12.4 kWh    2:05:10
 
 On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2 hours and 5 minutes of charging.
+
+![The History tab: one line per charge, with the date, the energy and the time](../images/en/history.png)
 
 - **Charges under 0.1 kWh are not kept**, so that a faulty plug that connects and disconnects does not fill the list.
 - **Unknown date**: Nova never learned the time before the charge ended, for example because your router stayed off after a power cut. The charge in progress during the update that brought History has no date either.

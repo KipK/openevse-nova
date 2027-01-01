@@ -105,7 +105,7 @@ Certaines bornes ont un voyant couleur sur leur carte Wi-Fi ; d’autres n’en 
 | **Vert** | aucune voiture branchée |
 | **Jaune** | voiture branchée, pas en charge |
 | **Bleu-vert** | en charge |
-| **Violet** | en pause ou sur **Arrêt** |
+| **Violet** | en pause, sur **Arrêt**, ou en attente de votre accord : badge, **Démarrer**, horaire. Voiture branchée ou non |
 | **Rouge** | défaut : voyez le [dépannage](troubleshooting.md#en-cas-de-problème) |
 | **Blanc** | état pas encore connu, par exemple juste après le démarrage, ou contact perdu à l’intérieur de la borne |
 
@@ -157,6 +157,8 @@ L’onglet **Historique** liste vos 50 dernières charges, la plus récente en p
     04/05/2027 01:30    12,4 kWh    2:05:10
 
 Le 4 mai 2027 à 1 h 30 du matin, vous avez branché ; la voiture a pris 12,4 kWh en 2 heures et 5 minutes de charge.
+
+![L’onglet Historique : une ligne par charge, avec la date, l’énergie et la durée](../images/fr/history.png)
 
 - **Les charges de moins de 0,1 kWh ne sont pas gardées**, pour qu’une prise défaillante qui se connecte et se déconnecte ne remplisse pas la liste.
 - **Date inconnue** : Nova n’a pas connu l’heure avant la fin de la charge, par exemple parce que votre box est restée éteinte après une coupure de courant. La charge en cours pendant la mise à jour qui a apporté l’historique n’a pas de date non plus.

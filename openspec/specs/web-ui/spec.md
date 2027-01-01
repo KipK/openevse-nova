@@ -161,7 +161,7 @@ The UI SHALL always show the persistent mode separately from the charger status.
 - **THEN** the mode selector shows Normal and the status shows the fault with its code
 
 ### Requirement: The binding constraint leads, the details list every cap
-The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage and power, the session energy, the session charge time and vehicle presence, each measurement with its age when stale.
+The banner SHALL show the binding constraint first and at most one item plus a count of others. The details view SHALL list every cap of `limits.caps` with its value, the closed gates, the chosen limit, the allowed maximum, the measured current, voltage and power, the session energy and the session charge time, each measurement with its age when stale.
 
 #### Scenario: Cable limit below the user limit
 - **WHEN** `binding` is `cable` at 13000 mA and the user limit is 16000 mA
@@ -215,7 +215,7 @@ The limit control SHALL edit a draft in whole amperes from 6 A to the installer 
 - **THEN** the temporary option is disabled with an explanation
 
 ### Requirement: The main action matches the situation
-The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" during a user pause, "Resume without limit" when the session limit is reached without such a pause, whatever else is awaited, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing, never a clickable placeholder.
+The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova requests charging with a vehicle connected, "Start without badge" while one awaits a badge with remote start on, "Resume" during a user pause, "Resume without limit" when the session limit is reached without such a pause, whatever else waits, "Start" awaiting a manual start, a countdown with "Stay paused" during an automatic resume, "Stay paused" while waiting for sun or a slot, else nothing: no clickable placeholder.
 
 #### Scenario: Automatic resume pending
 - **WHEN** `paused_by` is `min_off_time` with `resume_in_ms: 42000`
@@ -248,6 +248,10 @@ The main button SHALL offer "Switch back to Normal" in Off, "Pause" while Nova r
 #### Scenario: Badge required
 - **WHEN** a connected car waits for a badge in mode Normal
 - **THEN** "Start without badge" is offered with remote start on, and no start is offered with it off
+
+#### Scenario: Waiting for a start
+- **WHEN** a connected car waits by `manual-start` in mode Normal, with or without room left by load shedding
+- **THEN** "Start" is offered and sends the resume command; with any further gate closed no action is offered
 
 ### Requirement: Durations use one format
 Every duration SHALL be shown as `m:ss` below one hour and `h:mm:ss` from one hour, in every screen and language, except the time of a session limit, its used part and its rest, the duration chosen for a limit or a Boost, and the time left of a Boost: they SHALL be shown in hours and minutes, as "45 min", "2 h" or "1 h 10".
@@ -717,23 +721,31 @@ The Load shedding section SHALL show the shedding state, the cap, each input it 
 - **THEN** the page says that Nova is waiting for a second meter reading before charging resumes
 
 ### Requirement: The Charge screen names load shedding
-When load shedding binds or pauses the charge, the banner SHALL name load shedding and, in fallback, the reason in plain words, instead of "below minimum current", and the details view SHALL list the load shedding cap.
+When load shedding binds or pauses the charge, the banner SHALL name load shedding and, in fallback or for the overrun signal, the reason in plain words, instead of "below minimum current", and the details view SHALL list the load shedding cap.
 
 #### Scenario: Limited by shedding
-- **WHEN** `binding` is `load_shedding` at 11000 mA
+- **WHEN** `binding` is `load_shedding` at 11000 mA and `shedding.reason` is null
 - **THEN** the banner says the current is reduced to protect the house supply, and the details list load shedding 11 A
 
 #### Scenario: Paused for lack of room
-- **WHEN** `binding` is `load_shedding` at 4000 mA and `shedding.state` is `active`
+- **WHEN** `binding` is `load_shedding` at 4000 mA, `shedding.state` is `active` and `shedding.reason` is null
 - **THEN** the banner says charging is paused because the house uses too much, and that it resumes by itself
 
 #### Scenario: Paused in the 6 A fallback
-- **WHEN** `shedding.fallback` is `min` and `binding` is `load_shedding` below 6000 mA
+- **WHEN** `shedding.fallback` is `min`, `binding` is `load_shedding` below 6000 mA and `shedding.reason` is not `overrun_signal`
 - **THEN** the banner says that the last meter values left no room for the car and that charging waits for new ones
 
 #### Scenario: Paused by the fallback
 - **WHEN** `binding` is `load_shedding` at 0 mA and `shedding.reason` is `input_stale`
 - **THEN** the banner says charging is paused because the meter has not sent a recent value
+
+#### Scenario: Reduced or paused by the overrun signal
+- **WHEN** `binding` is `load_shedding`, `shedding.reason` is `overrun_signal`, and the cap is 6000 mA, then 0 mA, in `active` or in the fallback `min`, and nothing else holds the charge
+- **THEN** the banner names the limit exceeded signal, with the current for the first, and says for the second that charging is paused and resumes by itself
+
+#### Scenario: Paused by the overrun signal before a start
+- **WHEN** the overrun signal pauses the charge and `closed_gates` holds `manual_start`
+- **THEN** the banner names the limit exceeded signal and promises no resume, and Start is offered
 
 ### Requirement: Shedding texts are written for non-technical users
 Every shedding text of the UI SHALL use everyday words, at most two short sentences per help line, and no protocol term (no "retained", "payload", "topic rev", "N1"), in English and French.
@@ -2316,7 +2328,7 @@ While the schedule is on, the Schedule section SHALL offer the random start wind
 - **THEN** the document sent has `random_start_min` 0
 
 ### Requirement: Light settings
-The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that this time also applies to a screen written by Nova, that the light goes to rest after it and comes back on a change or a fault, and that only chargers with a colour light on their Wi-Fi board have one. A save SHALL NOT ask for a restart.
+The page Light and screen, « Voyant et écran » in French, SHALL offer the brightness and the brightness at rest in %, and the time without a change before rest in whole minutes, each with a slider. It SHALL say that this time also applies to a screen written by Nova, and that the light goes to rest after it and comes back on a change or a fault. A save SHALL NOT ask for a restart.
 
 #### Scenario: Light off at rest
 - **WHEN** the user sets the brightness at rest to 0 %
@@ -2473,7 +2485,7 @@ Charge SHALL explain a badge wait, unknown badge or access error in both languag
 - **THEN** the action makes both consequences clear before the user presses it
 
 ### Requirement: Wake options on the Vehicle page
-The Vehicle page SHALL offer both options, each as one switch with a short text: the first may help a vehicle that does not start after a pause; the second charges for 30 s at plug-in, also without sun or outside the slots. No text SHALL promise that a vehicle will wake. The switches SHALL NOT depend on MQTT.
+The Vehicle page SHALL offer the two wake options and the option of `manual-start`, each as one switch with a short text: the first may help a vehicle that does not start after a pause; the second charges for 30 s at plug-in, also without sun or outside the slots; the third makes the car wait for Start in mode Normal. No text SHALL promise that a vehicle will wake. The switches SHALL NOT depend on MQTT.
 
 #### Scenario: Turned on
 - **WHEN** the installer turns a switch on and saves
@@ -2481,7 +2493,7 @@ The Vehicle page SHALL offer both options, each as one switch with a short text:
 
 #### Scenario: MQTT not set
 - **WHEN** MQTT is not set
-- **THEN** both switches can still be changed and saved
+- **THEN** the switches can still be changed and saved
 
 ### Requirement: The Charge screen tells about the wake
 The Charge screen SHALL say that Nova is waking the vehicle while `vehicle_wake` is `waking`, and for `no_answer` that the vehicle asks for no current: it may be full, wait for its own timer, or be asleep. For `short` it SHALL say that a short charge at 8 A runs, in place of what limits the current, and show the permitted current as the allowed maximum.
@@ -2680,3 +2692,77 @@ In the details the controller communication SHALL read "OK" while it limits noth
 #### Scenario: Cable not read
 - **WHEN** `cable_at_least_ma` is absent and `caps.cable` is null
 - **THEN** the details show "—" for the cable
+
+### Requirement: The Measurements page sets the overrun signal
+The Measurements section SHALL offer a row "Limit exceeded signal" with its source, its latest value as Yes or No with its age, that it is optional and can only lower the current, and what the chosen source must send: ON or OFF over MQTT, true, false or null over HTTP. While the row has a source, it SHALL offer the overrun delay from 10 to 60 s with a slider, and say that charging drops to 6 A after it, and pauses without recent meter values.
+
+#### Scenario: No signal
+- **WHEN** no signal source is stored
+- **THEN** the row is folded with the other optional measurements, and no delay is shown
+
+#### Scenario: Signal chosen
+- **WHEN** the installer chooses a source for the signal
+- **THEN** the delay is shown at 15 s, and one save stores the source and the delay with the other measurements
+
+#### Scenario: Signal over HTTP
+- **WHEN** the installer chooses HTTP for the signal
+- **THEN** the row shows the address, the field `grid_overrun` and the values true, false and null
+
+#### Scenario: Signal stuck
+- **WHEN** the last message said on 14 minutes ago
+- **THEN** the row says Yes (Oui in French), 14 minutes ago
+
+#### Scenario: Payload not understood
+- **WHEN** the latest reading of the signal is the error `not_a_number`
+- **THEN** the row says that the value cannot be read, and speaks of no number
+
+### Requirement: Help of the overrun signal
+The help of the overrun signal SHALL say in English and French how to choose the delay, that a charge at 6 A pauses only without recent meter values, and then until the signal ends, that the limit of the signal and the limit set in Nova should be the same, and that the signal is sent with every meter message, on and off alike, never by a timer that repeats the last state.
+
+#### Scenario: Help opened
+- **WHEN** the installer opens the "?" of the row
+- **THEN** each of these four points is in the text, in the language of the page
+
+### Requirement: The Load shedding section names the overrun signal
+While the state gives the reason `overrun_signal`, the Load shedding section SHALL name the limit exceeded signal as the cause, in place of the state of the meter values, beside the cap in force and, during a pause that nothing else holds, say that charging resumes by itself.
+
+#### Scenario: Charge held at 6 A
+- **WHEN** `shedding.state` is `active`, `shedding.reason` is `overrun_signal` and the shedding cap is 6000 mA
+- **THEN** the section names the limit exceeded signal and shows 6 A
+
+#### Scenario: Paused by the signal without meter values
+- **WHEN** `shedding.state` is `fallback`, `shedding.fallback` is `min`, `shedding.reason` is `overrun_signal` and the shedding cap is 0 mA
+- **THEN** the section names the limit exceeded signal as the cause, says that charging resumes by itself, and does not say that it waits for new meter values
+
+### Requirement: The status block says whether the vehicle is plugged in
+With a live state and a known vehicle presence, the status block SHALL say "Plugged in" or "Unplugged" in a badge, in every mode and status, except where its title already says it. An unknown presence SHALL show nothing.
+
+#### Scenario: Vehicle shown in every state
+- **WHEN** a charge runs, is paused, has reached its limit or is stopped by mode Off, with the vehicle connected
+- **THEN** the status block says "Plugged in"
+
+#### Scenario: Unknown presence
+- **WHEN** `vehicle_connected` is null, or the controller link is down
+- **THEN** there is no badge
+
+### Requirement: The wait for a start is not a fault
+While a car waits by `manual-start` the Charge screen SHALL say in both languages that charging starts with Start. It SHALL NOT count this wait among the other items, nor colour the state as a problem.
+
+#### Scenario: Plain wait
+- **WHEN** a car waits by `manual-start` and nothing else is closed
+- **THEN** the screen shows that sentence, no "other items" and no warning colour
+
+### Requirement: No start is offered without a car
+While `closed_gates` holds `manual_start` and `vehicle_connected` is false, the Charge screen SHALL offer neither "Start" nor "Resume", with or without a user pause or a reached limit. An unknown presence (null) SHALL NOT remove them.
+
+#### Scenario: No car to start
+- **WHEN** `closed_gates` holds `manual_start` and `vehicle_connected` is false
+- **THEN** no action is offered, and the screen says that charging starts with Start
+
+#### Scenario: Paused without a car
+- **WHEN** the same holds during a user pause
+- **THEN** "Resume" is not offered
+
+#### Scenario: Presence unknown
+- **WHEN** `closed_gates` holds only `manual_start` and `vehicle_connected` is null
+- **THEN** "Start" is offered

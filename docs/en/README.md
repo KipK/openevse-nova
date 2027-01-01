@@ -17,8 +17,9 @@ Check your car’s charging progress and choose when to charge from your phone o
 
 Anyone on your Wi-Fi can start or stop charging and change the schedule. To start, you can [require a badge](badges.md). The other settings need the installer password, unless you [open a page](installation.md#choose-which-pages-ask-for-the-password).
 
-## Set up a charger that already has Nova
+## Install and set up Nova
 
+- **[Switch to Nova from the original firmware](switch-to-nova.md)**
 - [First setup, Wi-Fi and updates](installation.md)
 - [Maximum currents, safety checks and calibration](charger-settings.md) (installer)
 - [Connect your electricity meter and home automation](home-meter.md)

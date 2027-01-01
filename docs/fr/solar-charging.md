@@ -24,6 +24,8 @@ Votre installation peut aussi [autoriser un complément du réseau](#puissance-r
 
 ## Les messages de l’écran Charge
 
+![L’écran Charge en mode Solaire : 2,5 kW, suit le soleil jusqu’à 11 A](../images/fr/solar.png)
+
 | Ce que vous voyez | Signification |
 |---|---|
 | `Suit le soleil : jusqu’à …` | La voiture charge avec le surplus |
@@ -124,5 +126,3 @@ Après avoir désactivé la charge solaire, vérifiez sur l’écran **Charge** 
 - **Valeur du compteur trop ancienne après (secondes)** est partagé avec le délestage. Plus la durée est longue, plus le délestage réagit tard quand le compteur s’arrête.
 - **Votre compteur** doit envoyer ses valeurs actuelles à intervalle fixe. Une moyenne sur une minute convient. Une moyenne sur deux minutes ou plus ne convient pas.
 - **W ou VA** : Nova compte 1 VA pour 1 W. Si vous avez un compteur en W, préférez-le.
-
-**Revenir à un firmware plus ancien ?** La charge solaire demande d’abord quelques étapes : voyez [Revenir à un firmware plus ancien](installation.md#revenir-à-un-firmware-plus-ancien).

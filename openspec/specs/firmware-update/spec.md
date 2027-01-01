@@ -423,7 +423,7 @@ While the charging core offers its pause for a hand-over (`charge-control`, "Nov
 
 #### Scenario: Crash during an upload
 - **WHEN** the firmware panics during a held upload while the controller sleeps only because of the update gate, confirmed by a reading, and `otadata` is not yet written
-- **THEN** the next boot finds a valid note, reports "paused by Nova", and sends one `$FE` after the minimum off time and the dwell
+- **THEN** the next boot finds a valid note, reports "paused by Nova", or "disconnected" without a vehicle, and sends one `$FE` after the minimum off time and the dwell
 
 #### Scenario: Button not owned at the restart
 - **WHEN** a held Nova upload completes while the controller sleeps for the update gate only, and the controller has a button that Nova does not own
@@ -488,7 +488,7 @@ At every boot the firmware SHALL read the hand-over note and the reset cause and
 
 #### Scenario: Power-on
 - **WHEN** the unit is powered on
-- **THEN** the note reads as zero and no hand-over applies
+- **THEN** the note reads as zero and no hand-over by the note applies; for a started charge see `manual-start`, "A dip that restarts only Nova does not hold a started charge"
 
 #### Scenario: Note used by one boot only
 - **WHEN** a boot found a valid note and the unit resets again before a new one was set
@@ -504,7 +504,7 @@ At every boot the firmware SHALL read the hand-over note and the reset cause and
 
 #### Scenario: Another reset cause
 - **WHEN** the reset cause is neither 3 nor 7, and the words still hold a correct note
-- **THEN** the note is not accepted, and a sleeping controller is "paused by Nova (user pause)"
+- **THEN** the note is not accepted, and a sleeping controller is "paused by Nova (user pause)", except for a started charge after cause 1 or 15 (`manual-start`)
 
 ### Requirement: A restart into a new image during a charge behaves as the installer restart
 When a Nova update switches while the controller charges (an upload accepted with the link down, whose hold could not act), the restart that follows SHALL behave as the installer restart does.

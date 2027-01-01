@@ -297,7 +297,7 @@ With an installer session, Nova SHALL restart on POST /api/v1/installer/restart.
 - **THEN** the response is 503 "pause_not_confirmed" and nothing is erased
 
 ### Requirement: State reports vehicle presence
-The state SHALL include `vehicle_connected`: true when a fresh controller reading shows state B or C, or the EV-connected flag in state A or sleeping; false when a fresh reading shows state A or sleeping without that flag; null otherwise, including while the link is not up, the reading is stale, or Nova's charger snapshot is older than its maximum age.
+The state SHALL include `vehicle_connected`: true when a fresh controller reading shows state B or C, or the EV-connected flag in state A or sleeping; false when a fresh reading shows state A or sleeping without that flag; null otherwise, including while the link is not up, the reading is stale, or Nova's charger snapshot is older than its maximum age. With the option of `manual-start` on and no badge required, it SHALL be null instead of false under the boot lock.
 
 #### Scenario: Paused with a vehicle plugged
 - **WHEN** the controller sleeps with the EV-connected flag set on a fresh reading
@@ -310,6 +310,14 @@ The state SHALL include `vehicle_connected`: true when a fresh controller readin
 #### Scenario: Nova stalled
 - **WHEN** the charger snapshot is older than its maximum age while the last snapshot showed a vehicle and `link: up`
 - **THEN** `vehicle_connected` is null and `current_ma` and `power_w` are marked stale
+
+#### Scenario: Asleep under the boot lock
+- **WHEN** a fresh reading shows the controller asleep with its boot lock (0x4000) and no EV-connected flag, the option of `manual-start` being on and no badge required
+- **THEN** `vehicle_connected` is null, because the controller does not read the pilot
+
+#### Scenario: Under the boot lock without the option
+- **WHEN** the same reading comes with the option off
+- **THEN** `vehicle_connected` is false, MQTT publishes `OFF` and the page shows an unplugged charger, as before this option
 
 ### Requirement: State lists every current cap
 The state SHALL include `limits.caps` with one member per cap source (`comms_loss`, `cable`, `controller_max`, `installer`, `user`, `load_shedding`, `solar`), each the mA that entered the minimum, stale-safe values included, or null when not active. The minimum of the non-null members SHALL equal `permitted_ma`, except while `vehicle_wake` is `short`: `permitted_ma` is then the lower of it and 8000, and `binding` still names the lowest cap.
@@ -622,7 +630,7 @@ With an installer session, `GET /api/v1/installer/shedding` SHALL return the sto
 - **THEN** the request is refused like the other installer routes
 
 ### Requirement: State reports load shedding
-The state SHALL include `shedding`: `state` (`off`, `active`, `fallback`), the `fallback` in force or null, the `reason` (`no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable`, or null), the effective `power_limit_w` or null, and per input needed its `status` (`missing`, `waiting`, `live`, `stale`, `error`), `value_milli`, `age_ms`, and `retained` true when a retained value lowers the cap. The cap SHALL be in `limits.caps` only.
+The state SHALL include `shedding`: `state` (`off`, `active`, `fallback`), the `fallback` in force or null, the `reason` (`no_source`, `input_missing`, `input_stale`, `input_error`, `waiting_readings`, `settings_unreadable`, `overrun_signal`, or null), the effective `power_limit_w` or null, and per input needed its `status` (`missing`, `waiting`, `live`, `stale`, `error`), `value_milli`, `age_ms`, and `retained` true when a retained value lowers the cap. The cap SHALL be in `limits.caps` only.
 
 #### Scenario: Active with a live meter
 - **WHEN** shedding is enabled with a power limit, grid power is live at 3000 W received 2000 ms ago, and the cap is 25000 mA
@@ -639,6 +647,22 @@ The state SHALL include `shedding`: `state` (`off`, `active`, `fallback`), the `
 #### Scenario: Contract carries the new names
 - **WHEN** the host test suite renders a state with shedding in fallback and binding
 - **THEN** it validates against `api/openapi.yaml` without a change of `api_version`
+
+#### Scenario: Overrun signal on
+- **WHEN** shedding is enabled, every needed input is live and the overrun signal is on
+- **THEN** `shedding.state` is `active` and `reason` is `overrun_signal`, over HTTP, in the event stream and on the MQTT topic `shedding_reason`
+
+#### Scenario: Wait after a pause by the overrun signal
+- **WHEN** every needed input is live and the signal that paused the charge has gone off less than the rise filter time ago
+- **THEN** `shedding.state` is `active`, `reason` is still `overrun_signal`, and it is null once the wait is over
+
+#### Scenario: Overrun signal during a fallback
+- **WHEN** the grid power input is stale, the fallback is `min` and the overrun signal is on
+- **THEN** `shedding.state` is `fallback`, and `reason` is `input_stale` while the signal does not put the cap below the fallback, then `overrun_signal` from the pause until the signal's pause ends
+
+#### Scenario: Overrun signal during the fallback stop
+- **WHEN** the grid power input is stale, the fallback is `stop` and the overrun signal is on
+- **THEN** `reason` is `input_stale`, because the fallback already pauses the charge
 
 ### Requirement: Installer measurements resource reports topics and readings
 With an installer session, `GET /api/v1/installer/measurements` SHALL return `http_inputs`, the topic of each measurement (empty when not set), `use_retained`, `mqtt_state` (the connection state of the MQTT resource) and, in `readings`, per measurement the latest reading (`value_milli` or `error`, with `age_ms` and `retained`), or null when nothing arrived since the start or the last change of the MQTT settings. Without an installer session the request SHALL be refused.
@@ -1271,10 +1295,10 @@ Under `/api/v1/installer/rfid`, POST to `/scan` with a name SHALL start one wait
 - **THEN** the response is 200 and state shows `granted` without identifying anyone
 
 ### Requirement: Wake options in the API
-`GET` and `PUT /api/v1/installer/wake` SHALL read and store `wake_vehicle` and `short_charge`, true or false, both required, and answer the document as stored. The route SHALL belong to the page Vehicle. A change SHALL increase `installer.system_rev`, and no stream message SHALL carry the options.
+`GET` and `PUT /api/v1/installer/wake` SHALL read and store `wake_vehicle`, `short_charge` and `manual_start` (option of `manual-start`), true or false, all required, and answer the document as stored. The route SHALL belong to the page Vehicle. A change SHALL increase `installer.system_rev`, and no stream message SHALL carry the options.
 
 #### Scenario: Stored
-- **WHEN** an installer session puts {"wake_vehicle": true, "short_charge": false}
+- **WHEN** an installer session puts {"wake_vehicle": true, "short_charge": false, "manual_start": false}
 - **THEN** the response is 200 with the same document, it applies without a restart of Nova, and every stream client receives a higher `installer.system_rev`
 
 #### Scenario: Page protected
@@ -1284,6 +1308,10 @@ Under `/api/v1/installer/rfid`, POST to `/scan` with a name SHALL start one wait
 #### Scenario: Write failed
 - **WHEN** the write fails
 - **THEN** the response is 503 "storage_error" and the options before stay in force
+
+#### Scenario: Field missing
+- **WHEN** an installer session puts {"wake_vehicle": true, "short_charge": false}
+- **THEN** the response is 400 "invalid_body" and nothing changes
 
 ### Requirement: The state carries the wake
 The state of the charger and its stream SHALL carry `vehicle_wake`: null, `waking` while a try runs, `no_answer` after the last one failed, or `short` during the short charge at plug-in and its delay before the start, while no pause, stop or gate holds it.
@@ -1366,3 +1394,37 @@ While a vehicle is connected, the controller reads the cable and the cable lower
 #### Scenario: Cable not read
 - **WHEN** the cable detection is off
 - **THEN** `cable_at_least_ma` is absent
+
+### Requirement: Measurements resource carries the overrun signal
+The installer measurements resource SHALL have `grid_overrun_topic`, `grid_overrun_delay_s` and the reading `grid_overrun`, by the rules of the other topics and readings, with `value_milli` 1000 for on and 0 for off. `http_inputs` SHALL accept `grid_overrun`, listed last. A PUT without one of the two fields SHALL keep the stored value; an empty topic SHALL clear it. A delay below 10 or above 60 SHALL be refused with 422 naming the field and its bounds.
+
+#### Scenario: Client that does not know them
+- **WHEN** a signal topic and a delay of 20 s are stored and an installer session PUTs measurements without these fields
+- **THEN** both are kept
+
+#### Scenario: Signal over HTTP
+- **WHEN** an installer session PUTs `http_inputs` with `grid_overrun` and an empty `grid_overrun_topic`
+- **THEN** the resource lists `grid_overrun` in `http_inputs`, and a report can set it
+
+#### Scenario: Delay out of range
+- **WHEN** an installer session PUTs `grid_overrun_delay_s` 9 or 61
+- **THEN** the answer is 422 `invalid_field` naming `grid_overrun_delay_s` with 10 and 60, and nothing is stored
+
+#### Scenario: Nine topics
+- **WHEN** nine topics of 52 characters are stored beside short connection texts
+- **THEN** the PUT body and the resource fit their buffers, and the widest state document is not longer than before this input
+
+### Requirement: The API names the wait for a start
+While a car waits by `manual-start`, `closed_gates` SHALL include `manual_start` and `paused_by` SHALL be `gate`. `POST /api/v1/commands/resume` SHALL be the start; when it is refused because the car is known absent, the 409 "gate_closed" SHALL name `manual_start`. The state document SHALL fit its buffer with every set of gates that can be closed together.
+
+#### Scenario: Start over HTTP
+- **WHEN** a car is connected, only `manual_start` is closed, and a client posts a resume
+- **THEN** the command is accepted and a later state no longer lists `manual_start`
+
+#### Scenario: No car
+- **WHEN** no car is connected, its absence is known and a client posts a resume
+- **THEN** the response is 409 "gate_closed" with `gates: ["manual_start"]`, and a car plugged in later waits
+
+#### Scenario: Widest state
+- **WHEN** every value is at its longest and every gate that can be closed with `manual_start` is closed
+- **THEN** the document is no longer than the widest one without it

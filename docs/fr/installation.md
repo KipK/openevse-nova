@@ -8,6 +8,8 @@
 
 ## Avant d’installer Nova
 
+Votre borne a encore le firmware d’origine ? Suivez [Passer à Nova](switch-to-nova.md).
+
 Votre borne contient deux programmes : Nova, et celui du **contrôleur**, la carte qui gère la sécurité électrique. Nova a besoin d’un contrôleur en **version 8.2.3 ou plus récente**. Si le vôtre est plus ancien, faites-le d’abord mettre à jour : Nova ne peut pas le faire. Une fois Nova en marche, la version est indiquée à **Version du contrôleur** dans **Réglages** > **État de la borne**, avec un avertissement si elle est trop ancienne.
 
 Avec une version plus ancienne, la charge peut rester bloquée. Ou, après une coupure de courant, elle peut partir avant que Nova n’applique vos réglages : badge, programmation, limite de courant.
@@ -67,26 +69,7 @@ Le firmware, c’est Nova lui-même. Il vous faut le nouveau fichier, terminé p
 
 Vos réglages sont conservés. Si la nouvelle version ne démarre pas correctement, la borne revient à la précédente et affiche **Mise à jour échouée. Version précédente en service.**
 
-Si le fichier n’est pas un firmware Nova, Nova vous demande de confirmer. Débranchez d’abord la voiture. Les réglages de Nova sont alors perdus.
-
-## Revenir à un firmware plus ancien
-
-Si une [limite pour cette charge](user-guide.md#arrêter-cette-charge-après-une-durée-ou-une-énergie) est réglée, choisissez d’abord le mode **Arrêt**, appuyez sur **Enlever la limite**, attendez 30 secondes et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
-
-Si vous avez utilisé la [charge programmée](scheduled-charging.md), choisissez d’abord le mode **Arrêt**, ouvrez **Réglages** > **Programmation**, appuyez sur **Effacer la programmation**, attendez une minute et vérifiez qu’aucune alerte **Réglages non enregistrés** n’est affichée.
-
-Ces étapes évitent une reprise au retrait de la limite. Si l’ancienne version ne reconnaît pas la limite ou la programmation encore enregistrée, elle peut démarrer en **Arrêt** à 6 A et signaler des réglages perdus. Après installation, vérifiez votre limite et choisissez à nouveau votre mode.
-
-Si vous avez utilisé la [charge solaire](solar-charging.md), faites ceci **avant** d’installer une version plus ancienne, dans cet ordre :
-
-1. Choisissez le mode **Normal**.
-2. Dans **Réglages** > **Solaire**, remettez les autres réglages : **Puissance envoyée au réseau**, **Batterie de la maison** sur **Aucune**, **Puissance réseau acceptée** à 0, **Continuer quand le soleil baisse** à 300. Appuyez sur **Enregistrer**.
-3. Décochez **Activer la charge solaire** et **Enregistrer**.
-4. Dans **Réglages** > **Mesures**, videz les topics de **Puissance de la batterie** et de **Puissance solaire pour la voiture**, puis **Enregistrer**.
-
-Si vous sautez les étapes 1 à 3, une version plus ancienne installée par le Wi-Fi ne fonctionne pas : pas de charge, et les limites et les mises à jour sont refusées, jusqu’à ce qu’un redémarrage ramène la version plus récente. Si le mode était resté **Solaire**, il devient **Arrêt**, avec une limite de 6 A. Une version plus ancienne installée par USB permet à l’installateur d’enregistrer à nouveau les limites.
-
-Si vous sautez l’étape 4, la version plus ancienne perd tous vos réglages MQTT et vos topics, ceux du délestage aussi.
+Pour remettre le firmware d’origine de la borne, voyez [Revenir au firmware d’origine](switch-to-nova.md#revenir-au-firmware-dorigine).
 
 ## Enregistrer et restaurer les réglages
 
@@ -115,7 +98,7 @@ Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **F
 
 La page ne permet ni de le relire ni de le changer, et les pages ouvertes n’y changent rien : **Accès** demande toujours le mot de passe. Il faut effacer la borne avec [le bouton de sa carte Wi-Fi](#le-bouton-de-la-carte-wi-fi), puis refaire [la première configuration](#première-configuration). Tous les réglages sont perdus.
 
-Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. Mais si Nova affiche aussi **Stockage en lecture seule**, n’ouvrez pas la borne pour lui : il ne peut rien effacer. Dans ce cas, ou si le bouton ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis réinstaller Nova.
+Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. Mais si Nova affiche aussi **Stockage en lecture seule**, n’ouvrez pas la borne pour lui : il ne peut rien effacer. Dans ce cas, ou si le bouton ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis [réinstaller Nova](switch-to-nova.md#installer-nova-par-usb).
 
 ## Le bouton de la carte Wi-Fi
 

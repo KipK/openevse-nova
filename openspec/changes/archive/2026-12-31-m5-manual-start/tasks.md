@@ -64,11 +64,16 @@ Starts from `main` at 451b08e3 or later, with `m5-round-figures` (design F18, F2
 
 - [x] 8.1 Test charger, real car, option on, mode Normal: plug in (relay stays open), Start from the page, unplug, plug in again (waits), Start from Home Assistant [L3, owner]
 
-  Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_manual_start.py::test_scenario_plugged_in_car_waits_until_started` passes the same day on the branch `m5-plug-visible`; the start by MQTT, which Home Assistant uses, is covered by 6.3.
+  Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_manual_start.py::test_scenario_plugged_in_car_waits_until_started` passes the same day on the branch `m5-plug-visible`; the start by MQTT, which Home Assistant uses, is covered by 6.3. Then seen on the production charger, 2026-12-31 about 16:48, Nova `9046623`, controller 9.4.3.core.lcd, Hyundai Ioniq 5 (2022): the car plugged in waited, and charged at 31.7 A after Start on the page, with a limit of 1 kWh set (owner).
 
 - [x] 8.2 Same charger: cut the power at the breaker during a started charge (it goes on by itself), then while a car waits (it still waits, Start works) [L3, owner]
 
   Owner decision, 2026-12-31: accepted on the emulated chain, not tried on a charger. `test_scenario_power_cut_during_a_started_charge`, `test_scenario_power_cut_while_waiting` and `test_scenario_unplugged_during_the_cut` pass the same day. What a real supply gives as a reset cause stays with 8.4.
 
-- [ ] 8.3 A charger with a front button, if one is available: a short press starts, pauses, resumes [L3, owner]
-- [ ] 8.4 A development board on the bench, away from the mains: the reset cause logged after a full cut of its supply, after short dips (as short as still restarts it) and after a press on its reset button. Check: 1 or 15 each time, the codes written in F31; any other code goes back to D11 [L3, owner]
+- [x] 8.3 A charger with a front button, if one is available: a short press starts, pauses, resumes [L3, owner]
+
+  Owner decision, 2026-12-31: accepted without a real front button; `$AN 0` is covered by the emulated chain (6.1). A problem would come back as an issue.
+
+- [x] 8.4 A development board on the bench, away from the mains: the reset cause logged after a full cut of its supply, after short dips (as short as still restarts it) and after a press on its reset button. Check: 1 or 15 each time, the codes written in F31; any other code goes back to D11 [L3, owner]
+
+  Owner decision, 2026-12-31: accepted without the bench check. The reset cause that a short dip gives on a real board stays unverified; if it is neither 1 nor 15, a started charge held by load shedding at the moment of the dip would stay paused, as by the user, until Resume (D11).

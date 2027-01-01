@@ -8,6 +8,8 @@
 
 ## Before you install Nova
 
+Does your charger still have the original firmware? Follow [Switch to Nova](switch-to-nova.md).
+
 Your charger holds two programs: Nova, and the one of the **controller**, the board that handles the electrical safety. Nova needs a controller of **version 8.2.3 or later**. If yours is older, have it updated first: Nova cannot do it. Once Nova runs, the version is under **Controller firmware** in **Settings** > **Charger status**, with a warning if it is too old.
 
 With an older version, charging can stay blocked. Or, after a power cut, it can start before Nova applies your settings: badge, schedule, current limit.
@@ -67,26 +69,7 @@ The firmware is Nova itself. You need the new firmware file, ending in `.bin`, m
 
 Your settings are kept. If the new version does not start properly, the charger goes back to the previous one and says **Update failed. Previous version running.**
 
-If the file is not a Nova firmware, Nova asks you to confirm. Unplug the car first. Nova's settings are then lost.
-
-## Go back to an older firmware
-
-If a [limit for this charge](user-guide.md#stop-this-charge-after-a-time-or-an-energy) is set, first choose the mode **Off**, tap **Remove the limit**, wait 30 seconds, and check that no **Settings not saved** warning is shown.
-
-If you have used [scheduled charging](scheduled-charging.md), first choose the mode **Off**, open **Settings** > **Schedule**, press **Clear the schedule**, wait one minute, and check that no **Settings not saved** warning is shown.
-
-These steps prevent charging from restarting when you remove the limit. An older version that cannot read the saved limit or schedule may start in **Off** at 6 A and report lost settings. After installation, check your limit and select your mode again.
-
-If you have used [solar charging](solar-charging.md), do this **before** you install an older version, in this order:
-
-1. Choose the mode **Normal**.
-2. In **Settings** > **Solar**, put the other settings back: **Power sent to the grid**, **Home battery** **None**, **Accepted grid power** 0, **Keep charging when the sun drops** 300. Press **Save**.
-3. Turn off **Enable solar charging** and **Save**.
-4. In **Settings** > **Measurements**, empty the topics of **Battery power** and **Solar power for the car**, and **Save**.
-
-If you skip steps 1 to 3, an older version installed over Wi-Fi does not work: no charging, and limits and updates are refused, until a restart brings the newer version back. If the mode was still **Solar**, it becomes **Off**, with a limit of 6 A. An older version installed by USB lets the installer save the limits again.
-
-If you skip step 4, the older version loses all your MQTT settings and topics, those of load shedding too.
+To put the original firmware of the charger back, see [Go back to the original firmware](switch-to-nova.md#go-back-to-the-original-firmware).
 
 ## Save and restore the settings
 
@@ -115,7 +98,7 @@ If you know the password, **Factory reset**, on the **Firmware** page, erases ev
 
 There is no way to read it or change it from the page, and open pages do not help: **Access** still asks for the password. You have to erase the charger with [the button of its Wi-Fi board](#the-button-of-the-wi-fi-board), then do [the first setup](#first-setup) again. All settings are lost.
 
-The same button helps if Nova says the installer credentials are unreadable. But if Nova also shows **Storage is read-only**, do not open the charger for it: the button cannot erase anything. In that case, or if the button does not work, the Wi-Fi board must be connected to a computer by USB, erased, and Nova installed again.
+The same button helps if Nova says the installer credentials are unreadable. But if Nova also shows **Storage is read-only**, do not open the charger for it: the button cannot erase anything. In that case, or if the button does not work, the Wi-Fi board must be connected to a computer by USB, erased, and [Nova installed again](switch-to-nova.md#install-nova-by-usb).
 
 ## The button of the Wi-Fi board
 

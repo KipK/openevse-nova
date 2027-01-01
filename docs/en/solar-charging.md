@@ -24,6 +24,8 @@ Your settings can also [allow extra grid power](#accepted-grid-power), even at n
 
 ## Messages on the Charging screen
 
+![The Charging screen in Solar mode: 2.5 kW, following the sun up to 11 A](../images/en/solar.png)
+
 | What you see | What it means |
 |---|---|
 | `Following the sun: up to …` | The car charges with the surplus |
@@ -124,5 +126,3 @@ After you turn solar charging off, check on the **Charging** screen that the car
 - **Meter value is too old after (seconds)** is shared with load shedding. A longer value makes load shedding react later when the meter stops.
 - **Your meter** should send its current values at a fixed interval. An average over one minute is fine. An average over two minutes or more is not.
 - **W or VA**: Nova counts 1 VA as 1 W. If you have a meter in W, prefer it.
-
-**Going back to an older firmware?** Solar charging needs a few steps first: see [Go back to an older firmware](installation.md#go-back-to-an-older-firmware).

@@ -11,6 +11,8 @@ Set up to six time slots without a password.
 3. Check **Time zone**, tap **Save** and check the displayed charger time.
 4. On the **Charging** screen, choose **Scheduled**.
 
+![The Schedule page: every night from 22:00 to 06:00, with a random start and a goal of 20 kWh](../images/en/schedule.png)
+
 Plug in whenever you like. The screen shows the next start time. Charging starts within a minute of the time shown and stops at the end of the slot. An end time at or before the start time means the slot ends the next day.
 
 ## Not everyone at the same minute
@@ -43,4 +45,4 @@ Boost respects the current limit and load shedding. It can lift a pause and clea
 
 After a power cut, scheduled charging waits for the clock to sync over the Internet or with the local time server set on the **Network** page. Solar and Boost still work. If the displayed time is wrong, correct the time zone and save.
 
-[After a power cut](troubleshooting.md#scheduling-after-a-power-cut) · [Going back to an older version](installation.md#go-back-to-an-older-firmware)
+[After a power cut](troubleshooting.md#scheduling-after-a-power-cut)

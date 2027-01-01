@@ -447,9 +447,11 @@ def test_scenario_needed_phase_removed_then_back(mixed):
     plant.also = lambda amps: tuple((topic, amps + 8) for topic in (L1, L2))
     plant.running = True
     relay.wait("FS", mark, 10)
-    _, s = wait_for(unit, lambda s: _input(s, "grid_current_l1").get("status") == "live"
-                    and _input(s, "grid_current_l2").get("status") == "live", "L1 and L2 live again", 30)
-    assert (s["shedding"]["reason"], _input(s, "grid_current_l3")["status"]) == ("input_missing", "missing"), s["shedding"]
+    # The state published just before the removal still shows the three inputs live.
+    _, s = wait_for(unit, lambda s: _input(s, "grid_current_l3").get("status") == "missing"
+                    and _input(s, "grid_current_l1").get("status") == "live"
+                    and _input(s, "grid_current_l2").get("status") == "live", "L3 missing, L1 and L2 live again", 30)
+    assert s["shedding"]["reason"] == "input_missing", s["shedding"]
     assert cap_of(s) == 0 and s["status"]["kind"] == "paused", brief(s)
     time.sleep(3)
 

@@ -73,4 +73,3 @@ Si la page indique que les réglages des badges sont abîmés, appuyez sur **Dé
 
 - **Un badge peut être copié.** Il évite qu’un passant se serve de votre borne, mais ce n’est pas une serrure de haute sécurité.
 - Nova n’affiche et n’envoie jamais le numéro d’un badge. Les noms ne se voient que sur la page **Accès**.
-- **Un firmware plus ancien peut ignorer les badges.** Si vous [en installez un](installation.md#revenir-à-un-firmware-plus-ancien), vérifiez ensuite qui peut charger.

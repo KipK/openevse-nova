@@ -11,6 +11,8 @@ Vous pouvez programmer jusqu’à six plages horaires sans mot de passe.
 3. Vérifiez le **Fuseau horaire**, appuyez sur **Enregistrer** et contrôlez l’heure affichée.
 4. Sur l’écran **Charge**, choisissez **Programmé**.
 
+![La page Programmation : chaque nuit de 22:00 à 06:00, avec un départ aléatoire et un objectif de 20 kWh](../images/fr/schedule.png)
+
 Branchez la voiture quand vous voulez. L’écran indique le prochain départ. La charge commence dans la minute qui suit l’heure affichée et s’arrête en fin de plage. Si l’heure de fin est identique ou antérieure au début, la plage finit le lendemain.
 
 ## Pas tous à la même minute
@@ -43,4 +45,4 @@ Le Boost respecte le courant maximal et le délestage. Il peut lever une pause e
 
 Après une coupure, la programmation attend que la borne reçoive l’heure par Internet ou depuis le serveur local configuré dans **Réseau**. Le solaire et le Boost restent disponibles. Si l’heure affichée est fausse, corrigez le fuseau et enregistrez.
 
-[Après une coupure](troubleshooting.md#programmation-après-une-coupure) · [Revenir à une ancienne version](installation.md#revenir-à-un-firmware-plus-ancien)
+[Après une coupure](troubleshooting.md#programmation-après-une-coupure)

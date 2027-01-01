@@ -1,5 +1,7 @@
 # Tasks
 
+> Withdrawn by the owner on 2026-12-31, nothing of it was built: the test charger has run Nova for several days without a problem (owner; the image was updated in between, so no single run of 24 h was measured). The manual soaks of `tests/l2/` stay as they are.
+
 ## 0. Evidence before implementation
 
 - [ ] 0.1 [L2] On the integrated HTTP inputs and reader guard, probe one interruption of each kind with existing fixtures. Record guest timing precision, available counters, comparable heap samples between reports, connection counts, pulse timing precision, timeout and log volume estimates for an hour in D2. Verify that trial evidence is clearly labelled.
