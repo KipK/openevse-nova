@@ -128,7 +128,7 @@ def test_scenario_update_during_its_own_pause_without_a_button(unit):
     wait_confirmed(emu)
     app = _image().with_name(_image().name.replace(".merged.bin", ".bin"))
     banners, mark = _banners(unit), relay.ms(time.monotonic())
-    result = run_upload(emu, app, login_token(emu))
+    result = run_upload(emu, app, login_token(emu), retry_busy=True)
     hold_in_state(emu)
     result["_thread"].join(timeout=400)
     assert result.get("status") == 202, result

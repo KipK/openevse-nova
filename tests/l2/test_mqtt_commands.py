@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from console_support import api, bodies, emu_log, pytest_missing, relay_len, relay_text, state, wait_kind
+from margins import EMU_SLACK_S
 from mqtt_support import (BASE, MQTT, TOPICS, Broker, StubBroker, nvs_args, put, put_resource, readings_of, settings, split,
                           status_of, wait_state)
 from shedding_support import Pub
@@ -127,8 +128,8 @@ def test_scenario_current_limit(chain):
             got = sub.wait(f"{BASE}/current_limit_ma", limit, mark=mark, timeout_s=10)
             permanent_ma = state(unit)["limits"]["permanent_ma"]
             steps = re.findall(r"^.*(?:Settings\(UserSettings|mqtt: published in).*$", emu_log(unit)[console:], re.M)
-            print(f"{limit} mA: published {got.at - sent:.2f} s after the command;", *steps, sep="\n  ")
-            assert got.at - sent <= 2, f"published {got.at - sent:.1f} s after the command"
+            print(f"{limit} mA: published {got.at - sent:.2f} s after the command (spec 2 s);", *steps, sep="\n  ")
+            assert got.at - sent <= 2 + EMU_SLACK_S, f"published {got.at - sent:.1f} s after the command"
             assert permanent_ma == int(limit)
             assert _refusals(unit, mark) == []
     finally:

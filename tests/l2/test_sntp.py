@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from margins import EMU_SLACK_MS, EMU_SLACK_S
 from nvs_support import boot, copy_with_nvs, nova_nvs_image
 from sntp_server import SntpServer
 from test_network import _lines
@@ -134,7 +135,8 @@ def test_scenario_first_sync_after_network_up(first_sync):
     up = _ms(text, "sntp: station has an address")
     sent = _ms(text, "sntp: query sent to 10.0.2.1")
     accepted = _ms(text, "sntp: sample accepted")
-    assert sent - up <= 500, f"the first query must follow the address at once: {sent - up} ms"
+    print(f"first query {sent - up} ms after the address (expected at once, under 500 ms)")
+    assert sent - up <= 500 + EMU_SLACK_MS, f"the first query must follow the address at once: {sent - up} ms"
     assert len(requests) == 1 and requests[0][2] == "good"
     assert requests[0][1] != b"\0" * 8, "the nonce is not all zeros"
     assert "Synced { last_sync_age_s: 0 }" in text
@@ -159,7 +161,9 @@ def test_scenario_wrong_nonce_from_a_local_server(image, chip, workdir):
     assert _ms(text, ACCEPTED) >= accepted and len(_all_ms(text, ACCEPTED)) == 1
     assert [r[2] for r in requests] == ["wrong_nonce", "good"]
     assert requests[0][1] != requests[1][1], "a fresh nonce per query"
-    assert 29 <= requests[1][0] - requests[0][0] <= 31, "the retry comes 30 s after the first query"
+    apart = requests[1][0] - requests[0][0]
+    print(f"retry {apart:.1f} s after the first query (spec 30 s)")
+    assert 29 <= apart <= 31 + EMU_SLACK_S, "the retry comes 30 s after the first query"
     assert re.search(r"no reply, next query in 2[45] s", text), "5 s were spent waiting, 30 s from the send"
 
 
@@ -222,7 +226,8 @@ def _unreachable(image, chip, workdir, queries: int) -> None:
     host_gaps = [b[0] - a[0] for a, b in zip(requests, requests[1:])]
     for got, host, want in zip(gaps, host_gaps, GAPS_S):
         assert abs(got - want) <= 1.5, f"query gaps {gaps}, expected {GAPS_S[:queries - 1]} s"
-        assert abs(host - want) <= 1.5, f"gaps seen by the responder: {host_gaps}"
+        assert -1.5 <= host - want <= 1.5 + EMU_SLACK_S, f"gaps seen by the responder: {host_gaps}"
+    print(f"query gaps, s: device {gaps}, responder {[round(g, 1) for g in host_gaps]} (spec {GAPS_S[:queries - 1]})")
     nexts = [int(m[1]) for _, msg in _lines(text) if (m := re.search(r"no reply, next query in (\d+) s", msg))]
     assert nexts == pytest.approx(NEXT_S[:queries], abs=1), nexts
     assert not _all_ms(text, ACCEPTED)

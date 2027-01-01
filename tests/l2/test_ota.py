@@ -195,11 +195,17 @@ def _otadata(emu: Emu, workdir: Path) -> bytes:
     return emu.read_region(OTADATA, 2 * SECTOR, workdir / "otadata.bin")
 
 
+BUSY_RETRY_S = 2
+
+
 def curl_upload(emu: Emu, body: Path, workdir: Path, *, token: str | None, pin: bool = True,
                 content_type: str = "application/octet-stream", extra: tuple[str, ...] = (),
-                timeout_s: int = 400, query: str = "", host: str = STATION) -> dict:
+                timeout_s: int = 400, query: str = "", host: str = STATION, retry_busy: bool = False) -> dict:
     """POST `body` with curl, as an installer would. Returns curl's exit code, the status, when the first response
-    byte came and when it ended (s), whether curl kept the connection, its error line, and the parsed body."""
+    byte came and when it ended (s), whether curl kept the connection, its error line, and the parsed body.
+
+    `retry_busy`, only where the upload is a means of the test: a 503 `busy` is tried once more, `BUSY_RETRY_S` later,
+    as a user would. Never where the admission, the refusal, the heap or the yield of MQTT is the subject."""
     out = workdir / "curl-body.json"
     out.unlink(missing_ok=True)
     cmd = ["curl", "-sS", "-v", "-o", str(out), "-w", "%{http_code} %{time_starttransfer} %{time_total}",
@@ -227,6 +233,11 @@ def curl_upload(emu: Emu, body: Path, workdir: Path, *, token: str | None, pin: 
               "code": (doc or {}).get("error", {}).get("code"), "doc": doc}
     print(f"curl: {body.name}: rc={result['rc']} status={result['status']} first={result['first_s']:.2f} s "
           f"total={result['total_s']:.2f} s kept={result['kept']} code={result['code']} {errors}")
+    if retry_busy and (result["status"], result["code"]) == (503, "busy"):
+        print(f"curl: {body.name}: 503 `busy`, one more try in {BUSY_RETRY_S} s")
+        time.sleep(BUSY_RETRY_S)
+        return curl_upload(emu, body, workdir, token=token, pin=pin, content_type=content_type, extra=extra,
+                           timeout_s=timeout_s, query=query, host=host)
     return result
 
 

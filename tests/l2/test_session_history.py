@@ -420,7 +420,7 @@ def test_scenario_update_keeps_the_history(main):
     assert len(rows) == 5, rows
     banners, start = emu_log(unit).count(BANNER), len(emu_log(unit))
     token = login(unit)["Authorization"].removeprefix("Bearer ")
-    answer = curl_upload(types.SimpleNamespace(port=unit["port"]), image, unit["workdir"], token=token)
+    answer = curl_upload(types.SimpleNamespace(port=unit["port"]), image, unit["workdir"], token=token, retry_busy=True)
     assert answer["status"] == 202, answer
     _wait_up(unit, banners, start)
     status, info = api(unit, "GET", "/api/v1/info")

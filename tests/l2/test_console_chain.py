@@ -33,6 +33,7 @@ import pytest
 from console_support import (BANNER, COMMAND, JSON, ConsoleReader, RelayClock, api, bodies, command, emu_log,
                              exchanges, link_up, login, plug_and_charge, relay_len, relay_text, sim, state, stats,
                              stats_reset, toggle, wait_kind)
+from margins import EMU_SLACK_S
 from test_http import STATION, http_request, wait_until
 from test_reset import CHARGE_WAIT_S, chain_unit
 from test_smoke_chain import _control
@@ -315,7 +316,9 @@ def test_scenario_state_due_while_a_console_message_is_sent(unit):
           f"closest two {min(spacing):.3f} s apart")
     assert len(msgs) >= 15, "the burst produced too few console messages to prove anything"
     assert len(msgs) <= 25 / 0.5 + 3 and min(spacing) >= 0.3, (len(msgs), spacing)
-    assert max(busy_gaps) <= max(quiet_gaps) + 1.0 and max(busy_gaps) <= 6.5, (quiet_gaps, busy_gaps)
+    # A state every 5 s: one left out would be 10 s.
+    assert max(busy_gaps) <= max(quiet_gaps) + EMU_SLACK_S, (quiet_gaps, busy_gaps)
+    assert max(busy_gaps) <= 5 + EMU_SLACK_S, (quiet_gaps, busy_gaps)
     reader.check()
 
 

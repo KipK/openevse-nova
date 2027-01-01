@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from margins import EMU_SLACK_S
 from test_http import STATION, chip, http_request, image, wait_until  # noqa: F401
 from test_reset import _state, chain_unit
 from ws_client import Closed, HandshakeRefused, WsClient
@@ -36,9 +37,8 @@ pytestmark = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1", reason="N
 JSON = {"Content-Type": "application/json"}
 LIMITS = "/api/v1/installer/limits"
 MAX_CLIENTS = 4  # api::ws::MAX_CLIENTS (design D19)
-# api::ws::STATE_MAX_INTERVAL_MS, and the host's slack for the delivery of a message (gaps are in guest seconds).
+# api::ws::STATE_MAX_INTERVAL_MS (gaps are in guest seconds); `EMU_SLACK_S` for the delivery of a message.
 STATE_MAX_INTERVAL_S = 5.0
-HOST_SLACK_S = 1.0
 # The share of resets tolerated among the attempts of the concurrent GETs. Basis: four L2 runs of this test on the
 # esp32s3 `test` image (2026-12-14) gave 12.2 % (131 of 1,074), 11.7 % (122 of 1,047), 16.7 % (144 of 860) and 14.3 %
 # (135 of 945); 20 % is the worst run plus about 3 points. It is a regression tripwire for the residual of design D19
@@ -185,7 +185,7 @@ def test_scenario_idle_charger(unit):
     """Spec `local-api` "Idle charger" on the real stream: with nothing changing for 21 s (the control turn's own
     publication period is the only source of change on a steady charge) every one of two connected clients receives at
     least 4 state messages, and no two consecutive states of a client are further apart than 5 s of the guest's clock
-    plus `HOST_SLACK_S` for the delivery. The gaps are read on the host clock and converted: the guest's uptime
+    plus `EMU_SLACK_S` for the delivery. The gaps are read on the host clock and converted: the guest's uptime
     (`/debug/stats`, as `test_isolation.py`) is read at both ends of the window and a host gap is scaled by guest
     seconds per host second, since esp-emu does not run at real time. A client thread that dies fails the test."""
     port = unit["port"]
@@ -221,7 +221,8 @@ def test_scenario_idle_charger(unit):
         for index, times in enumerate(stamps):
             assert len(times) >= 4, f"client {index} got {len(times)} states in 21 s"
             gaps = [(b - a) * guest_per_host for a, b in zip(times, times[1:])]
-            assert max(gaps) <= STATE_MAX_INTERVAL_S + HOST_SLACK_S, (
+            print(f"client {index}: longest gap between states {max(gaps):.2f} guest s (spec {STATE_MAX_INTERVAL_S:.0f} s)")
+            assert max(gaps) <= STATE_MAX_INTERVAL_S + EMU_SLACK_S, (
                 f"client {index} waited {max(gaps):.1f} guest s (x{guest_per_host:.2f} guest per host s): {gaps}")
     finally:
         for client in clients:

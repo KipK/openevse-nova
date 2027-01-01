@@ -41,7 +41,7 @@ def test_scenario_an_update_ends_the_permission(request):
         assert access(unit) == "granted"
         # From before the upload: an `$FE` of the new boot's first frames shows too.
         banners, start = emu_log(unit).count("nova-esp32 "), relay_len(unit)
-        result = curl_upload(_Emu(unit), app, unit["workdir"], token=_login(_Emu(unit)))
+        result = curl_upload(_Emu(unit), app, unit["workdir"], token=_login(_Emu(unit)), retry_busy=True)
         assert result.get("status") == 202, result
         wait_banner(unit, banners, 300)
         ready_again(unit)

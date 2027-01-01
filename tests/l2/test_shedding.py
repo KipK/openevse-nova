@@ -829,7 +829,7 @@ def test_scenario_update_during_a_shedding_stop(unit):
     app = _image().with_name(_image().name.replace(".merged.bin", ".bin"))
     assert app.is_file(), app
     banners = _banners(unit)
-    result = curl_upload(emu, app, unit["workdir"], token=login_token(emu))
+    result = curl_upload(emu, app, unit["workdir"], token=login_token(emu), retry_busy=True)
     assert result["status"] == 202, result
     mark = relay.ms(time.monotonic())
     _after_boot(unit, banners)

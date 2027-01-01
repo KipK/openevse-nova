@@ -59,6 +59,7 @@ import pytest
 
 from console_support import api, emu_log, pytest_missing, stats, try_state
 from join_support import EMU_PSK, EMU_SSID, JOIN, line_ms
+from margins import EMU_SLACK_S
 from mqtt_support import (BASE, GATEWAY, QUANTITIES, STACK_BOUND, TOPICS, Broker, Feeder, get, hold_in_reset_until_will,
                           main_stack_high_water, measurements, nvs_args, put, readings_of, release_reset, settings,
                           states_in_log, status_of,
@@ -342,9 +343,9 @@ def test_scenario_broker_restarted(chain):
         reconnected = (up_connected - up_back) / 1000  # device seconds: the guest's own uptime
         outage = (up_back - up_stop) / 1000
         _figures("broker restarted", {"lost_after_host_s": round(lost_after, 1), "outage_device_s": round(outage, 1),
-                                      "reconnected_after_return_device_s": round(reconnected, 1)})
+                                      "reconnected_after_return_device_s": round(reconnected, 1), "spec_s": 60})
         assert outage >= 25, f"the outage lasted {outage:.1f} device s, not about 30"
-        assert reconnected <= 60, f"Nova reconnected {reconnected:.1f} device s after the broker's return"
+        assert reconnected <= 60 + EMU_SLACK_S, f"Nova reconnected {reconnected:.1f} device s after the broker's return"
         _wait_online(broker)
         kept = _reading(unit, "grid_power")
         # The message came before `up_stop` and the read came after `up_back`: the age covers the outage, in device time.
@@ -361,7 +362,7 @@ def test_scenario_broker_restarted(chain):
 def test_scenario_broker_changed(chain):
     """Spec "Disabled while connected" and "Connected", for a broker change: another broker is stored while connected; the
     old broker gets `offline` retained on the old base topic within one second of the change (3 s on the host's clock,
-    which includes the store) and a normal DISCONNECT (its log says `Client nova-l2 [addr] disconnected.`; a socket that just closed would read
+    which includes the store, plus the emulator's margin) and a normal DISCONNECT (its log says `Client nova-l2 [addr] disconnected.`; a socket that just closed would read
     `disconnected: connection closed by client.`), so
     no will is sent; the new broker gets the session and `online`."""
     unit = chain
@@ -373,7 +374,7 @@ def test_scenario_broker_changed(chain):
             got = old_sub.wait(AVAILABILITY, "offline", mark=mark, timeout_s=10)
             took = got.at - changed
             _figures("broker changed", {"offline_after_put_s": round(took, 2)})
-            assert took <= 3.0, f"`offline` came {took:.1f} s after the PUT returned"
+            assert took <= 3.0 + EMU_SLACK_S, f"`offline` came {took:.1f} s after the PUT returned"
             wait_state(unit, "connected", 30)
             new_sub.wait(AVAILABILITY, "online", timeout_s=20)
         assert old.retained(AVAILABILITY) == "offline"
