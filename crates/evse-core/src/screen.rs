@@ -37,7 +37,7 @@ type Line = String<24>;
 /// A current above this one is no current of a charger: it gives no figure.
 const MAX_MA: u32 = MAX_CURRENT_MA.unsigned_abs();
 
-/// The languages of the screen, in the order of the columns of [`WORDS`].
+/// The languages of the screen, in the order of the texts of `WORDS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     En,
@@ -218,20 +218,24 @@ enum State {
     Disabled,
 }
 
-/// The words of the screen in its languages, made by `build.rs` from the `lcd.*` keys of the
-/// translation files: the states in the order of [`State`], the prompts in the order of [`Stage`],
-/// then the labels of the second line. A `static` and no `match` on the word or the language: the
-/// ESP32 linker script keeps in RAM the tables that the compiler makes of one.
-static WORDS: [[&str; LANGUAGES]; ENDS + 1] = include!(concat!(env!("OUT_DIR"), "/lcd_words.rs"));
+/// The words of the screen, made by `build.rs` from the `lcd.*` keys of the translation files: one
+/// text per language with a word on each line, the states in the order of [`State`], the prompts in
+/// the order of [`Stage`], then the labels of the second line. No table of words and no `match` on
+/// the word or the language: the ESP32 linker script keeps in RAM the tables that the compiler
+/// makes of a `match`, and every word of 4, 8 or 16 bytes that is a constant of its own.
+static WORDS: [&str; LANGUAGES] = include!(concat!(env!("OUT_DIR"), "/lcd_words.rs"));
 
-/// The rows of [`WORDS`] after the states.
+/// The lines of a text of [`WORDS`] after the states.
 const PROMPTS: usize = State::Disabled as usize + 1;
 const ENERGY: usize = PROMPTS + Stage::Confirm as usize + 1;
 const STARTS: usize = ENERGY + 1;
 const ENDS: usize = STARTS + 1;
 
 fn word(row: usize, language: Language) -> &'static str {
-    WORDS[row][language as usize]
+    WORDS[language as usize]
+        .split('\n')
+        .nth(row)
+        .unwrap_or_default()
 }
 
 /// The decimal mark: a comma in every language but English.

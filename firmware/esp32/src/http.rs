@@ -5,7 +5,7 @@
 //! The steps of a request, numbered in `call_path_router_service`:
 //! 1. **Firmware update**: `/api/v1/installer/firmware` and `/api/v1/installer/firmware/download`,
 //!    whatever the method, leave here for `upload.rs` and `download.rs`, before any buffer is taken
-//!    (below).
+//!    (below). So do the routes under `/api/v1/languages/`, for `languages.rs`.
 //! 2. **Captive answer**: on the access point, a foreign Host outside the API gets a redirect.
 //! 3. **Reply buffer**, from the heap (below); an upgrade of the event stream takes none.
 //! 4. **Framing and body**: a body whose length cannot be trusted is 400, one over `MAX_BODY` is left
@@ -76,6 +76,7 @@ use api::captive::{self, CaptiveAnswer};
 use api::command::render_outcome;
 use api::error::ApiError;
 use api::guard::{HostPolicy, MAX_BODY, MAX_CERTIFICATE_BODY, check_host_origin};
+use api::languages::is_language;
 use api::mqtt::dispatch::Revisions;
 use api::render::{self, ERROR_BUF, Reply, STATE_BUF};
 use api::route::{Call, EVENTS_PATH, Request as ApiRequest, body_limit, dispatch};
@@ -112,6 +113,7 @@ use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
 
 mod download;
+mod languages;
 pub(crate) mod upload;
 
 /// Request line, headers and the first bytes of the body (design D12).
@@ -583,6 +585,8 @@ impl PathRouterService for Api {
         let path = parts.path().encoded().as_bytes();
         let upload = path == api::firmware_update::PATH;
         let update = upload || path == api::firmware_update::DOWNLOAD_PATH;
+        // A language route (`m6-language-packs`), in a box of its own as they are.
+        let language = is_language(path);
         let (mut body_connection, mut response_writer) = if upload {
             let args = (*self, parts, body_connection, response_writer);
             match try_box_with(args, |(api, parts, body, writer)| {
@@ -595,6 +599,14 @@ impl PathRouterService for Api {
             let args = (*self, parts, body_connection, response_writer);
             match try_box_with(args, |(api, parts, body, writer)| {
                 download::serve(api, parts, body, writer)
+            }) {
+                Ok(serve) => return Box::into_pin(serve).await,
+                Err((_, _, body, writer)) => (body, writer),
+            }
+        } else if language {
+            let args = (*self, parts, body_connection, response_writer);
+            match try_box_with(args, |(api, parts, body, writer)| {
+                languages::serve(api, parts, body, writer)
             }) {
                 Ok(serve) => return Box::into_pin(serve).await,
                 Err((_, _, body, writer)) => (body, writer),
@@ -654,7 +666,7 @@ impl PathRouterService for Api {
         } else {
             (&mut [][..], buf)
         };
-        let body = if update || (long && room.is_empty()) {
+        let body = if update || language || (long && room.is_empty()) {
             Err(ApiError::Busy)
         } else if wanted.framing_is_bad() {
             Err(ApiError::InvalidBody)

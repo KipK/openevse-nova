@@ -1,6 +1,6 @@
 //! The words of the controller's two-line screen (change `m6-language-packs`, design D11), from
-//! the `lcd.*` keys of the page's translation files: one table, a row per word and a column per
-//! language. A word that is missing, not plain ASCII or too wide stops the build.
+//! the `lcd.*` keys of the page's translation files: one text per language, a word on each line.
+//! A word that is missing, not plain ASCII or too wide stops the build.
 
 use std::path::Path;
 use std::{env, fs};
@@ -53,11 +53,10 @@ fn main() {
         serde_json::from_str::<serde_json::Value>(&text)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     });
-    let mut table = String::from("[\n");
-    for (name, columns) in WORDS {
-        let key = format!("lcd.{name}");
-        let row: [&str; LANGUAGES.len()] = std::array::from_fn(|i| {
-            let code = LANGUAGES[i];
+    let table = std::array::from_fn::<String, { LANGUAGES.len() }, _>(|i| {
+        let code = LANGUAGES[i];
+        let words = WORDS.map(|(name, columns)| {
+            let key = format!("lcd.{name}");
             let Some(word) = files[i][&key].as_str().filter(|word| !word.is_empty()) else {
                 panic!("{key} is missing in {code}.json");
             };
@@ -72,9 +71,9 @@ fn main() {
             );
             word
         });
-        table.push_str(&format!("    {row:?},\n"));
-    }
-    table.push_str("]\n");
+        words.join("\n")
+    });
     let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    fs::write(Path::new(&out).join("lcd_words.rs"), table).expect("OUT_DIR is writable");
+    fs::write(Path::new(&out).join("lcd_words.rs"), format!("{table:?}\n"))
+        .expect("OUT_DIR is writable");
 }

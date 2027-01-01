@@ -37,7 +37,7 @@ pub const PREFIX: &[u8] = b"/api/v1/languages/";
 /// A pack is served as it is stored, with these and `ui::CACHE_CONTROL`.
 pub const CONTENT_TYPE: &str = "application/json";
 pub const CONTENT_ENCODING: &str = "gzip";
-/// At most this many additions are admitted in [`HOUR_MS`].
+/// At most this many additions are admitted in one hour.
 pub const ADDITIONS_PER_HOUR: usize = 10;
 const HOUR_MS: u64 = 3_600_000;
 /// From MQTT's token to the end of a download, a flash call under way aside.

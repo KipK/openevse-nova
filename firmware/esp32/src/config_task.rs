@@ -37,7 +37,8 @@
 //! 5. the firmware update in progress (change `m1-ota`, [`crate::ota`]): one flash call, then
 //!    back to step 1, so the latest snapshot is observed and every configuration `Op` due runs
 //!    before its next call (design D6), until it waits for the upload, the final vehicle check or
-//!    its restart deadline;
+//!    its restart deadline; before it, the flash call of a language pack that waits, if one does
+//!    ([`crate::pack_path`]), then back to step 1 as after any other;
 //! 6. the image-validity sample, about once a second: after 30 s of healthy running the one
 //!    `otadata` mark ([`crate::validity`], design D9), made here because this task owns the flash.
 //!
@@ -72,6 +73,7 @@ use nvs_map::{CertificateArea, HistoryStore};
 use static_cell::StaticCell;
 
 use crate::ota::{Mailbox, Next, ToConfig, Updater};
+use crate::pack_path::Place;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::shared::{
     APPLIER, CONFIG_OBSERVED_AT, CORE1_WAKE, SLOTS, SNAPSHOT_TO_CONFIG, SUBMIT_WAKE, WAKE_OPTIONS,
@@ -458,6 +460,7 @@ pub async fn config_task(
     mut history: Option<HistoryStore>,
     certificate: Option<CertificateArea>,
     mailbox: &'static Mailbox,
+    packs: &'static Place,
 ) -> ! {
     info!(
         "config: task running, storage {}",
@@ -499,6 +502,11 @@ pub async fn config_task(
             restart_requested = true;
             info!("config: factory reset complete, restart requested");
             crate::restart::request();
+        }
+        // The one flash call of a language pack, before the update's (`m6-language-packs` D7).
+        if packs.perform(map.as_mut()).await {
+            fresh = false;
+            continue;
         }
         if let Some(request) = request.take() {
             updater.take(request, &mut map).await;

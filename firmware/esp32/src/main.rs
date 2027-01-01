@@ -48,6 +48,7 @@ mod mdns;
 mod mqtt;
 mod net;
 mod ota;
+mod pack_path;
 mod rapi_link;
 mod raw_lock;
 mod reader_bus;
@@ -294,8 +295,11 @@ async fn main(spawner: Spawner) -> ! {
     // The firmware update's mailbox (change `m1-ota`, task 3.2): the upload route and the
     // `config` task, both on core 0.
     let ota_mailbox = ota::init();
+    // The language packs' place for one flash call (change `m6-language-packs`), core 0 too.
+    let packs = pack_path::init();
     spawner.spawn(
-        config_task::config_task(map, history, certificate, ota_mailbox).expect("config task"),
+        config_task::config_task(map, history, certificate, ota_mailbox, packs)
+            .expect("config task"),
     );
     spawner.spawn(restart::restart_task().expect("restart task"));
     spawner.spawn(installer_path::installer_submit_task().expect("installer submit task"));

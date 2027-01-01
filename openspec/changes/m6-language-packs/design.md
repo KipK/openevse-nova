@@ -148,6 +148,16 @@ The `config` task gets one more place where a single flash call may be waiting, 
 
 **Static RAM: 512 B at most**: the list of the packs, the place for one call and its lock are on the heap, as the mailbox of the update. The classic image is at its floor (L14): each firmware task takes what it adds from `MAIN_BYTES`, for both image kinds, and writes the figure in `heap.rs`. 512 B less heap leave about 3,000 B over the limit of 73,728 B with an encrypted session (L15). **Stop**: above 512 B, or if the update's stack passes 24,576 B with the new branch of the router (L19), before the rest is written (tasks 3.1).
 
+**Probe, 2027-01-01** (tasks 3.1): the routes answer `busy` from a box of their own, and the `config` task holds the place for one flash call, on the heap, with `Packs::perform` in its future. Read from the linked images, not run.
+
+| Main stack, 32,768 B at least | `release esp32` | `test esp32` | `test esp32s3` |
+|---|---:|---:|---:|
+| `main` | 32,784 | 32,768 | 85,144 |
+| Branch before the probe, table of screen words (D11) | 32,352, no link | 32,336, no link | 84,712 |
+| Probe, one text per language | **32,896** | **32,896** | 85,272 |
+
+The probe takes 16 B of static RAM. `MAIN_BYTES` is unchanged: the screen words give back more. Stack of an update: the router's frame grows by 16 B in the release image and by none in the test one, so D5b gives 23,424 and 23,536 B, of 24,576. The poll of a route's future is inlined in that frame: what 3.3 adds there is added to an update too, and counted again.
+
 ### D8. Translations
 
 The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns.
@@ -188,7 +198,7 @@ The translations are written (L27), so the screen gets its eight languages at on
 - **One file per language**: the words are the keys `lcd.*` of the page's files. `evse-core` gets a small `build.rs`, which reads the eight files and writes the tables; `serde_json` runs on the build machine only; the lock file of the firmware, which is its own, gains it. The words leave `screen.rs`, where they are a second copy today. A word that is missing, not plain ASCII or too wide stops the build, on `main` too: a new word of the screen comes with its eight translations.
 - **In the image, not in the packs**: the screen keeps its language without Internet, after an update, and with any three packs.
 - Plain ASCII: accents dropped, `ae`, `oe`, `ue` in German. Every language but English writes a decimal comma.
-- **The tables stay in flash**: one `static` indexed by word and language, never a `match` on the language, which would be put in RAM (L11). 1,440 B of pointers and lengths more, for a main stack that is at its floor.
+- **The words stay in flash**: one `static` text per language, a word on each line. Never a `match` on the language, whose table would be put in RAM (L11), nor a table of words: each word of 4, 8 or 16 bytes is then a merged constant, in RAM too (440 B of `.data` measured on 2027-01-01, and neither classic image linked).
 - `DisplayText` gets six more values, 3 to 8 in the record. An image that does not know one reads it as the controller, as today.
 
 The choice stays apart from the page's: the screen is one for the house, the page is each browser's. The page only proposes its own language, or English for the three others, which are not in the list. Its names come from the browser (L21), as in Settings.
@@ -208,6 +218,8 @@ The choice stays apart from the page's: the screen is one for the house, the pag
 | Words of the screen: 2,125 B of letters, 1,440 B of tables (L27), some code | + 3,600 to 4,000 |
 | **After this change** | **1,560,900 to 1,564,800** |
 | **Left** under 1,572,864 | **8,000 to 12,000** |
+
+Measured on 2027-01-01: `main` 1,562,912 B; the branch with the page and the screen words 1,556,672 B, 1,555,184 B with one text per language (D11); with the probe of 3.1 (4,448 B: routes, refusals, one flash call) **1,559,632 B, 13,232 B left**.
 
 So the French texts pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
