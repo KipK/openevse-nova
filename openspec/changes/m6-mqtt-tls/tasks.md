@@ -38,9 +38,9 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 
 ## 5. Page and guides
 
-- [ ] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`19d40c68`), made smaller: no fingerprint, no warning of its own, no reading of DER lengths. Switch, port, certificate file, errors, in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`, and room left for the help of 5.2
-- [ ] 5.2 Help and guides in both languages: where to find the certificate, the authority rather than the broker's own, P-256, P-384 or RSA, the name of the broker, short chains, what an open MQTT page allows. Check: help tests; the commands of the guide make a certificate that Nova accepts
-- [ ] 5.3 `api/mqtt.md` and `firmware/esp32/README.md`. Check: read again
+- [ ] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`19d40c68`), made smaller: no fingerprint, no warning of its own, no reading of DER lengths. Switch, port, certificate file, errors, in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`, and room left for the help of 5.2 Note 2027-01-01: written (switch, port, password asked, certificate file, errors; the other nine languages lack 13 texts). +941 B gzip against the page of `m6-language-packs`, 10,548 B left; Chromium at 320 px in French passes. The help of 5.2 costs the image nothing.
+- [ ] 5.2 Help and guides in both languages: where to find the certificate, the authority rather than the broker's own, P-256, P-384 or RSA, the name of the broker, short chains, what an open MQTT page allows. Check: help tests; the commands of the guide make a certificate that Nova accepts Note 2027-01-01: help and guides written in English and French. The two openssl commands of `home-meter.md` were run (OpenSSL 3.5) and their authority, and their broker certificate as an exact match, accepted by `tls-client` against `openssl s_server`, by address and by name (throwaway test). The Mosquitto add-on steps come from its documentation, not tried.
+- [ ] 5.3 `api/mqtt.md` and `firmware/esp32/README.md`. Check: read again Note 2027-01-01: `api/mqtt.md` written ("Connection"); `firmware/esp32/README.md` not done here.
 - [ ] 5.4 `tools/check.sh` on the merged tree. Check: every job passes
 
 ## 6. Hardware, owner

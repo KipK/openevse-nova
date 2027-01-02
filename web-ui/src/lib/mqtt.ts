@@ -15,7 +15,8 @@ export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number
 export type MqttState = 'disabled' | 'waiting_network' | 'connecting' | 'connected' | 'backoff' | 'yielded';
 export type MqttStatus = {
   state: MqttState;
-  last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory' | null;
+  last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory'
+    | 'tls_certificate' | 'tls_handshake' | 'clock_not_set' | null;
   last_error_age_ms: number | null;
   connected_for_ms: number | null;
   commands_refused: boolean;
@@ -26,6 +27,8 @@ export type MqttSettings = {
   enabled: boolean;
   host: string;
   port: number;
+  /** Encrypted connection. */
+  tls: boolean;
   protocol: '5' | '3.1.1';
   client_id: string;
   user: string;
@@ -33,7 +36,8 @@ export type MqttSettings = {
   home_assistant: boolean;
   accept_commands: boolean;
 };
-export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
+/** `certificate_set`: a broker certificate is stored. It has its own route. */
+export type MqttDocument = MqttSettings & { password_set: boolean; certificate_set: boolean; status: MqttStatus };
 
 export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean; http_inputs: Quantity[]; grid_overrun_delay_s: number };
 export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
@@ -45,7 +49,7 @@ export type MqttForm = Omit<MqttSettings, 'port'> & {
   was: Pick<MqttSettings, 'home_assistant' | 'accept_commands'>;
 };
 
-export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
+export function toForm({ password_set: _, certificate_set: __, status: ___, ...settings }: MqttDocument): MqttForm {
   return { ...settings, password: '', clear_password: false, was: { home_assistant: settings.home_assistant, accept_commands: settings.accept_commands } };
 }
 
@@ -60,6 +64,24 @@ export function toUpdate({ password, clear_password, port, home_assistant, accep
   if (!settings.user || (!password && clear_password)) update.password = '';
   else if (password) update.password = password;
   return update;
+}
+
+/**
+ * The DER of a PEM or DER certificate file, or the message that refuses it before anything is sent. Nova checks the rest.
+ */
+export function readCertificate(bytes: Uint8Array): Uint8Array | 'mqtt.certificate_key' | 'mqtt.certificate_one' {
+  const text = new TextDecoder().decode(bytes);
+  // A private key in DER is a sequence that starts with a number, its version; a certificate starts with a sequence.
+  const content = 2 + (bytes[1]! & 0x80 ? bytes[1]! & 0x7f : 0);
+  if (text.includes('PRIVATE KEY') || (bytes[0] === 0x30 && bytes[content] === 0x02)) return 'mqtt.certificate_key';
+  if (!text.includes('-----BEGIN')) return bytes;
+  const blocks = [...text.matchAll(/-----BEGIN (?:X509 )?CERTIFICATE-----([^-]*)-----END/g)];
+  try {
+    if (blocks.length === 1) return Uint8Array.from(atob(blocks[0]![1]!), character => character.charCodeAt(0));
+  } catch {
+    // Not base64: no certificate.
+  }
+  return 'mqtt.certificate_one';
 }
 
 /** The PUT document. It always carries `use_retained`: an absent one would mean false. */

@@ -6,6 +6,26 @@ document of the HTTP API (`GET /api/v1/state`), and the lists of codes are the s
 
 `<base>` is the base topic of the MQTT settings.
 
+## Connection
+
+The connection is clear, or encrypted with the MQTT setting `tls` (off by default), on the
+configured port. Encrypted means TLS 1.3 only: Nova sends CONNECT once the broker is verified, and
+never falls back to a clear connection. A clear and an encrypted session carry the same topics,
+payloads, commands and announcements.
+
+- A broker certificate stored with `PUT installer/mqtt/certificate` is the only thing then trusted:
+  as the authority that signed the broker's certificate, or as that certificate itself, whose name
+  and dates are not checked then. With none stored, Let's Encrypt is trusted.
+- Accepted keys: ECDSA P-256 and P-384, RSA 2048 to 4096 bits. The broker sends a short chain
+  (6,144 bytes at most) and asks for no client certificate.
+- The name or address of the setting `host` must be in the broker's certificate.
+- `status.last_error` tells the failures apart: `tls_certificate` and `clock_not_set` (dates to
+  check, no time yet) are tried again after 60 s, or within 5 s of the clock being set;
+  `tls_handshake` after the usual delays.
+- Turning `tls` off while a password is stored needs `password` again. Storing or removing the
+  certificate always needs an installer session, and ends the MQTT session.
+- No encrypted connection is opened while an updated image is not confirmed.
+
 ## Topics
 
 Each value has its own topic under `<base>/`. The payload is raw text, never JSON.

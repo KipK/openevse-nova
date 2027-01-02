@@ -8,7 +8,7 @@ const login = '/api/v1/auth/login';
 const path = '/api/v1/installer/mqtt';
 const advance = vi.advanceTimersByTimeAsync;
 const settings = {
-  enabled: true, host: 'broker.lan', port: 1883, protocol: '5', client_id: 'nova-garage', user: 'nova', base_topic: 'nova/garage',
+  enabled: true, host: 'broker.lan', port: 1883, tls: false, protocol: '5', client_id: 'nova-garage', user: 'nova', base_topic: 'nova/garage',
   home_assistant: false, accept_commands: false,
 };
 const status = {
@@ -16,7 +16,7 @@ const status = {
   dropped: { retained: 0, unknown_topic: 0, oversized: 0 },
 };
 const document_ = (extra: Record<string, Json> = {}, over: Record<string, Json> = {}): Json =>
-  ({ ...settings, password_set: true, status: { ...status, ...extra }, ...over });
+  ({ ...settings, password_set: true, certificate_set: false, status: { ...status, ...extra }, ...over });
 let fake: FakeApi;
 
 beforeEach(() => {
@@ -380,4 +380,83 @@ it('shows the two options and the broker text in French', async () => {
   expect(field('Home Assistant')).toBeTruthy();
   expect(field('Accepter les commandes')).toBeTruthy();
   expect(screen.getByText('Toute personne qui peut publier sur le broker peut piloter la charge.')).toBeTruthy();
+});
+
+const certificate = '/api/v1/installer/mqtt/certificate';
+const tls = () => field('Encrypted connection (TLS)');
+const choose = (content: string | Uint8Array<ArrayBuffer>) =>
+  fireEvent.change(field('Certificate file (PEM or DER)'), { target: { files: [new File([content], 'ca.crt')] } });
+/** The smallest shape of a certificate: a sequence that starts with a sequence. */
+const pem = '-----BEGIN CERTIFICATE-----\nMAMwAQA=\n-----END CERTIFICATE-----\n';
+
+it.each([
+  [1883, true, '8883'], [9001, true, '9001'], [8883, false, '1883'], [9001, false, '9001'],
+])('port %i, encryption turned %s: %s, and nothing sent', async (port, on, after) => {
+  await start(json(200, document_({}, { port, tls: !on })));
+  await fireEvent.click(tls());
+  expect(field('Broker port').value).toBe(after);
+  expect(fake.http.sent('PUT', path)).toHaveLength(0);
+});
+
+it('asks for the password again when the encryption is turned off, whatever the port, and sends the option', async () => {
+  fake.http.on('PUT', path, apiError(422, 'invalid_field', { field: 'password' }));
+  await start(json(200, document_({}, { port: 9001, tls: true })));
+  expect(screen.queryByText(/^Without encryption/)).toBeNull();
+  await fireEvent.click(tls());
+  expect(screen.getByText(/^Without encryption: type the MQTT password again/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await advance(0);
+  expect(body().tls).toBe(false);
+  expect(screen.getByText(/^Without encryption/).id).toBe('mqtt-password-error');
+});
+
+it('says whether a certificate is stored, and removes it', async () => {
+  fake.http.on('DELETE', certificate, json(200, { certificate_set: false }));
+  await start(json(200, document_({}, { tls: true, certificate_set: true })));
+  expect(screen.getByText('A certificate is stored.')).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove the certificate' }));
+  await advance(0);
+  expect(screen.getByText(/^No certificate/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remove the certificate' })).toBeNull();
+});
+
+it('sends a PEM certificate as DER at once and keeps the unsaved edits', async () => {
+  fake.http.on('PUT', certificate, json(200, { certificate_set: true }));
+  await start();
+  await fireEvent.click(tls());
+  await choose('issuer text\n' + pem);
+  await vi.waitFor(() => expect(screen.getByText('A certificate is stored.')).toBeTruthy());
+  const sent = fake.http.sent('PUT', certificate)[0]!;
+  expect(sent.headers['content-type']).toBe('application/octet-stream');
+  expect((tls() as HTMLInputElement).checked).toBe(true);
+  expect(field('Broker port').value).toBe('8883');
+});
+
+it.each([
+  ['two certificates', pem.repeat(2), /must hold one certificate/],
+  ['a certificate and its key', pem + pem.replaceAll('CERTIFICATE', 'PRIVATE KEY'), /private key: keep it secret/],
+  ['a DER key', new Uint8Array([0x30, 0x81, 3, 0x02, 1, 0]), /private key: keep it secret/],
+  ['no certificate', pem.replaceAll('CERTIFICATE', 'CERTIFICATE REQUEST'), /must hold one certificate/],
+  ['more than 2048 bytes', new Uint8Array(2049).fill(0x30), /cannot use this certificate/],
+])('refuses a file with %s and sends nothing', async (_, content, text) => {
+  await start(json(200, document_({}, { tls: true })));
+  await choose(content);
+  await vi.waitFor(() => expect(screen.getByText(text)).toBeTruthy());
+  expect(fake.http.sent('PUT', certificate)).toHaveLength(0);
+});
+
+it('says when Nova refuses the certificate', async () => {
+  fake.http.on('PUT', certificate, apiError(422, 'invalid_field', { field: 'certificate' }));
+  await start(json(200, document_({}, { tls: true })));
+  await choose(new Uint8Array([0x30, 3, 0x30, 1, 0]));
+  await vi.waitFor(() => expect(screen.getByText('Nova cannot use this certificate.')).toBeTruthy());
+});
+
+it.each([
+  ['tls_certificate', /certificate is refused. Check the certificate and the broker’s name/],
+  ['tls_handshake', /encrypted connection did not open/],
+  ['clock_not_set', /does not have the time yet/],
+])('tells %s in plain words', async (last_error, text) => {
+  await start(json(200, document_({ state: 'backoff', last_error, last_error_age_ms: 0 }, { tls: true })));
+  expect(screen.getByText(text)).toBeTruthy();
 });

@@ -14,7 +14,7 @@ Il faut Home Assistant avec son intégration **MQTT**, et Nova [connecté au mê
 2. Cochez **Home Assistant** et appuyez sur **Enregistrer**.
 3. En moins de 30 secondes, Home Assistant affiche un nouvel appareil dans **Paramètres** > **Appareils et services** > **MQTT**. Il porte le nom de votre borne.
 
-Pour piloter la borne depuis Home Assistant, cochez aussi **Accepter les commandes**. **Toute personne qui peut publier sur le broker peut alors piloter la charge.** La connexion n’est pas chiffrée : gardez-la dans votre réseau domestique, avec un mot de passe sur le broker.
+Pour piloter la borne depuis Home Assistant, cochez aussi **Accepter les commandes**. **Toute personne qui peut publier sur le broker peut alors piloter la charge.** Gardez le broker dans votre réseau domestique, avec un mot de passe. Vous pouvez aussi [chiffrer la connexion](home-meter.md#chiffrer-la-connexion).
 
 Si le délestage ou la charge solaire est activé, lisez [ceci](#avant-de-changer-une-option) avant d’enregistrer.
 

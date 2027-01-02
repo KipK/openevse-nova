@@ -14,7 +14,7 @@ You need Home Assistant with its **MQTT** integration, and Nova [connected to th
 2. Tick **Home Assistant** and press **Save**.
 3. Within 30 seconds, Home Assistant shows one new device under **Settings** > **Devices & services** > **MQTT**. It has the name of your charger.
 
-To control the charger from Home Assistant, also tick **Accept commands**. **Anyone who can publish on the broker can then control charging.** The connection is not encrypted: keep it on your home network, with a password on the broker.
+To control the charger from Home Assistant, also tick **Accept commands**. **Anyone who can publish on the broker can then control charging.** Keep the broker on your home network, with a password. You can also [encrypt the connection](home-meter.md#encrypt-the-connection).
 
 With load shedding or solar charging on, read [this](#before-you-change-an-option) before you save.
 

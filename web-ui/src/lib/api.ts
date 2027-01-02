@@ -52,10 +52,11 @@ export interface ApiOptions {
 }
 
 export interface Req {
-  method: 'GET' | 'POST' | 'PUT';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   /** `/api/v1/...` */
   path: string;
   kind: RequestKind;
+  /** Sent as JSON, or as it is when it is bytes. */
   body?: unknown;
   onSend?: () => void;
   /** Send the installer token as a bearer header. */
@@ -77,6 +78,7 @@ interface Entry {
 }
 
 const JSON_TYPE = 'application/json';
+const BYTES_TYPE = 'application/octet-stream';
 
 /**
  * Client-side bound of one request, by kind (ms). A silent peer (Wi-Fi drop, Nova power cut) must not hold the
@@ -225,10 +227,10 @@ export class ApiClient {
   }
 
   /**
-   * An installer resource: bearer token, kept alive across a controller link loss. A POST or PUT always carries a JSON
+   * An installer resource: bearer token, kept alive across a controller link loss. A write always carries a JSON
    * body (`{}` by default): Nova answers 415 to one without the media type (L3, `POST /installer/wifi-scan`).
    */
-  installer<T = unknown>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, reread = false, onSend?: () => void): Promise<T> {
+  installer<T = unknown>(method: Req['method'], path: string, body?: unknown, reread = false, onSend?: () => void): Promise<T> {
     if (method !== 'GET') body ??= {};
     return this.request<T>({ method, path, kind: 'installer', body, bearer: true, onSend }, reread ? `${method} ${path}` : undefined);
   }
@@ -315,7 +317,7 @@ export class ApiClient {
       else if (image.foreign) route += '?confirm=foreign-image';
       xhr.open('POST', route);
       xhr.timeout = 305_000;
-      xhr.setRequestHeader('Content-Type', download ? JSON_TYPE : 'application/octet-stream');
+      xhr.setRequestHeader('Content-Type', download ? JSON_TYPE : BYTES_TYPE);
       if (pin !== null) {
         xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
         xhr.setRequestHeader('Nova-Installer-Pin', base64(pin));
@@ -347,7 +349,8 @@ export class ApiClient {
 
   private async send(req: Req): Promise<unknown> {
     const headers: Record<string, string> = {};
-    if (req.body !== undefined) headers['Content-Type'] = JSON_TYPE;
+    const bytes = req.body instanceof Uint8Array ? req.body as Uint8Array<ArrayBuffer> : undefined;
+    if (req.body !== undefined) headers['Content-Type'] = bytes ? BYTES_TYPE : JSON_TYPE;
     if (req.bearer && this.token !== null) headers['Authorization'] = `Bearer ${this.token}`;
     if (req.pin !== undefined) headers['Nova-Installer-Pin'] = base64(req.pin);
     // The logout request already has its header. Retire the token before pumping any later work.
@@ -360,7 +363,7 @@ export class ApiClient {
       const res = await this.doFetch(req.path, {
         method: req.method,
         headers,
-        body: req.body === undefined ? undefined : JSON.stringify(req.body),
+        body: bytes ?? (req.body === undefined ? undefined : JSON.stringify(req.body)),
         signal: abort.signal,
         cache: 'no-store',
         // Nova uses no cookie: they are for a proxy in front of it that asks for a login.

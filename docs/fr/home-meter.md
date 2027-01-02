@@ -26,7 +26,38 @@ Votre domotique peut envoyer les mesures de deux façons : par **MQTT**, ou en *
 3. Remplissez **Utilisateur** et **Mot de passe** si le broker les demande.
 4. Laissez les autres champs tels quels et appuyez sur **Enregistrer**. Plus tard, si vous changez l’adresse ou le port du broker, saisissez à nouveau le mot de passe (ou effacez-le) : Nova ne l’envoie pas de lui-même à une nouvelle adresse.
 
-**Connexion** doit afficher `Connecté`. Si **Dernière erreur** indique `La réponse du broker est illisible.`, choisissez **MQTT 3.1.1** dans **Protocole**. La connexion n’est pas chiffrée : gardez-la dans votre réseau domestique.
+**Connexion** doit afficher `Connecté`. Si **Dernière erreur** indique `La réponse du broker est illisible.`, choisissez **MQTT 3.1.1** dans **Protocole**.
+
+## Chiffrer la connexion
+
+Sans chiffrement, une personne sur votre réseau peut lire le mot de passe du broker et vos mesures. Activez le chiffrement si d’autres personnes utilisent votre réseau, ou si le broker n’est pas chez vous. Dans un réseau domestique sûr, vous pouvez vous en passer. Le broker doit proposer **TLS 1.3**. Le module complémentaire Mosquitto de Home Assistant le fait, dès qu’il a un certificat.
+
+**Si votre broker a déjà un certificat Let’s Encrypt** (par exemple celui de l’adresse de votre Home Assistant) : dans Nova, saisissez ce nom comme hôte du broker, cochez **Connexion chiffrée (TLS)** et appuyez sur **Enregistrer**. Il n’y a aucun fichier à choisir.
+
+**Sinon, fabriquez votre certificat.** Il faut un ordinateur avec OpenSSL 3, par exemple sous Linux. Dans cet exemple, le broker est à l’adresse `192.168.1.10` : mettez la vôtre. Pour un nom, écrivez `DNS:` et le nom à la place de `IP:` et de l’adresse.
+
+1. Dans un dossier vide, lancez ces deux commandes. La première crée votre propre **autorité**, la seconde le certificat du broker, signé par elle. Les deux durent dix ans.
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj "/CN=My home authority" -keyout ca.key -out ca.crt
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj "/CN=My broker" -addext "subjectAltName=IP:192.168.1.10" -addext "basicConstraints=critical,CA:FALSE" -CA ca.crt -CAkey ca.key -keyout mqtt-key.pem -out mqtt-cert.pem
+```
+
+2. Copiez `mqtt-cert.pem` et `mqtt-key.pem` dans le dossier `ssl` de Home Assistant.
+3. Dans la configuration du module Mosquitto, mettez **certfile** à `mqtt-cert.pem` et **keyfile** à `mqtt-key.pem`, puis redémarrez le module. Ne remplacez pas d’autres fichiers du dossier `ssl` : Home Assistant peut s’en servir.
+4. Dans Nova, ouvrez **Réglages** > **MQTT**. L’hôte du broker doit être exactement l’adresse ou le nom de l’étape 1. Cochez **Connexion chiffrée (TLS)** : le port passe à `8883`. Choisissez le fichier `ca.crt`, puis appuyez sur **Enregistrer**.
+
+Gardez `ca.key` en lieu sûr et ne le copiez nulle part : qui l’a peut imiter votre broker. Les fichiers dont le nom contient `key` restent secrets, et Nova ne les demande jamais.
+
+**Donnez à Nova l’autorité (`ca.crt`), pas le certificat du broker.** Vous pourrez ensuite renouveler le certificat du broker sans toucher à Nova. Si vous n’avez qu’un certificat de broker qui s’est signé lui-même, Nova accepte aussi ce fichier, jusqu’à son renouvellement.
+
+À savoir :
+
+- Nova accepte les clés **ECDSA P-256 ou P-384** et les clés **RSA** de 2048 à 4096 bits. Un seul certificat par fichier, en PEM ou en DER.
+- Le broker doit envoyer une chaîne courte : son certificat et une ou deux autorités.
+- Pour vérifier les dates, Nova a besoin de l’heure. Sans Internet, voyez le serveur de temps sur la page **Réseau**.
+- Changer ou supprimer le certificat demande le mot de passe installateur, même si la page MQTT est ouverte. Pour désactiver le chiffrement, saisissez à nouveau le mot de passe MQTT.
+- Si vous laissez la page MQTT ouverte à tous (**Accès**), toute personne sur votre réseau peut changer les réglages du broker.
 
 ## Ce qu’il faut envoyer
 
