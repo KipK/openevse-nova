@@ -188,8 +188,8 @@ def _free(unit) -> int:
 # --- one core -------------------------------------------------------------------------------------------------------
 
 def test_scenario_charger_during_a_handshake_on_one_core():
-    """Task 4.3, one unit and one step after the other, each at the moment the ClientHello of a handshake with three P-384
-    signatures and a P-384 proof reaches the broker: `mqtt` "Overrun signal during a handshake", `config` "An Off while an
+    """Task 4.3, one unit and one step after the other, each once the ClientHello of a handshake with three P-384
+    signatures and a P-384 proof has reached the broker: `mqtt` "Overrun signal during a handshake", `config` "An Off while an
     encrypted connection opens", "Upload during an encrypted handshake" and "Restart requested"."""
     image = Path(os.environ.get("NOVA_L2_SINGLE_IMAGE", ""))
     figures = {}
@@ -235,7 +235,9 @@ def test_scenario_charger_during_a_handshake_on_one_core():
 
             wait_until(lambda: state(unit)["status"]["kind"] == "paused", timeout_s=30, what="the end of the charge")
 
-            # An update: it gets the memory, then it is refused for what it holds, and the session is back.
+            # An update: it gets the memory, then it is refused for what it holds, and the session is back. The answer of
+            # the broker is held here and below: on a busy machine the handshake would be over before the request.
+            tap.answer.clear()
             began = _attempt(unit, tap)
             mark = len(emu_log(unit))
             with _open_upload(unit, length=100_000) as upload:
@@ -244,11 +246,14 @@ def test_scenario_charger_during_a_handshake_on_one_core():
                 upload.sendall(b"\x00" * 1024)
                 answer = _answer(upload, 30)
             assert answer and b"invalid_image" in answer, answer
+            tap.answer.set()
             wait_state(unit, "connected", 30)
 
             # A restart: the attempt ends, and the next start does not take it for a broker that resets Nova.
-            began = _attempt(unit, tap)
+            tap.answer.clear()
+            _attempt(unit, tap)
             old = _restart(unit)
+            tap.answer.set()
             asked = int(re.search(rf"^\s*(\d+) .*{re.escape(REQUESTED)}", old, re.M).group(1))
             ended = [ms for ms, s in states_in_log(old) if s == "backoff" and ms >= asked]
             figures["ended_after_the_restart_was_asked_ms"] = ended[0] - asked if ended else None
