@@ -17,6 +17,7 @@ mod ap_service;
 mod assets;
 mod auth;
 mod board;
+mod broker_certificate;
 mod button;
 mod command_path;
 mod command_queue;

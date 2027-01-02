@@ -22,7 +22,7 @@
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
 #         134,656 B gzipped.
 # A `release` build ends with `help: vX.Y.Z` (the commit has this version tag and the tree is clean) or `help: main`.
-# Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 12 B, at
+# Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 16 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).
 # NOVA_SIZE_REPORT=<file> appends one line per build (kind, chip, size, gate, headroom, extra cargo args) to <file>.
 # NOVA_LINT=1 runs `cargo clippy -D warnings` for the same kind and chip instead of building images.
@@ -129,10 +129,11 @@ if [ "${NOVA_LINT:-}" = 1 ]; then
 fi
 cargo build --release --no-default-features --features "$features" --target "$target" "$@"
 elf=${CARGO_TARGET_DIR:-target}/$target/release/nova-esp32
-# The hand-over note (`m2-ota-not-while-charging` design A18, task 3.6): its 12 B static must sit at
+# The hand-over note (`m2-ota-not-while-charging` design A18, task 3.6): its static must sit at
 # `_rtc_slow_persistent_start` and be the only persistent static of the image, so that the address of
 # the words never depends on the build (each persistent static is its own input section, ordered
-# by the linker). Any other static in `.rtc_slow.persistent` fails the build.
+# by the linker). 16 B: the 12 B of the note, and the word of an encrypted MQTT attempt (`m6-mqtt-tls` D6).
+# Any other static in `.rtc_slow.persistent` fails the build.
 nm=${NOVA_NM:-xtensa-esp32-elf-nm}
 command -v "$nm" >/dev/null || { echo "FAIL: $nm not found (source ~/export-esp.sh)" >&2; exit 1; }
 symbols=$("$nm" -n "$elf")
@@ -144,8 +145,8 @@ fi
 if [ "$rtc_start" != 50000000 ]; then
   echo "FAIL: _rtc_slow_persistent_start is $rtc_start, not 50000000 (the start of RTC slow memory)" >&2; exit 1
 fi
-if [ $((16#$rtc_end - 16#$rtc_start)) -ne 12 ]; then
-  echo "FAIL: .rtc_slow.persistent is $((16#$rtc_end - 16#$rtc_start)) B, not the 12 B of the hand-over note" >&2; exit 1
+if [ $((16#$rtc_end - 16#$rtc_start)) -ne 16 ]; then
+  echo "FAIL: .rtc_slow.persistent is $((16#$rtc_end - 16#$rtc_start)) B, not the 16 B of the hand-over note" >&2; exit 1
 fi
 # Symbol addresses are fixed-width hex: compared as strings (the `""` keeps awk from reading them as numbers).
 rtc_statics=$(awk -v s="$rtc_start" -v e="$rtc_end" '$2 != "A" && ($1 "") >= (s "") && ($1 "") < (e "") { print $1, $3 }' <<<"$symbols")

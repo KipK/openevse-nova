@@ -172,6 +172,8 @@ The probe takes 16 B of static RAM. `MAIN_BYTES` is unchanged: the screen words 
 
 `download.rs` and `upload.rs` have the same gain. The deepest other request, MQTT's settings stored, adds up to 21,520 B (21,296 before). `/debug/tls` of the test images stays under the router: about 24,030 B, 270 more than before, so its reading on the board is no longer that of an update.
 
+**With the newer `embedded-tls` and the encrypted session of MQTT** (`m6-mqtt-tls` 3.2, 2027-01-02, `release esp32`): 21,712 B for an update and 20,576 B for a language. P-384 is now the deepest signature (17,008 B from the handshake on, 16,768 in this table), and the route of a language takes 1,504 B. The box of the handshake is 1,712 B, counted as such in the need of a language: 16,048 B.
+
 | | `release esp32` | `test esp32` | `test esp32s3` |
 |---|---:|---:|---:|
 | Main stack, 32,768 B at least, `MAIN_BYTES` unchanged | 32,912 | 32,832 | 85,208 |

@@ -17,9 +17,10 @@
 //!    the client library, [`RETAINED`]. And `command_path::submit` takes its slot before any `.await`.
 //! 4. **Nothing else is in reach of `mqtt.rs`**: its `crate::`, `api::` and `evse_core::` paths are in
 //!    [`FIRMWARE_ALLOWED`], [`API_ALLOWED`] and [`EVSE_CORE_ALLOWED`]; `super::`, `self::` and `mod` are
-//!    refused, so nothing hides in a module of its own. `net` and `rng` are allowed whole: the station
-//!    socket and the jitter source. `http::state_context`, which HTTP uses too, reads the settings
-//!    through a shared reference.
+//!    refused, so nothing hides in a module of its own. `net`, `rng`, `tls` and `broker_certificate` are
+//!    allowed whole: the station socket, the jitter source, the encrypted connection and the certificate
+//!    it trusts. `http::state_context`, which HTTP uses too, reads the settings through a shared
+//!    reference.
 //!
 //! 5. **A report over HTTP** (`m3-http-inputs`) goes the same way: rules 1 and 2 hold for its decoder,
 //!    `crates/api/src/input_report.rs`, and for `firmware/esp32/src/report_path.rs`, whose `crate::` paths
@@ -92,8 +93,13 @@ const RETAINED: &str = "retained: msg.retained(),";
 /// `crate::` paths `firmware/esp32/src/mqtt.rs` may name (`module` alone allows the whole module).
 const FIRMWARE_ALLOWED: &[&str] = &[
     "NOVA_VERSION",
+    // The stored certificate, read by the `config` task: it asks, and writes nothing.
+    "broker_certificate",
     "command_path",
     "config_task::read_config",
+    // The word of its own attempts, beside the note, which it cannot reach.
+    "handover_note::attempt_word",
+    "handover_note::mark_attempt",
     "heap::free",
     "http::HEAP_FLOOR_BYTES",
     "http::split_version",
@@ -101,6 +107,7 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "http::try_box_with",
     "http::try_buffer",
     "net",
+    "ota::HEAP_RESERVE_HELD_BYTES",
     // The lock type of its own statics: it holds no state.
     "raw_lock::CriticalSectionRawMutex",
     // Whether a restart is under way: it only reads.
@@ -111,6 +118,7 @@ const FIRMWARE_ALLOWED: &[&str] = &[
     "shared::published_state",
     "sntp::unix_s",
     "storage::base_mac",
+    "tls",
     "wifi::station_rssi_dbm",
 ];
 /// `api::route` is not one: it makes a `Command` from an HTTP request.

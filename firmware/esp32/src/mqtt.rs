@@ -12,26 +12,30 @@
 //! both structurally.
 //!
 //! **Memory (D5).** A session takes its memory from the heap when an attempt starts and frees it
-//! when the session ends: the two TCP buffers (1024 B each), one `minimq` buffer (512 B for one
-//! inbound packet, 1024 B transmit arena) and the boxed session future. Outside a session
-//! (disabled,
-//! waiting for the network, backoff, yielded, stopped) the task holds no heap. Admission is one
-//! synchronous step with no `.await`: the stop, restart and yield flags, the upload memory count, the
-//! settings rev, then every allocation, each one fallible and floor-checked (`http::try_buffer`,
-//! `http::try_box_with`), so a refusal frees what was taken and is `no_memory`, never a reset.
-//! [`HELD_BYTES`] publishes what the session holds, for the upload's admission (task 5.6).
+//! when the session ends: the two TCP buffers (1024 B each) or the `tls::Memory` of an encrypted one,
+//! one `minimq` buffer (512 B for one inbound packet, 1024 B transmit arena) and the boxed session
+//! future. Outside a session (disabled, waiting for the network, backoff, yielded, stopped) the task
+//! holds no heap. Admission is one synchronous step with no `.await`, [`admit`]: the stop, restart and
+//! yield flags, the upload memory count, the settings rev, then every allocation, each one fallible and
+//! floor-checked (`http::try_buffer`, `http::try_box_with`), so a refusal frees what was taken and is
+//! `no_memory`, never a reset. An encrypted session leaves the reserve of an update free as well, what
+//! its handshake takes included (`m6-mqtt-tls` D7). [`HELD_BYTES`] publishes what the session holds, for
+//! the admission of an update or a language, which count on it.
 //!
 //! **Ownership of the socket (F8).** The task owns the socket and the buffers outside the session
 //! future. However the session ends (error, settings change, upload yield, link down, factory
 //! reset) the future is dropped first, then the socket is aborted (`abort()`), flushed for at most
-//! 200 ms so the RST goes out (A28), dropped, and only then are the buffers freed.
+//! 200 ms so the RST goes out (A28), dropped, and only then are the buffers wiped and freed.
 //!
 //! **Restart (`m6-mqtt-tls` D6).** Once a restart is requested no attempt starts: the loop stops for
 //! good, and an attempt that is not connected yet is cut at once ([`watch`], woken by
 //! [`restart_requested`]). A session that is open goes on until the reset, as do its commands.
 //!
-//! **Encryption (`m6-mqtt-tls` D4).** With the option `tls` no connection is opened, never a clear one.
-//! The encrypted session is that change's task 3.2.
+//! **Encryption (`m6-mqtt-tls` D3 to D6).** With the option `tls` the session runs on a verified TLS
+//! connection or not at all: [`encrypted`] asks for the stored certificate (`broker_certificate`), opens
+//! the TCP connection, verifies the broker, and only then is the CONNECT written. Nothing falls back to
+//! a clear one. No such attempt before the image is confirmed. The session itself is the same for both,
+//! over a [`Link`]. What is dropped of `poll()` loses nothing with TLS either (`tls_client`).
 //!
 //! **Cancellation (A19).** `poll()` and `subscribe()` are cancel-safe (the read of embassy-net's
 //! `TcpSocket` copies bytes only in the poll that returns `Ready`); `publish()` is not, so it never
@@ -78,6 +82,7 @@
 
 use core::cell::Cell;
 use core::fmt::Write as _;
+use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use alloc::boxed::Box;
@@ -88,18 +93,22 @@ use api::mqtt::command::{Admission, Commands, FILTER_SUFFIX, Message, REFUSED_SU
 use api::mqtt::discovery::Device;
 use api::mqtt::dispatch::{Dispatched, SessionRx, dispatch};
 use api::mqtt::publish::{FREED_INTERVAL_MS, Observation, Scheduler, SliceWriter, Topic, observe};
-use api::mqtt::reconnect::{ErrorKind, Reconnect, connack_error, cut_closing_session};
+use api::mqtt::reconnect::{
+    ErrorKind, Reconnect, STABLE_SESSION_MS, connack_error, cut_closing_session,
+    held_for_image_mark,
+};
 use api::mqtt::resource::{ConnectionState, SessionStatus, ends_the_session, mqtt_result};
 use api::mqtt::upload_yield::{Resume, UploadMemory, YieldGate};
-use config::{Completion, MqttProtocol, MqttSettings};
+use config::{CERTIFICATE_MAX, Completion, MqttProtocol, MqttSettings};
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_futures::yield_now;
 use embassy_net::dns::DnsQueryType;
-use embassy_net::tcp::TcpSocket;
+use embassy_net::tcp::{self, TcpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Stack};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embedded_io_async::{Error as _, ErrorType, Read, Write};
 use evse_core::measurement::Quantity;
 use heapless::String;
 use log::{info, warn};
@@ -108,18 +117,24 @@ use minimq::{
     Publication, Session, SubscriptionOptions, ToPayload, TopicFilter, Will,
 };
 
+use tls_client::{CertificateDer, LETS_ENCRYPT, TlsError, Trust, authority};
+
+use crate::broker_certificate::{self, Stored};
 use crate::command_path;
 use crate::config_task::read_config;
+use crate::handover_note::{attempt_word, mark_attempt};
 use crate::http::{split_version, state_context, try_box_with, try_buffer};
 use crate::net;
+use crate::ota::HEAP_RESERVE_HELD_BYTES;
 use crate::raw_lock::CriticalSectionRawMutex as CS;
 use crate::rng::{self, Purpose};
 use crate::shared::{MQTT_READINGS, published_session_limit, published_state};
 use crate::sntp::unix_s;
 use crate::storage::base_mac;
+use crate::tls::{self, Records, Stream, Tcp, wipe};
 use crate::wifi::station_rssi_dbm;
 
-/// TCP buffers of one session (D5, A29).
+/// TCP buffers of one clear session (D5, A29).
 const TCP_RX: usize = 1024;
 const TCP_TX: usize = 1024;
 /// The one `minimq` buffer: `rx` holds exactly one inbound packet (and is announced as the Maximum
@@ -127,8 +142,6 @@ const TCP_TX: usize = 1024;
 /// (the largest QoS 0 packet is the CONNECT, about 230 B, A19).
 const MQTT_RX: usize = 512;
 const MQTT_TX: usize = 1024;
-/// The buffers of one session, without the boxed future.
-const BUFFER_BYTES: usize = TCP_RX + TCP_TX + MQTT_RX + MQTT_TX;
 
 const KEEPALIVE_S: u16 = 30;
 /// smoltcp aborts a socket that hears nothing from its peer for this long. A quiet broker sends
@@ -142,8 +155,6 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A `publish()` or SUBSCRIBE write that does not complete is a lost session: minimq's keepalive
 /// timer runs only inside `poll()` (D3).
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-/// The RST of an aborted socket goes out at the stack's next poll (A28).
-const FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
 /// The `offline` publish of an orderly close, which leaves the rest of the grace to the DISCONNECT.
 const OFFLINE_TIMEOUT: Duration = Duration::from_millis(700);
 /// Look-up period of [`watch`] once a settings change is pending, so the grace is kept to ~20 ms.
@@ -162,6 +173,8 @@ const READ_MAX: Duration = Duration::from_secs(1);
 const ONLINE_WAIT: Duration = Duration::from_secs(10);
 /// Resume check while yielded: the upload's memory may be freed by another task at any time (D5).
 const YIELD_TICK: Duration = Duration::from_millis(20);
+/// The longest wait without a look at the clock (`m6-mqtt-tls` D6) or the image mark.
+const IDLE_MAX: Duration = Duration::from_secs(1);
 /// `poll()` returns handled per turn before `yield_now` (D6, F5).
 const TURN: u8 = 8;
 /// Where Home Assistant says that it starts (`m3-mqtt-discovery` A13).
@@ -170,8 +183,8 @@ const HOME_ASSISTANT_STATUS: &str = "homeassistant/status";
 /// The yield flag (held by the upload's resume token) and the live upload memory count (D5, F1,
 /// I9): `api::mqtt::upload_yield`.
 static UPLOAD_YIELD: YieldGate = YieldGate::new();
-/// The heap the session holds, 0 outside a session. The upload counts it as free in `fw::admit` and
-/// waits for it to be 0 (D5 step 3).
+/// The heap the session holds, 0 outside a session: the sum of every [`Held`]. An update and a language
+/// count it as free in their admission, and wait for it to be 0 (D5 step 3).
 static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// A factory reset began: no session and no attempt until the restart (D7).
@@ -287,6 +300,8 @@ pub fn factory_reset_began() {
 
 /// A restart is requested, and its flag is set already: an attempt under way ends now.
 pub fn restart_requested() {
+    // Nor is the reset the broker's doing: a session already open goes on until it.
+    mark_attempt(false);
     TASK_WAKE.signal(());
 }
 
@@ -313,6 +328,23 @@ pub fn upload_memory() -> UploadMemory<'static> {
 /// The heap the session holds now, for `fw::admit`'s free heap and the upload's wait.
 pub fn held_bytes() -> usize {
     HELD_BYTES.load(Ordering::Acquire)
+}
+
+/// Counts a block of the session in [`held_bytes`] while it lives. Made in the step that takes the block,
+/// and dropped after it.
+pub struct Held(usize);
+
+impl Held {
+    pub fn new(bytes: usize) -> Self {
+        HELD_BYTES.fetch_add(bytes, Ordering::AcqRel);
+        Self(bytes)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD_BYTES.fetch_sub(self.0, Ordering::AcqRel);
+    }
 }
 
 /// An upload holds the memory, or asked for it: no session, no attempt.
@@ -365,12 +397,16 @@ async fn watch(stack: Stack<'static>, rev: u32) -> Cancel {
         if net::station_address(stack).is_none() {
             return Cancel::LinkDown;
         }
-        if crate::restart::requested() && status().state != ConnectionState::Connected {
+        let (state, since) = (status().state, status().connected_since_ms);
+        if crate::restart::requested() && state != ConnectionState::Connected {
             return Cancel::Restart;
+        }
+        if since.is_some_and(|since| now_ms().saturating_sub(since) >= STABLE_SESSION_MS) {
+            mark_attempt(false);
         }
         let tick = if closing(rev) {
             let since = *closing_since.get_or_insert_with(Instant::now);
-            let connected = status().state == ConnectionState::Connected;
+            let connected = state == ConnectionState::Connected;
             if cut_closing_session(connected, since.elapsed().as_millis()) {
                 return if STOPPED.load(Ordering::Acquire) {
                     Cancel::Reset
@@ -419,7 +455,11 @@ struct Kept {
 /// `mqtt` (core 0): see the module doc. `host`: the host name in force. Never ends.
 #[embassy_executor::task]
 pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
-    let mut policy = Reconnect::new();
+    let mut policy = Reconnect::at_start(attempt_word(), now_ms());
+    mark_attempt(false);
+    if policy.is_held(now_ms()) {
+        warn!("mqtt: reset during an encrypted attempt, no other one for 5 minutes");
+    }
     let mut kept = Kept {
         host,
         scheduler: Scheduler::new(),
@@ -441,8 +481,12 @@ pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
             idle(None).await;
             continue;
         }
-        let (enabled, home_assistant) =
-            read_config(|c| (c.mqtt().enabled, c.mqtt().home_assistant)).unwrap_or_default();
+        let (enabled, home_assistant, waits_for_mark) = read_config(|c| {
+            let s = c.mqtt();
+            let waits = held_for_image_mark(s.tls, c.is_image_confirmed());
+            (s.enabled, s.home_assistant, waits)
+        })
+        .unwrap_or_default();
         kept.announced.stored(home_assistant);
         if !enabled {
             set_state(ConnectionState::Disabled);
@@ -470,17 +514,20 @@ pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
         policy.resume(now);
         if net::station_address(stack).is_none() {
             set_state(ConnectionState::WaitingNetwork);
-            idle(Some(Duration::from_secs(1))).await;
+            idle(Some(IDLE_MAX)).await;
             continue;
         }
-        if !policy.may_attempt(now) {
+        if unix_s().is_some() {
+            policy.clock_is_set(now);
+        }
+        // The mark is never undone, and the option cannot be turned on before it (409).
+        if waits_for_mark || !policy.may_attempt(now) {
             set_state(ConnectionState::Backoff);
             let wait = policy
                 .next_attempt_at()
-                .map_or(Duration::from_secs(1), |at| {
-                    Duration::from_millis(at.saturating_sub(now))
-                });
-            idle(Some(wait)).await;
+                .map(|at| Duration::from_millis(at.saturating_sub(now)))
+                .filter(|_| !waits_for_mark);
+            idle(Some(wait.unwrap_or(IDLE_MAX).min(IDLE_MAX))).await;
             continue;
         }
         set_state(ConnectionState::Connecting);
@@ -505,17 +552,58 @@ pub async fn mqtt_task(stack: Stack<'static>, host: &'static str) -> ! {
     }
 }
 
-/// What the synchronous admission step takes.
-struct Memory {
-    rx: Vec<u8>,
-    tx: Vec<u8>,
-    storage: Vec<u8>,
+/// The buffers of the socket, and of TLS.
+enum Buffers {
+    Clear { rx: Vec<u8>, tx: Vec<u8> },
+    Encrypted(tls::Memory),
 }
 
-/// The one synchronous admission step (D5): stop, restart and yield flags, upload memory, settings
-/// rev, up-front heap sum, then every buffer. No `.await` here and none between this call and the end of the
-/// admission in [`attempt`], so an upload on the same core cannot slip in.
-fn admit(rev: u32) -> Result<Memory, Outcome> {
+impl Buffers {
+    fn take(encrypted: bool) -> Option<Self> {
+        if encrypted {
+            return tls::Memory::take().ok().map(Self::Encrypted);
+        }
+        let (rx, tx) = (try_buffer(TCP_RX)?, try_buffer(TCP_TX)?);
+        Some(Self::Clear { rx, tx })
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Clear { .. } => TCP_RX + TCP_TX,
+            Self::Encrypted(_) => tls::MEMORY_BYTES,
+        }
+    }
+
+    fn split(&mut self) -> (Tcp<'_>, Option<Records<'_>>) {
+        match self {
+            Self::Clear { rx, tx } => (Tcp { rx, tx }, None),
+            Self::Encrypted(memory) => {
+                let (tcp, records) = memory.split();
+                (tcp, Some(records))
+            }
+        }
+    }
+
+    fn wipe(&mut self) {
+        match self {
+            Self::Clear { tx, .. } => wipe(tx),
+            Self::Encrypted(memory) => memory.wipe(),
+        }
+    }
+}
+
+/// What one attempt holds from its admission to its end, but for its future. `_held` is the last, so
+/// it is dropped after what it counts.
+struct Memory {
+    buffers: Buffers,
+    storage: Vec<u8>,
+    _held: Held,
+}
+
+/// What is looked at, in one step with the allocations: stop, restart and yield flags, upload memory,
+/// settings rev. No `.await` here and none between this call and the end of the admission in
+/// [`attempt`], so an upload on the same core cannot slip in.
+fn admit(rev: u32, encrypted: bool) -> Result<Memory, Outcome> {
     if STOPPED.load(Ordering::Acquire) {
         return Err(Outcome::Cancelled(Cancel::Reset));
     }
@@ -529,30 +617,49 @@ fn admit(rev: u32) -> Result<Memory, Outcome> {
     if MQTT_READINGS.rev() != rev {
         return Err(Outcome::Settings);
     }
-    if crate::heap::free().saturating_sub(BUFFER_BYTES + future_bytes(session))
-        < crate::http::HEAP_FLOOR_BYTES
-    {
-        return Err(Outcome::Failed(ErrorKind::NoMemory));
-    }
     let no_memory = || Outcome::Failed(ErrorKind::NoMemory);
-    let rx = try_buffer(TCP_RX).ok_or_else(no_memory)?;
-    let tx = try_buffer(TCP_TX).ok_or_else(no_memory)?;
+    let buffers = Buffers::take(encrypted).ok_or_else(no_memory)?;
     let storage = try_buffer(MQTT_RX + MQTT_TX).ok_or_else(no_memory)?;
-    Ok(Memory { rx, tx, storage })
+    Ok(Memory {
+        _held: Held::new(buffers.bytes() + storage.len()),
+        buffers,
+        storage,
+    })
 }
 
-/// The size of the future a function returns, known only by naming the function: the up-front
-/// heap sum counts the real session future, not an estimate.
-fn future_bytes<A, B, C, D, R>(_: impl FnOnce(A, B, C, D) -> R) -> usize {
-    core::mem::size_of::<R>()
+/// The end of the admission of an encrypted session, which holds its memory as long as it lasts: with
+/// what its handshake takes, it leaves a page what it needs to be served, and an Off enough to be stored
+/// within 5,000 ms, which the charger gets before (`m6-mqtt-tls` D7).
+fn leaves_the_reserve() -> bool {
+    crate::heap::free() >= HEAP_RESERVE_HELD_BYTES + tls::handshake_bytes() + CERTIFICATE_MAX
 }
 
-/// What the session future takes in: a copy of the stored settings, the rev read before them, and
-/// the resolved broker.
-struct Args {
+/// What the session future takes in: a copy of the stored settings, the rev read before them, the
+/// resolved broker, the `minimq` buffer and what the task keeps.
+struct Args<'a> {
     settings: MqttSettings,
     rev: u32,
     broker: IpEndpoint,
+    storage: &'a mut [u8],
+    kept: &'a mut Kept,
+}
+
+/// An admitted attempt, clear or encrypted.
+struct Running<'a> {
+    future: Pin<Box<dyn Future<Output = Outcome> + 'a>>,
+    _held: Held,
+}
+
+/// The attempt in a heap block of its own.
+fn boxed<'a, F: Future<Output = Outcome> + 'a>(
+    args: Args<'a>,
+    make: impl FnOnce(Args<'a>) -> F,
+) -> Option<Running<'a>> {
+    let future = try_box_with(args, make).ok()?;
+    Some(Running {
+        future: Box::into_pin(future),
+        _held: Held::new(size_of::<F>()),
+    })
 }
 
 /// One attempt: resolve, admit, connect, run the session, and tear it down in order (module doc).
@@ -572,64 +679,139 @@ async fn attempt(stack: Stack<'static>, kept: &mut Kept) -> Outcome {
     drop(host);
 
     // From here to the first `.await` below is the synchronous admission step.
-    let Memory {
-        mut rx,
-        mut tx,
-        mut storage,
-    } = match admit(rev) {
-        Ok(memory) => memory,
-        Err(outcome) => return outcome,
-    };
-    let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
-    socket.set_timeout(Some(SOCKET_TIMEOUT));
     let Some(settings) = read_config(|c| c.mqtt().clone()) else {
         return Outcome::Failed(ErrorKind::Protocol);
     };
-    // Never in clear (module doc). On the copy the session would use, so no later change slips past
-    // it.
-    if settings.tls {
-        return Outcome::Failed(ErrorKind::TlsHandshake);
-    }
+    let tls = settings.tls;
+    let mut memory = match admit(rev, tls) {
+        Ok(memory) => memory,
+        Err(outcome) => return outcome,
+    };
+    let (tcp, records) = memory.buffers.split();
+    let mut socket = TcpSocket::new(stack, tcp.rx, tcp.tx);
+    socket.set_timeout(Some(SOCKET_TIMEOUT));
     let args = Args {
         settings,
         rev,
         broker: IpEndpoint::new(address, port),
+        storage: &mut memory.storage,
+        kept,
     };
-    // A refusal drops `args` with the closure; what `admit` took goes back as the scope ends.
-    let fut = match try_box_with((), |()| session(&mut socket, &mut storage, kept, args)) {
-        Ok(boxed) => boxed,
-        Err(()) => return Outcome::Failed(ErrorKind::NoMemory),
+    // With the option there are records, and no way to a clear session. A refusal drops `args`; what
+    // `admit` took goes back as the scope ends.
+    let Some(mut running) = (match records {
+        None => boxed(args, |args| clear(&mut socket, args)),
+        Some(records) => boxed(args, |args| encrypted(&mut socket, records, args))
+            .filter(|_| leaves_the_reserve()),
+    }) else {
+        return Outcome::Failed(ErrorKind::NoMemory);
     };
-    let session_bytes = core::mem::size_of_val(&*fut);
     #[cfg(feature = "test-hooks")]
-    info!("mqtt: session holds {} B", BUFFER_BYTES + session_bytes);
-    HELD_BYTES.store(BUFFER_BYTES + session_bytes, Ordering::Release);
+    info!("mqtt: session holds {} B", held_bytes());
+    // A broker that makes Nova reset is not tried again at once by the next start (`m6-mqtt-tls` D6).
+    mark_attempt(tls);
     // The first `.await` of the admitted attempt.
-    let mut pinned = Box::into_pin(fut);
-    let outcome = match select(watch(stack, rev), pinned.as_mut()).await {
+    let outcome = match select(watch(stack, rev), running.future.as_mut()).await {
         Either::First(cancel) => Outcome::Cancelled(cancel),
         Either::Second(end) => end,
     };
     // Teardown, in order (F8): the future first, then the socket (RST out), then the memory.
-    drop(pinned);
-    HELD_BYTES.store(BUFFER_BYTES, Ordering::Release);
-    socket.abort();
-    let _ = with_timeout(FLUSH_TIMEOUT, socket.flush()).await;
-    drop(socket);
+    drop(running);
+    tls::reset(socket).await;
     // A13: the CONNECT with the broker password sat in both.
-    wipe(&mut storage);
-    wipe(&mut tx);
-    drop(storage);
-    drop(tx);
-    drop(rx);
-    HELD_BYTES.store(0, Ordering::Release);
+    wipe(&mut memory.storage);
+    memory.buffers.wipe();
+    mark_attempt(false);
     outcome
 }
 
-/// Zero a buffer about to be freed; `black_box` keeps the compiler from dropping the stores.
-fn wipe(buf: &mut [u8]) {
-    buf.fill(0);
-    core::hint::black_box(buf);
+/// A clear connection, then the session.
+///
+/// Like [`encrypted`], not an `async fn`, whose future would hold its arguments twice.
+#[expect(clippy::manual_async_fn)]
+fn clear<'a>(
+    socket: &'a mut TcpSocket<'_>,
+    mut args: Args<'a>,
+) -> impl Future<Output = Outcome> + 'a {
+    async move {
+        match connect(socket, args.broker).await {
+            Ok(()) => session(Link::Clear(socket), &mut args).await,
+            Err(kind) => Outcome::Failed(kind),
+        }
+    }
+}
+
+/// An encrypted connection, then the session, which the broker sees nothing of before it is verified
+/// (`m6-mqtt-tls` D3 to D5). The certificate is read after the rev, so a change of it ends the attempt.
+/// Before the connection: with a damaged one, none is opened.
+#[expect(clippy::manual_async_fn)]
+fn encrypted<'a>(
+    socket: &'a mut TcpSocket<'_>,
+    records: Records<'a>,
+    mut args: Args<'a>,
+) -> impl Future<Output = Outcome> + 'a {
+    async move {
+        let certificate = match broker_certificate::stored().await {
+            Ok(certificate) => certificate,
+            Err(kind) => return Outcome::Failed(kind),
+        };
+        if let Err(kind) = connect(socket, args.broker).await {
+            return Outcome::Failed(kind);
+        }
+        let mut connection = tls::connection(socket, records);
+        if let Err(kind) = verify(&mut connection, &args.settings.host, certificate).await {
+            return Outcome::Failed(kind);
+        }
+        // A certificate under way to the flash, or out of it: this broker was perhaps accepted with the
+        // former one. The next attempt waits for the end of it.
+        if broker_certificate::changing() {
+            return Outcome::Settings;
+        }
+        session(Link::Encrypted(&mut connection.tls), &mut args).await
+    }
+}
+
+/// The handshake, against the stored certificate alone, or without one against the authorities of the
+/// image (`m6-mqtt-tls` D1). The certificate and the box of the handshake are back in the heap after it.
+async fn verify(
+    connection: &mut tls::Connection<'_, '_>,
+    host: &str,
+    certificate: Option<Stored>,
+) -> Result<(), ErrorKind> {
+    let _held = Held::new(tls::handshake_bytes());
+    let der: CertificateDer;
+    let anchor;
+    let trust = match &certificate {
+        Some(stored) => {
+            der = stored.der.as_slice().into();
+            anchor = authority(&der);
+            Trust::stored(&stored.der, &anchor)
+        }
+        None => Trust {
+            authorities: &LETS_ENCRYPT,
+            certificate: None,
+        },
+    };
+    // A burst of messages in one record could be larger than the reception buffer (D7).
+    connection.tls.ask_small_records();
+    connection
+        .handshake(host, trust)
+        .await
+        .map_err(|error| match error {
+            tls::Error::Busy | tls::Error::NoMemory => ErrorKind::NoMemory,
+            tls::Error::ClockNotSet => ErrorKind::ClockNotSet,
+            tls::Error::Timeout => ErrorKind::Timeout,
+            tls::Error::Certificate(_) => ErrorKind::TlsCertificate,
+            tls::Error::Handshake(_) => ErrorKind::TlsHandshake,
+        })
+}
+
+async fn connect(socket: &mut TcpSocket<'_>, broker: IpEndpoint) -> Result<(), ErrorKind> {
+    match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(ErrorKind::Tcp),
+        Err(_) => Err(ErrorKind::Timeout),
+    }
 }
 
 async fn resolve(stack: Stack<'static>, host: &str) -> Result<IpAddress, ErrorKind> {
@@ -644,8 +826,10 @@ async fn resolve(stack: Stack<'static>, host: &str) -> Result<IpAddress, ErrorKi
 /// reason codes 0x86 and 0x87 (`connack_error`, one table for both protocols). The refusal of a
 /// measurement topic ends the session with the same reason code (0x87), so it shows as
 /// `refused`. That of an optional subscription never comes here ([`Optional`]).
-fn kind_of<E>(e: &MqError<E>) -> ErrorKind {
+fn kind_of(e: &MqError<TlsError>) -> ErrorKind {
     match e {
+        // As a packet too large.
+        MqError::Transport(TlsError::InsufficientSpace) => ErrorKind::Protocol,
         MqError::Peer(PeerError::Rejected(reason)) => {
             connack_error(u8::from(*reason)).unwrap_or(ErrorKind::Refused)
         }
@@ -660,9 +844,13 @@ fn kind_of<E>(e: &MqError<E>) -> ErrorKind {
 /// that is malformed for another reason, so the count covers both (design A19, D5). Under MQTT 3.1.1
 /// the broker is not told the 512 B bound; under MQTT 5 it withholds larger packets, so there it is a
 /// broker that sent one anyway or sent garbage. `ResourceError::PacketTooLarge` is not counted: minimq
-/// raises it for outbound packets only.
-fn counted_kind<E>(e: &MqError<E>) -> ErrorKind {
-    if matches!(e, MqError::Peer(PeerError::InvalidPacket)) {
+/// raises it for outbound packets only. Counted too: a TLS record larger than the reception buffer, from a
+/// broker that ignores the size asked for (`m6-mqtt-tls` D7).
+fn counted_kind(e: &MqError<TlsError>) -> ErrorKind {
+    if matches!(
+        e,
+        MqError::Peer(PeerError::InvalidPacket) | MqError::Transport(TlsError::InsufficientSpace)
+    ) {
         MQTT_READINGS.count_oversized();
     }
     kind_of(e)
@@ -838,26 +1026,56 @@ impl ToPayload for Payload<'_> {
     }
 }
 
-/// What `minimq` runs on. Named here, and not a parameter of the functions below, so that the client
-/// is built once (28,896 B, `m6-mqtt-tls` C5): the encrypted connection becomes a case of this type.
-type Link<'a, 's> = &'a mut TcpSocket<'s>;
-type Client<'a, 'b, 'l, 's> = minimq::Connection<'a, 'b, Link<'l, 's>>;
+/// What `minimq` runs on. One type with two cases, and not a parameter of the functions below, so that the
+/// client is built once (28,896 B, `m6-mqtt-tls` C5).
+enum Link<'a, 't, 's> {
+    Clear(&'a mut TcpSocket<'s>),
+    /// The broker is verified: `tls_client` carries nothing before.
+    Encrypted(&'a mut Stream<'t, 's>),
+}
 
-/// The session: TCP connect, CONNECT with the will, one SUBSCRIBE per configured topic, then the
+type Client<'a, 'b, 'l, 't, 's> = minimq::Connection<'a, 'b, Link<'l, 't, 's>>;
+
+impl ErrorType for Link<'_, '_, '_> {
+    type Error = TlsError;
+}
+
+fn lost(error: tcp::Error) -> TlsError {
+    TlsError::Io(error.kind())
+}
+
+// A dropped call loses nothing in either case (module doc, "Cancellation").
+impl Read for Link<'_, '_, '_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, TlsError> {
+        match self {
+            Link::Clear(socket) => socket.read(buf).await.map_err(lost),
+            Link::Encrypted(tls) => tls.read(buf).await,
+        }
+    }
+}
+
+impl Write for Link<'_, '_, '_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, TlsError> {
+        match self {
+            Link::Clear(socket) => socket.write(buf).await.map_err(lost),
+            Link::Encrypted(tls) => tls.write(buf).await,
+        }
+    }
+
+    async fn flush(&mut self) -> Result<(), TlsError> {
+        match self {
+            Link::Clear(socket) => socket.flush().await.map_err(lost),
+            Link::Encrypted(tls) => tls.flush().await,
+        }
+    }
+}
+
+/// The session on an open connection: CONNECT with the will, one SUBSCRIBE per configured topic, then the
 /// receive and publish loop, in which `online` follows the first round of values and the optional
-/// subscriptions follow `online`. Boxed by [`attempt`], which owns the socket and the buffers and
-/// tears them down however this ends. Returns only [`Outcome::Failed`] or [`Outcome::Settings`].
-async fn session(
-    socket: &mut TcpSocket<'_>,
-    storage: &mut [u8],
-    kept: &mut Kept,
-    args: Args,
-) -> Outcome {
-    let Args {
-        settings: s,
-        rev,
-        broker,
-    } = args;
+/// subscriptions follow `online`. Returns only [`Outcome::Failed`] or [`Outcome::Settings`].
+async fn session(link: Link<'_, '_, '_>, args: &mut Args<'_>) -> Outcome {
+    let (s, rev) = (&args.settings, args.rev);
+    let kept = &mut *args.kept;
     // `attempt` read `rev` before the settings copy this session runs on (I1): a store between the
     // two only makes every write of this session stale, and refuses its commands (INV6). The same
     // for the vehicle settings. Above `inbox`, which borrows their topics.
@@ -870,11 +1088,6 @@ async fn session(
         pass: Pass::new(s.home_assistant, s.accept_commands),
     };
     kept.commands.start_session(rev, s.accept_commands);
-    match with_timeout(STEP_TIMEOUT, socket.connect(broker)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(_)) => return Outcome::Failed(ErrorKind::Tcp),
-        Err(_) => return Outcome::Failed(ErrorKind::Timeout),
-    }
 
     let availability = topic_under(&s.base_topic, "availability");
     let Ok(will) = Will::new(&availability, b"offline", &[]) else {
@@ -886,7 +1099,7 @@ async fn session(
             clean_session: true,
         },
     };
-    let config = ConfigBuilder::from_buffer(storage, MQTT_RX)
+    let config = ConfigBuilder::from_buffer(args.storage, MQTT_RX)
         .and_then(|c| c.client_id(&s.client_id))
         .map(|c| c.keepalive_interval(KEEPALIVE_S).protocol(protocol))
         .and_then(|c| c.will(will.retained()))
@@ -901,7 +1114,7 @@ async fn session(
         return Outcome::Failed(ErrorKind::Protocol);
     };
     let mut client = Session::new(config);
-    let mut conn = match with_timeout(STEP_TIMEOUT, client.connect(&mut *socket)).await {
+    let mut conn = match with_timeout(STEP_TIMEOUT, client.connect(link)).await {
         Ok(Ok(conn)) => conn,
         Ok(Err(e)) => return Outcome::Failed(kind_of(&e)),
         Err(_) => return Outcome::Failed(ErrorKind::Timeout),
@@ -1189,7 +1402,7 @@ fn command_filter(filter: &str, protocol: MqttProtocol) -> TopicFilter<'_> {
 
 /// One SUBSCRIBE sent; its answer comes with a later `poll()`.
 async fn subscribe(
-    conn: &mut Client<'_, '_, '_, '_>,
+    conn: &mut Client<'_, '_, '_, '_, '_>,
     filter: TopicFilter<'_>,
 ) -> Result<Op, ErrorKind> {
     match with_timeout(WRITE_TIMEOUT, conn.subscribe(&[filter], &[])).await {
@@ -1202,7 +1415,7 @@ async fn subscribe(
 /// One publish, bounded: a failure or a timeout ends the session (a dropped `publish()` leaves the
 /// client unusable). A message that does not fit is skipped (`m3-mqtt-discovery` D2).
 async fn send(
-    conn: &mut Client<'_, '_, '_, '_>,
+    conn: &mut Client<'_, '_, '_, '_, '_>,
     topic: &str,
     payload: Payload<'_>,
     retain: bool,
@@ -1237,7 +1450,7 @@ async fn send(
 
 /// `offline`, retained, on the old base topic, then DISCONNECT. If `offline` is not out in time the
 /// client may be unusable: no DISCONNECT, the caller's abort lets the broker publish the will.
-async fn close_in_order(conn: &mut Client<'_, '_, '_, '_>, availability: &str) {
+async fn close_in_order(conn: &mut Client<'_, '_, '_, '_, '_>, availability: &str) {
     let offline = Publication::new(availability, Payload::Bytes(b"offline")).retain();
     if matches!(
         with_timeout(OFFLINE_TIMEOUT, conn.publish(offline)).await,

@@ -32,7 +32,7 @@ const TCP_TX: usize = 1024;
 /// One record to send.
 const EMISSION: usize = 1024;
 
-/// What [`Memory::take`] takes, but for the box of the handshake.
+/// What [`Memory::take`] takes. The handshake takes [`handshake_bytes`] more.
 pub const MEMORY_BYTES: usize = RECEPTION + TCP_RX + TCP_TX + EMISSION;
 
 /// The whole handshake, waits for the server included.
@@ -113,6 +113,18 @@ impl Memory {
         };
         (tcp, records)
     }
+
+    /// Zeroes the block where what Nova sends is put before it is encrypted, a password for one. The
+    /// socket only had it encrypted.
+    pub fn wipe(&mut self) {
+        wipe(&mut self.emission);
+    }
+}
+
+/// Zeroes a buffer about to be freed; `black_box` keeps the compiler from dropping the stores.
+pub fn wipe(buf: &mut [u8]) {
+    buf.fill(0);
+    core::hint::black_box(buf);
 }
 
 /// The bus of the badge reader (A27). In a handshake the computations follow the bytes received,
@@ -311,11 +323,13 @@ fn text_of<T: PartialEq>(texts: &[(T, &'static str)], of: T, other: &'static str
         .map_or(other, |(_, text)| text)
 }
 
+/// What the caller reads and writes. A dropped call loses nothing (`tls_client::TlsConnection`).
+pub type Stream<'a, 's> = TlsConnection<'a, Paced<'a, 's>>;
+
 /// One connection, over a socket that its owner has resolved and connected.
 pub struct Connection<'a, 's> {
-    /// For the caller's reads and writes, once [`handshake`](Self::handshake) has succeeded. A
-    /// dropped call loses nothing (`tls_client::TlsConnection`).
-    pub tls: TlsConnection<'a, Paced<'a, 's>>,
+    /// To be used once [`handshake`](Self::handshake) has succeeded.
+    pub tls: Stream<'a, 's>,
     bus: &'a Bus,
 }
 
@@ -367,21 +381,41 @@ type Handshake<'f> = Pin<Box<dyn Future<Output = Result<(), TlsError>> + 'f>>;
 /// compiler could see through the `dyn` and give the caller the handshake's frame (A11).
 #[inline(never)]
 fn boxed<'f, 'a: 'f, 's: 'a>(
-    tls: &'f mut TlsConnection<'a, Paced<'a, 's>>,
+    tls: &'f mut Stream<'a, 's>,
     host: &'f str,
     trust: Trust<'f>,
 ) -> Option<Handshake<'f>> {
-    let future = try_box_with((tls, host, trust), |(tls, host, trust)| async move {
-        let mut verifier = Verifier::new(host, trust)?;
-        let opened = tls.open(&mut verifier, unix_s(), random).await;
-        #[cfg(feature = "test-hooks")]
-        crate::hooks::note_signatures(verifier.signatures());
-        opened
+    let future = try_box_with((tls, host, trust), |(tls, host, trust)| {
+        opening(tls, host, trust)
     })
     .ok()?;
     #[cfg(feature = "test-hooks")]
     crate::hooks::note_handshake(size_of_val(&*future));
     Some(Box::into_pin(future))
+}
+
+/// Not an `async fn`, whose future would hold its arguments twice.
+#[expect(clippy::manual_async_fn)]
+fn opening<'f, 'a: 'f, 's: 'a>(
+    tls: &'f mut Stream<'a, 's>,
+    host: &'f str,
+    trust: Trust<'f>,
+) -> impl Future<Output = Result<(), TlsError>> + 'f {
+    async move {
+        let mut verifier = Verifier::new(host, trust)?;
+        let opened = tls.open(&mut verifier, unix_s(), random).await;
+        #[cfg(feature = "test-hooks")]
+        crate::hooks::note_signatures(verifier.signatures());
+        opened
+    }
+}
+
+/// The box of a handshake, held from its start to its end.
+pub fn handshake_bytes() -> usize {
+    fn bytes_of<A, B, C, R>(_: impl FnOnce(A, B, C) -> R) -> usize {
+        size_of::<R>()
+    }
+    bytes_of(opening)
 }
 
 fn random(bytes: &mut [u8; 64]) -> bool {

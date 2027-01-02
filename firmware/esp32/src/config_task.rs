@@ -37,7 +37,8 @@
 //! 5. the firmware update in progress (change `m1-ota`, [`crate::ota`]): one flash call, then
 //!    back to step 1, so the latest snapshot is observed and every configuration `Op` due runs
 //!    before its next call (design D6), until it waits for the upload, the final vehicle check or
-//!    its restart deadline; before it, the one flash call of a language pack that a request waits for,
+//!    its restart deadline; before it, the read of the broker certificate that an encrypted connection
+//!    waits for ([`crate::broker_certificate`]), then the one flash call of a language pack that a request waits for,
 //!    or one read of the packs once the control loop runs ([`crate::pack_path`]), then back to step 1
 //!    as after any other;
 //! 6. the image-validity sample, about once a second: after 30 s of healthy running the one
@@ -505,6 +506,11 @@ pub async fn config_task(
             restart_requested = true;
             info!("config: factory reset complete, restart requested");
             crate::restart::request();
+        }
+        // The broker certificate, for an encrypted connection that opens (`m6-mqtt-tls` D3).
+        if crate::broker_certificate::answer(map.as_mut(), certificate) {
+            fresh = false;
+            continue;
         }
         // The one flash call of a language pack, before the update's (`m6-language-packs` D7).
         if packs.turn(map.as_mut()).await {

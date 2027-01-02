@@ -13,6 +13,11 @@ pub const BACKOFF_MAX_MS: u32 = 60_000;
 pub const TLS_RETRY_MS: u32 = 60_000;
 /// A session that stayed up this long resets the backoff.
 pub const STABLE_SESSION_MS: u64 = 60_000;
+/// What an encrypted attempt leaves in the memory that a reset keeps, while it is under way.
+pub const ATTEMPT_MARK: u32 = 0x4d51_5454;
+/// The wait after a reset during an encrypted attempt: time to log in and change the settings, or to
+/// update, should the broker be what resets Nova (`m6-mqtt-tls` D6).
+pub const RESET_HOLD_MS: u64 = 300_000;
 /// Largest jitter, in thousandths of the delay (±20 %).
 pub const JITTER_MAX_PERMILLE: i32 = 200;
 
@@ -81,6 +86,8 @@ pub struct Reconnect {
     /// A set clock already shortened a wait: not again before a success or new settings, so that
     /// a verifier that still says [`ErrorKind::ClockNotSet`] is not retried at each turn.
     clock_tried: bool,
+    /// No attempt before this, whatever else shortens the wait, but for new settings.
+    held_until_ms: u64,
 }
 
 impl Default for Reconnect {
@@ -100,13 +107,33 @@ impl Reconnect {
             stopped: false,
             awaits_clock: false,
             clock_tried: false,
+            held_until_ms: 0,
         }
+    }
+
+    /// At the start of the firmware, `word` being what the last run left where [`ATTEMPT_MARK`] goes:
+    /// with the mark, that run ended by a reset during an encrypted attempt.
+    pub fn at_start(word: u32, now_ms: u64) -> Self {
+        let held = if word == ATTEMPT_MARK {
+            RESET_HOLD_MS
+        } else {
+            0
+        };
+        Reconnect {
+            held_until_ms: now_ms.saturating_add(held),
+            ..Self::new()
+        }
+    }
+
+    /// Whether the last run ended by a reset during an encrypted attempt, and attempts wait for it.
+    pub fn is_held(&self, now_ms: u64) -> bool {
+        now_ms < self.held_until_ms
     }
 
     /// Earliest start of the next attempt; `None` while yielded or stopped, whatever the backoff
     /// says.
     pub fn next_attempt_at(&self) -> Option<u64> {
-        (!self.yielded && !self.stopped).then_some(self.not_before_ms)
+        (!self.yielded && !self.stopped).then_some(self.not_before_ms.max(self.held_until_ms))
     }
 
     /// A factory reset began, or a restart is requested: no attempt follows, ever (D7, task 5.4;
@@ -175,6 +202,7 @@ impl Reconnect {
     pub fn settings_changed(&mut self, now_ms: u64) {
         self.up_since_ms = None;
         self.clock_tried = false;
+        self.held_until_ms = 0;
         self.restart(now_ms);
     }
 
@@ -414,6 +442,33 @@ mod tests {
         assert!(r.may_attempt(now + S));
         r.failed(now + S, ErrorKind::Dns, 0);
         assert_eq!(r.next_attempt_at(), Some(now + S + 2 * S));
+    }
+
+    #[test]
+    fn scenario_broker_that_resets_nova() {
+        // Nothing left, or what an image that did not know the word left there.
+        for word in [0, 1, u32::MAX, !ATTEMPT_MARK] {
+            let r = Reconnect::at_start(word, 3 * S);
+            assert!(r.may_attempt(3 * S) && !r.is_held(3 * S), "{word:#x}");
+        }
+        let end = 3 * S + RESET_HOLD_MS;
+        let started = Reconnect::at_start(ATTEMPT_MARK, 3 * S);
+        let held = |r: &Reconnect| r.next_attempt_at() == Some(end) && !r.may_attempt(end - 1);
+        assert!(held(&started) && started.may_attempt(end));
+        assert!(started.is_held(end - 1) && !started.is_held(end));
+        // Neither the clock nor an update or a language given up shortens it.
+        let mut r = started;
+        r.clock_is_set(4 * S);
+        r.yield_to_upload();
+        r.resume(5 * S);
+        assert!(held(&r));
+        // New settings do: the broker may be another one.
+        r.settings_changed(6 * S);
+        assert!(r.may_attempt(6 * S));
+        // And a restart or a factory reset allows none at all.
+        let mut r = started;
+        r.stop();
+        assert!(!r.may_attempt(end));
     }
 
     // The table of `m6-mqtt-tls` D6. Its two lines "no connection" (the image mark, a requested

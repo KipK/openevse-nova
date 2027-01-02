@@ -71,6 +71,10 @@ The MQTT status SHALL show `tls_certificate`, `tls_handshake` or `clock_not_set`
 ### Requirement: No connection at a bad moment
 Nova SHALL open no encrypted connection while the running image is not confirmed, and SHALL start no broker connection, clear or encrypted, once a restart is requested. The first encrypted attempt SHALL start within 5 s of the confirmation.
 
+#### Scenario: Broker that resets Nova
+- **WHEN** Nova resets by itself, by a panic or its watchdog, during an encrypted attempt or the first 60 s of its session
+- **THEN** after the start no encrypted attempt is made for 5 minutes, or until new MQTT settings or a new certificate are stored, and the log says so; a requested restart, an update and a power cut cause no such wait (a short dip of the supply may)
+
 #### Scenario: Faulty broker after an update
 - **WHEN** Nova starts a new image with the option on, and the broker is one that could make it reset
 - **THEN** no connection to it is opened before the image is confirmed, and the former version does not come back

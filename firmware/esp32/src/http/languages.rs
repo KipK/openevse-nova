@@ -48,8 +48,10 @@ use crate::tls::{self, Records};
 use crate::{mqtt, ota, sntp, wifi};
 
 /// What an addition takes from the heap once MQTT has left: the connection, the sector, and the box of
-/// the handshake (1,776 B).
-const NEED_BYTES: usize = tls::MEMORY_BYTES + FLASH_SECTOR + 1792;
+/// the handshake (1,712 B).
+fn need_bytes() -> usize {
+    tls::MEMORY_BYTES + FLASH_SECTOR + tls::handshake_bytes()
+}
 
 /// The request, answered.
 pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
@@ -274,7 +276,7 @@ fn memory() -> Memory {
     let free = crate::heap::free().saturating_add(mqtt::held_bytes());
     Memory {
         free_with_mqtt_bytes: bytes(free),
-        need_bytes: bytes(NEED_BYTES),
+        need_bytes: bytes(need_bytes()),
         reserve_bytes: bytes(ota::HEAP_RESERVE_BYTES),
     }
 }

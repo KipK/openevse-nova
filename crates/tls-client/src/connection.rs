@@ -2,7 +2,7 @@
 
 use embassy_futures::yield_now;
 use embedded_io_async::{ErrorType, Read, Write};
-use embedded_tls::{Aes128GcmSha256, TlsConfig, TlsContext};
+use embedded_tls::{Aes128GcmSha256, MaxFragmentLength, TlsConfig, TlsContext};
 use p256::SecretKey;
 
 use crate::verifier::Verifier;
@@ -33,6 +33,7 @@ use crate::TlsError;
 pub struct TlsConnection<'a, Socket: Read + Write + 'a> {
     library: embedded_tls::TlsConnection<'a, Sharing<Socket>, Aes128GcmSha256>,
     state: State,
+    small_records: bool,
 }
 
 /// The library is only asked for data in `Open`, which only [`TlsConnection::open`] sets.
@@ -62,7 +63,15 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
                 record_write_buf,
             ),
             state: State::New,
+            small_records: false,
         }
+    }
+
+    /// Before [`open`](Self::open): asks the server for records of 4,096 bytes of data at most (RFC
+    /// 6066, section 4). It may ignore it. One that obeys also splits a certificate message above that
+    /// size, and then the connection does not open.
+    pub fn ask_small_records(&mut self) {
+        self.small_records = true;
     }
 
     /// Does the handshake, once. Without an error, the server is the one `verifier` asks for.
@@ -86,6 +95,9 @@ impl<'a, Socket: Read + Write + 'a> TlsConnection<'a, Socket> {
         let mut config = TlsConfig::new();
         if let Some(name) = verifier.server_name() {
             config = config.with_server_name(name);
+        }
+        if self.small_records {
+            config = config.with_max_fragment_length(MaxFragmentLength::Bits12);
         }
         let context = TlsContext::new(&config, &mut *verifier);
         // Taken by the first poll of `open`: no wait may come between the two.

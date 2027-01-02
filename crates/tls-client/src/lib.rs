@@ -36,7 +36,7 @@ mod verifier;
 
 pub use authorities::LETS_ENCRYPT;
 pub use connection::TlsConnection;
-pub use pki_types::TrustAnchor;
+pub use pki_types::{CertificateDer, TrustAnchor};
 pub use verifier::{authority, usable_certificate, CertificateError, Trust, Verifier};
 
 /// Why a connection did not open, or ended.

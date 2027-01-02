@@ -61,15 +61,18 @@ STACK_BOUND = 24_576
 class Broker:
     """One Mosquitto container. `auth` makes it refuse anonymous clients (`user` / `password`, `USER` / `PASSWORD` by
     default, a password file built inside the container); `config_extra` adds lines to its configuration. Use as a
-    context manager. `cpus` caps the container's CPU (`docker run --cpus`): publishers run with `docker exec` inside
-    it, so a flood cannot take the cores esp-emu needs to keep its pace."""
+    context manager. `tls`, a chain and its key, adds a second listener on `tls_port`, TLS 1.3 only. `cpus` caps the
+    container's CPU (`docker run --cpus`): publishers run with `docker exec` inside it, so a flood cannot take the cores
+    esp-emu needs to keep its pace."""
 
     def __init__(self, auth: bool = False, config_extra: str = "", user: str = USER, password: str = PASSWORD,
-                 cpus: float | None = None, persistence: bool = False):
+                 cpus: float | None = None, persistence: bool = False, tls: tuple[Path, Path] | None = None):
         self.auth = auth
         self.persistence = persistence
         self.cpus = cpus
         self.port = _free_port()
+        self.tls = tls
+        self.tls_port = _free_port() if tls else None
         self.name = f"nova-l2-mqtt-{uuid.uuid4().hex[:8]}"
         self.user, self.password = (user, password) if auth else ("", "")
         self._config_extra = config_extra
@@ -87,18 +90,26 @@ class Broker:
         import tempfile
         self._dir = tempfile.TemporaryDirectory(prefix="nova-l2-mosquitto-")
         conf = Path(self._dir.name) / "mosquitto.conf"
+        for file, name in zip(self.tls or (), ("chain.pem", "key.pem")):
+            copy = Path(self._dir.name) / name
+            copy.write_bytes(file.read_bytes())
+            copy.chmod(0o644)  # mosquitto drops to its own user
         conf.write_text("\n".join([
             "listener 1883 0.0.0.0", f"allow_anonymous {'false' if self.auth else 'true'}",
             *(["password_file /tmp/pw"] if self.auth else []),
             *(["persistence true", "persistence_location /mosquitto/data/"] if self.persistence else
               ["persistence false"]),
-            "log_type error", "log_type warning", "log_type notice", "log_type information", self._config_extra, ""]))
+            "log_type error", "log_type warning", "log_type notice", "log_type information", self._config_extra,
+            *(["listener 8883 0.0.0.0", "tls_version tlsv1.3", "certfile /mosquitto/config/chain.pem",
+               "keyfile /mosquitto/config/key.pem"] if self.tls else []), ""]))
         # The password file is built inside the container: mosquitto drops to its own user and must own it.
         entry = (["--entrypoint", "sh", MOSQUITTO_IMAGE, "-c",
                   f"mosquitto_passwd -c -b /tmp/pw {self.user} {self.password} >/dev/null && chown mosquitto /tmp/pw && "
                   "exec mosquitto -c /mosquitto/config/mosquitto.conf"] if self.auth else [MOSQUITTO_IMAGE])
         subprocess.run(["docker", "run", "-d", "--name", self.name, "--label", LABEL, *RUN_LABEL, "-p", f"127.0.0.1:{self.port}:1883",
-                        *(["--cpus", str(self.cpus)] if self.cpus else []), "-v", f"{conf}:/mosquitto/config/mosquitto.conf:ro", *entry],
+                        *(["-p", f"127.0.0.1:{self.tls_port}:8883"] if self.tls else []),
+                        *(["--cpus", str(self.cpus)] if self.cpus else []),
+                        *(v for file in Path(self._dir.name).iterdir() for v in ("-v", f"{file}:/mosquitto/config/{file.name}:ro")), *entry],
                        check=True, capture_output=True, timeout=180)
         self._wait_ready()
         return self

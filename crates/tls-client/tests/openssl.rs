@@ -183,6 +183,9 @@ struct Client {
     root: Option<Vec<u8>>,
     certificate: Option<Vec<u8>>,
     now_s: Option<u64>,
+    small_records: bool,
+    /// The lines it sends.
+    lines: &'static [usize],
 }
 
 impl Client {
@@ -193,6 +196,8 @@ impl Client {
             root: Some(directory.der("root.der")),
             certificate: None,
             now_s: Some(now.as_secs() + 60),
+            small_records: false,
+            lines: &[1, 5, 1002, 1003, 3000],
         }
     }
 
@@ -212,8 +217,11 @@ impl Client {
             let mut verifier = Verifier::new(self.host, trust)?;
             let (mut reception, mut emission) = ([0; 6144], [0; 1024]);
             let mut connection = TlsConnection::new(Tcp(socket), &mut reception, &mut emission);
+            if self.small_records {
+                connection.ask_small_records();
+            }
             connection.open(&mut verifier, self.now_s, urandom).await?;
-            for len in [1, 5, 1002, 1003, 3000] {
+            for &len in self.lines {
                 let line: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
                 let mut left = &[&line[..], b"\n"].concat()[..];
                 while !left.is_empty() {
@@ -391,4 +399,21 @@ fn unsupported_servers() {
     assert_eq!(client.talk(&directory.serve("-tls1_3")), Ok(()));
     let split = client.talk(&directory.serve(small));
     assert_eq!(split, Err(TlsError::Protocol));
+}
+
+/// A server that obeys sends a long answer in records of 4,096 bytes, which fit. Without the request it
+/// sends one record, larger than the buffer: the connection ends with an error.
+#[test]
+fn small_records() {
+    if openssl_is_missing() {
+        return;
+    }
+    let directory = Directory::new("small-records");
+    directory.certificates("P-256", "P-256");
+    let server = directory.serve("-tls1_3");
+    let mut client = Client::of(&directory);
+    client.lines = &[10_000];
+    assert_eq!(client.talk(&server), Err(TlsError::InsufficientSpace));
+    client.small_records = true;
+    assert_eq!(client.talk(&server), Ok(()));
 }

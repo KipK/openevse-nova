@@ -1,7 +1,8 @@
 //! The hand-over note (change `m2-pause-across-restart`, design D3 to D6): three words in RTC slow
 //! memory that tell the next boot, after a restart, a panic or a watchdog reset, that the sleeping
 //! controller it finds is Nova's own gate pause. The decisions are the `api::handover` functions;
-//! this module only owns the memory.
+//! this module only owns the memory. A fourth word, beside them and with no link to them, tells the next
+//! start that an encrypted MQTT attempt was under way ([`mark_attempt`], change `m6-mqtt-tls` D6).
 //!
 //! - Control loop: [`keep`], after every `poll_transmit`. The only one that sets the note: it needs
 //!   the `Charger`, which nothing else can reach once the control loop runs.
@@ -22,6 +23,7 @@
 //! which is only known to work on internal SRAM.
 
 use api::handover::{boot_hint, boot_note_read, note_stores, note_to_keep};
+use api::mqtt::reconnect::ATTEMPT_MARK;
 use evse_core::charger::{Charger, StartHint};
 use log::info;
 use portable_atomic::{AtomicU32, Ordering};
@@ -29,7 +31,7 @@ use portable_atomic::{AtomicU32, Ordering};
 use crate::shared::SLOTS;
 
 #[esp_hal::ram(unstable(rtc_slow, persistent))]
-static NOTE: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static NOTE: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 /// The sequence of the `otadata` entry this image booted from, 0 for none (a sequence is never 0).
 /// Written by [`judge`] before the control loop starts, then only read.
@@ -41,7 +43,22 @@ static OWN_ENTRY: AtomicU32 = AtomicU32::new(0);
 const IGNORED: bool = cfg!(feature = "no-handover-note");
 
 fn load() -> [u32; 3] {
-    NOTE.each_ref().map(|cell| cell.load(Ordering::SeqCst))
+    let [magic, number, check, _] = &NOTE;
+    [magic, number, check].map(|cell| cell.load(Ordering::SeqCst))
+}
+
+/// The word of the MQTT task, which alone uses it: an encrypted attempt is under way, or not any more.
+/// Written only on a change: `watch` says it again at each look.
+pub fn mark_attempt(under_way: bool) {
+    let word = if under_way { ATTEMPT_MARK } else { 0 };
+    if attempt_word() != word {
+        NOTE[3].store(word, Ordering::SeqCst);
+    }
+}
+
+/// That word as the last run left it, or anything after an image that did not know it.
+pub fn attempt_word() -> u32 {
+    NOTE[3].load(Ordering::SeqCst)
 }
 
 /// Makes the words the note for the entry `number`, or three zeros. False when they already were.

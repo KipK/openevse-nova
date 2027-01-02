@@ -83,7 +83,7 @@ the single-core path on any chip with `-- --features force-single-core` (implies
 
 MQTT (`src/mqtt.rs`): one `mqtt` task on
 core 0 runs a `minimq` client (MQTT 5 by default, 3.1.1 by setting) over one station TCP socket, with the settings of the
-`mqtt` record, no TLS. It subscribes to the topics of the measurements, raw numbers (grid power, the current of L1, L2 and L3, voltage,
+`mqtt` record, in clear or, with the option `tls`, over TLS 1.3. It subscribes to the topics of the measurements, raw numbers (grid power, the current of L1, L2 and L3, voltage,
 power limit, battery power, solar power), of the "limit exceeded" signal of load shedding, and of the car (state of
 charge, range, remaining charge time, charge limit; all readings in `shared::MQTT_READINGS`) and publishes a minimal state under its base topic, with a retained
 `online` / `offline` availability as last will. It never sends RAPI, queues a command or writes flash
@@ -97,13 +97,18 @@ charge, range, remaining charge time, charge limit; all readings in `shared::MQT
   may refuse a vehicle topic without ending the session: `refused` names it. The same for the topic of the overrun
   signal, which only sets the last error. `PUT`/`DELETE /api/v1/installer/mqtt/certificate`, always with a session: the
   broker certificate (DER, 2048 B at most), in sector 30 of the `spiffs` partition. The `config` task stores it, one
-  flash call per turn (`config_task::certificate_step`), and the session starts again. Until the encrypted session
-  exists (`m6-mqtt-tls` 3.2), the option `tls` opens no connection.
+  flash call per turn (`config_task::certificate_step`), and the session starts again.
+- Encryption (`src/tls.rs`, `src/broker_certificate.rs`, change `m6-mqtt-tls`): with `tls` on, the broker is trusted under
+  the stored certificate alone, or without one under the Let's Encrypt roots of the image. CONNECT follows that check, and
+  nothing is ever sent in clear. The handshake needs the clock, unless the stored certificate is the broker's own. No
+  encrypted attempt before the image is marked valid, nor for 5 minutes after a reset during one (a word beside the
+  hand-over note in RTC memory). Errors: `tls_certificate`, `tls_handshake`, `clock_not_set`.
 - Sockets: the station stack has 12 slots (`src/net.rs`): embassy-net's DNS and DHCP sockets, mDNS, the SNTP query,
   the MQTT socket and the 7 HTTP connection sockets.
 - Heap rule: a session takes 2 × 1024 B of TCP buffers, the `minimq` buffer (512 B receive, 1024 B transmit) and its
-  boxed future from the heap when an attempt starts, and frees them when it ends. It starts only if the heap keeps
-  `HEAP_FLOOR_BYTES` after them, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
+  boxed future from the heap when an attempt starts, and frees them when it ends: 6,400 B in clear, 15,136 B
+  encrypted and 3,760 B more during the handshake. It starts only if the heap keeps `HEAP_FLOOR_BYTES` after them,
+  `HEAP_RESERVE_HELD_BYTES` for an encrypted one, and every allocation is fallible: a refusal is the `no_memory` error, never a reset.
   Disabled, down, in backoff or yielded, the task holds no heap. On esp32 its statics cost heap anyway (`MAIN_BYTES`).
 - Upload yield: a firmware upload with its proof (the PIN matched, or the Firmware page is open) asks the session to end (abort, no DISCONNECT, so
   the broker publishes the will) and counts the session's bytes as free for its admission (`src/http/upload.rs`),
@@ -299,7 +304,7 @@ restart, and the old image reports `last_update_failed`.
 
 A Nova that finds the controller asleep at its start takes it for a stop by someone else, unless the previous run left a
 note saying that the sleep is Nova's own gate pause. The note is three words in RTC
-slow memory (`[magic, otadata sequence, check]`, one persistent static, address checked by `build.sh`), with no flash
+slow memory (`[magic, otadata sequence, check]`, one persistent static with the word of an encrypted MQTT attempt, address checked by `build.sh`), with no flash
 write. The sequence is that of the `otadata` entry the bootloader boots next: the running image's own entry (1 on a unit
 flashed over USB) or, after a held update's switch, the entry the switch writes. There is no note when `otadata` cannot be
 read, when no entry selects the running slot, or after a switch that took no hold.

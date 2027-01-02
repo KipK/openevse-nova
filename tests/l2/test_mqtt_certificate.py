@@ -1,4 +1,4 @@
-"""L2: the certificate of the MQTT broker and the option `tls` before the encrypted session exists (change `m6-mqtt-tls`,
+"""L2: the certificate of the MQTT broker and the option `tls` with a broker in clear (change `m6-mqtt-tls`,
 tasks 1.4 and 3.1; specs `config`, `local-api`, `api-auth`, `mqtt`; design D2, D3, D6), on `test_reset.chain_unit`
 (esp-emu with the `test` image, nova-rapi-relay `--augment`, the OpenEVSE_Emulator simulator) and a Mosquitto broker in
 clear. One unit for the file, in file order, a vehicle charging; its whole data partition holds random bytes before the
@@ -7,7 +7,7 @@ first start, as a file system of the upstream firmware would leave.
 The oracles are the API, the flash read back (esp-emu `read-region`), the console and the broker's own log. The
 `history-hold` hook holds each step of a store, so that a request can come while it runs.
 
-With `tls` on, no connection is opened yet: that scenario changes with task 3.2.
+The broker has no TLS here: with `tls` on, no session opens. The encrypted one is in `test_mqtt_tls.py`.
 
 L2 evidence only: esp-emu, a simulated controller and vehicle. Needs NOVA_L2_MQTT=1 and the switches of `test_mqtt.py`
 (ci-run.sh sets them for `nova`), esp32s3 only, and for the update NOVA_L2_OTA_B (the `test` image built with
@@ -33,7 +33,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from console_support import api, emu_log, login, stats, try_state
-from mqtt_support import BASE, Broker, get, nvs_args, put, settings, states_in_log, wait_state
+from mqtt_support import (BASE, CLIENT_ID, MQTT, Broker, get, nvs_args, put, put_resource, settings, split, states_in_log,
+                          wait_state)
 from nvs_support import SECTOR, TEST_PIN, nova_nvs_image, nvs_offset
 from test_http import STATION, http_request, wait_until
 from test_mqtt import _Silent
@@ -169,6 +170,11 @@ def _opened(unit) -> list[str]:
             if "127.0.0.1" not in line and "::1" not in line]
 
 
+def _sessions(unit) -> list[str]:
+    """Its connections that sent a CONNECT."""
+    return [line for _, line in unit["broker"].connections() if CLIENT_ID in line]
+
+
 def _new_session(unit, mark: int) -> None:
     """The session open at `mark` ends in order, then another one starts."""
     offline = unit["sub"].wait(AVAILABILITY, "offline", mark=mark, timeout_s=10)
@@ -277,7 +283,8 @@ def test_scenario_replaced_with_an_off_and_a_removal_during_the_store(unit):
 def test_scenario_kept_after_a_restart_and_after_an_update(unit):
     """`config` "Update"; the clear session connects as before after both, and the update takes the memory of the MQTT
     session. Another certificate is stored while the image is written: its steps go between two flash calls of the
-    update, and both end well."""
+    update, and both end well. `mqtt` "Faulty broker after an update": `tls` is turned on meanwhile too, and the new image
+    opens no connection to the broker before it is marked valid, then it does."""
     image = Path(os.environ.get("NOVA_L2_OTA_B",
                                 Path(__file__).parents[2] / "firmware/esp32/dist/nova-test-esp32s3-b.bin"))
     if not image.is_file():
@@ -296,16 +303,25 @@ def test_scenario_kept_after_a_restart_and_after_an_update(unit):
         _wait_line(unit, "sectors at", start, timeout_s=60)
         time.sleep(3)
         assert _send(unit, "PUT", P256) == (200, {"certificate_set": True})
+        put_resource(unit, MQTT, split(settings(unit["broker"], tls=True))[0])
         assert not uploads, "the upload ended before the store: nothing tested"
     finally:
         upload.join(400)
+    opened = len(_opened(unit))
     assert uploads and uploads[0]["status"] == 202, uploads
     _wait_up(unit, banners, start)
     status, info = api(unit, "GET", "/api/v1/info")
     assert status == 200 and info["build"].endswith(".b"), (status, info)
     login(unit)
     assert get(unit)["certificate_set"] is True and _place(unit) == _on_flash(P256)
+    wait_until(lambda: get(unit)["status"]["state"] == "backoff", timeout_s=20, what="the network, and no attempt")
+    early = len(_opened(unit)) - opened
+    console = emu_log(unit)[start:]
+    assert "image: running slot marked valid" not in console, "marked already: nothing tested"
+    assert early == 0 and "mqtt: connecting" not in console.rsplit(BANNER, 1)[-1], "a connection during the trial"
     _wait_line(unit, "image: running slot marked valid", start, timeout_s=120)
+    wait_until(lambda: len(_opened(unit)) > opened, timeout_s=30, what="a connection once it is marked")
+    put(unit, settings(unit["broker"], tls=False))
     wait_state(unit, "connected", 90)
 
 
@@ -382,25 +398,27 @@ def test_scenario_restart_ends_an_attempt_under_way(unit):
     unit["sub"].wait(AVAILABILITY, "online", mark=mark, timeout_s=60)
 
 
-def test_scenario_encryption_on_opens_no_connection(unit):
-    """Tasks, head: until 3.2, `tls` on means no connection, never a clear one. The open session ends, the broker sees
-    nothing more, and the status says why. Turned off, the clear session is back."""
+def test_scenario_encryption_on_with_a_broker_in_clear(unit):
+    """`mqtt` "Broker without TLS": a broker in clear is no broker once `tls` is on. The open session ends, the broker sees
+    connections without a CONNECT, never a clear session, and the status says why. Turned off, the clear session is back."""
     mark = unit["sub"].mark()
+    sessions = len(_sessions(unit))
     put(unit, settings(unit["broker"], tls=True))
     unit["sub"].wait(AVAILABILITY, "offline", mark=mark, timeout_s=10)
     opened = len(_opened(unit))
     _store(unit, unit["long"])  # a change attempts at once
-    until = time.monotonic() + 45
+    wait_until(lambda: len(_opened(unit)) > opened, timeout_s=45, what="a connection to the broker", step_s=1)
+    until = time.monotonic() + 30
     while time.monotonic() < until:
         doc = get(unit)
         assert doc["status"]["state"] in ("connecting", "backoff"), doc
         time.sleep(1)
     assert doc["tls"] is True and doc["status"]["last_error"] == "tls_handshake", doc
-    assert len(_opened(unit)) == opened, "a connection was opened"
+    assert len(_sessions(unit)) == sessions, "a session in clear"
     mark = unit["sub"].mark()
     put(unit, settings(unit["broker"], tls=False))
     unit["sub"].wait(AVAILABILITY, "online", mark=mark, timeout_s=60)
-    assert len(_opened(unit)) == opened + 1
+    assert len(_sessions(unit)) == sessions + 1
 
 
 def test_scenario_certificate_removed(unit):
