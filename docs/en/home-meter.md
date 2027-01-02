@@ -32,7 +32,19 @@ Your home automation can send readings in two ways: over **MQTT**, or over **HTT
 
 Without encryption, someone on your network can read the broker password and your readings. Turn encryption on if other people use your network, or if the broker is not in your home. In a home network that you trust, you can do without it. The broker must offer **TLS 1.3**. The Mosquitto add-on of Home Assistant does, once it has a certificate.
 
+Nova checks the broker’s certificate before it connects. What you give Nova depends on where that certificate comes from:
+
+| The broker’s certificate | File to choose in Nova |
+|---|---|
+| Let’s Encrypt | none |
+| Another public authority (ZeroSSL, Sectigo, DigiCert…) | the **root** certificate of that authority |
+| Made by you | the certificate of your own authority, `ca.crt` below |
+
+Once you give a certificate, Nova accepts nothing else: Let’s Encrypt certificates are then refused, until you remove it.
+
 **If your broker already has a Let’s Encrypt certificate** (for example the one of your Home Assistant address): in Nova, type that name as the broker host, tick **Encrypted connection (TLS)**, type the MQTT password again if you have one (the port changes), and press **Save**. There is no file to choose. That name must also lead to your broker from your home network.
+
+**If its certificate comes from another public authority**: download the root certificate from the website of that authority. It sometimes comes with your certificate, under a name like `root` or `CA`. In Nova, do as for Let’s Encrypt, and choose this file too before you press **Save**. It must hold one certificate only: `fullchain.pem`, for example, holds several and is refused. When you renew the broker’s certificate, nothing changes in Nova as long as the root stays the same.
 
 **If not, make your own certificate.** You need a computer with OpenSSL 3, for example a Linux computer. On Windows, use Git Bash, installed with Git for Windows, and type `export MSYS_NO_PATHCONV=1` first. On macOS, install `openssl@3` with Homebrew and write `$(brew --prefix openssl@3)/bin/openssl` instead of `openssl`. In this example the broker is at `192.168.1.10`: put your own address. For a name, write `DNS:` and the name instead of `IP:` and the address.
 
@@ -54,7 +66,7 @@ Keep `ca.key` in a safe place, and do not copy it anywhere: whoever has it can i
 Good to know:
 
 - Nova accepts **ECDSA P-256 or P-384** keys and **RSA** keys of 2048 to 4096 bits. It takes one certificate per file, in PEM or DER.
-- The broker must send a short chain: its certificate and one or two authorities.
+- The broker must send a short chain: its certificate and one or two authorities, about 4,000 bytes in all. Nova refuses a longer chain.
 - To check dates, Nova needs the time. Without Internet, see the time server on the **Network** page.
 - Changing or removing the certificate needs the installer password, even if the MQTT page is open. To turn encryption off, type the MQTT password again.
 - If you let everyone open the MQTT page (**Access**), anyone on your network can change the broker settings.

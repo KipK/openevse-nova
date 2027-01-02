@@ -32,7 +32,19 @@ Votre domotique peut envoyer les mesures de deux façons : par **MQTT**, ou en *
 
 Sans chiffrement, une personne sur votre réseau peut lire le mot de passe du broker et vos mesures. Activez le chiffrement si d’autres personnes utilisent votre réseau, ou si le broker n’est pas chez vous. Dans un réseau domestique sûr, vous pouvez vous en passer. Le broker doit proposer **TLS 1.3**. Le module complémentaire Mosquitto de Home Assistant le fait, dès qu’il a un certificat.
 
+Nova vérifie le certificat du broker avant de se connecter. Ce que vous lui donnez dépend de l’origine de ce certificat :
+
+| Certificat du broker | Fichier à choisir dans Nova |
+|---|---|
+| Let’s Encrypt | aucun |
+| Autre autorité publique (ZeroSSL, Sectigo, DigiCert…) | le certificat **racine** de cette autorité |
+| Fait par vous | le certificat de votre propre autorité, `ca.crt` ci-dessous |
+
+Dès que vous donnez un certificat, Nova n’accepte plus que lui : les certificats Let’s Encrypt sont alors refusés, jusqu’à ce que vous le supprimiez.
+
 **Si votre broker a déjà un certificat Let’s Encrypt** (par exemple celui de l’adresse de votre Home Assistant) : dans Nova, saisissez ce nom comme hôte du broker, cochez **Connexion chiffrée (TLS)**, saisissez à nouveau le mot de passe MQTT si vous en avez un (le port change), et appuyez sur **Enregistrer**. Il n’y a aucun fichier à choisir. Ce nom doit aussi mener à votre broker depuis votre réseau domestique.
+
+**Si son certificat vient d’une autre autorité publique** : téléchargez le certificat racine sur le site de cette autorité. Il est parfois fourni avec votre certificat, sous un nom comme `root` ou `CA`. Dans Nova, faites comme pour Let’s Encrypt, et choisissez aussi ce fichier avant d’appuyer sur **Enregistrer**. Il doit contenir un seul certificat : `fullchain.pem`, par exemple, en contient plusieurs et est refusé. Quand vous renouvelez le certificat du broker, rien ne change dans Nova tant que la racine reste la même.
 
 **Sinon, fabriquez votre certificat.** Il faut un ordinateur avec OpenSSL 3, par exemple sous Linux. Sous Windows, utilisez Git Bash, installé avec Git for Windows, et tapez d’abord `export MSYS_NO_PATHCONV=1`. Sous macOS, installez `openssl@3` avec Homebrew et écrivez `$(brew --prefix openssl@3)/bin/openssl` à la place de `openssl`. Dans cet exemple, le broker est à l’adresse `192.168.1.10` : mettez la vôtre. Pour un nom, écrivez `DNS:` et le nom à la place de `IP:` et de l’adresse.
 
@@ -54,7 +66,7 @@ Gardez `ca.key` en lieu sûr et ne le copiez nulle part : qui l’a peut imiter 
 À savoir :
 
 - Nova accepte les clés **ECDSA P-256 ou P-384** et les clés **RSA** de 2048 à 4096 bits. Un seul certificat par fichier, en PEM ou en DER.
-- Le broker doit envoyer une chaîne courte : son certificat et une ou deux autorités.
+- Le broker doit envoyer une chaîne courte : son certificat et une ou deux autorités, environ 4 000 octets en tout. Nova refuse une chaîne plus longue.
 - Pour vérifier les dates, Nova a besoin de l’heure. Sans Internet, voyez le serveur de temps sur la page **Réseau**.
 - Changer ou supprimer le certificat demande le mot de passe installateur, même si la page MQTT est ouverte. Pour désactiver le chiffrement, saisissez à nouveau le mot de passe MQTT.
 - Si vous laissez la page MQTT ouverte à tous (**Accès**), toute personne sur votre réseau peut changer les réglages du broker.
