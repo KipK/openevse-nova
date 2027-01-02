@@ -90,8 +90,9 @@ def test_scenario_no_memory_for_another_connection(unit, site):
     site.range_s = 0.1
     thread, result = start(unit, "v1.2.0")
     wait_received(unit, 30 * SECTOR)
-    # About 11,000 B more once this request is over: less than the 32,768 B that a handshake must leave.
-    status, _, held = post_json(unit, "/debug/heap-leave", {"bytes": 20_000, "ms": 20_000})
+    # About 11,000 B more once this request is over, up to 14,400 if a transfer holds some at that moment: still less
+    # than the 32,768 B that a handshake must leave.
+    status, _, held = post_json(unit, "/debug/heap-leave", {"bytes": 17_000, "ms": 20_000})
     assert status == 200, (status, held)
     before = len(site.connections)
     site.cuts = [(len(site.ranges) + 5) * SECTOR]

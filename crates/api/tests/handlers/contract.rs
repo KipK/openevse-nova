@@ -438,7 +438,7 @@ fn scenario_response_matches_the_contract_for_every_route() {
     let build = "v99999.99999.99999-beta.99-99999-g1a2b3c4-dirty";
     let languages = ["fr", "de", "ja"].map(|code| api::state::LanguageDoc {
         code,
-        version: build,
+        version: heapless::String::try_from(build).unwrap(),
     });
     let ex = exchange(|b| {
         let doc = info_doc(

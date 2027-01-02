@@ -67,7 +67,7 @@ use api::render::Reply;
 use api::state::Snapshot;
 use nvs_map::{AppDescriptor, ChipTarget, ImageParser, ImageRefusal};
 
-use super::{Api, UNUSABLE, Wanted, error_reply};
+use super::{Api, Args, UNUSABLE, Wanted, error_reply};
 use crate::assets::{self, Payload};
 use crate::auth::with_auth;
 use crate::mqtt::{self, ResumeToken};
@@ -121,13 +121,13 @@ pub(super) fn now_ms() -> u64 {
 }
 
 /// The latest charger snapshot, copied (never held across an `.await`).
-fn latest() -> Option<Snapshot> {
+pub(super) fn latest() -> Option<Snapshot> {
     SNAPSHOT.lock(|s| s.get())
 }
 
 /// `snapshot` as the rule of `api::firmware_update` reads it: with the charger's clock, which is
 /// this one (core 1 stamps its snapshots with the same `Instant`), not the lockout's.
-fn view(snapshot: &Option<Snapshot>) -> Option<ChargerView<'_>> {
+pub(super) fn view(snapshot: &Option<Snapshot>) -> Option<ChargerView<'_>> {
     snapshot.as_ref().map(|s| ChargerView {
         state: &s.state,
         read_at_ms: s.read_at_ms,
@@ -182,26 +182,28 @@ async fn wait_for_proof(number: u32) -> bool {
 
 /// The request, answered. See the module doc.
 pub(super) async fn serve<R: Read, W: ResponseWriter<Error = R::Error>>(
-    api: Api,
-    parts: RequestParts<'_>,
-    mut body: RequestBodyConnection<'_, R>,
-    response_writer: W,
+    (api, parts, mut body, response_writer): Args<'_, R, W>,
 ) -> Result<ResponseSent, W::Error> {
     let mut buf = [0u8; ACCEPTED_BUF];
     let result = receive(api, &parts, &mut body, &mut buf).await;
-    answer(api, body, response_writer, result, &mut buf).await
+    answer(api, body, response_writer, UPLOAD, result, &mut buf).await
 }
 
-/// Writes the end of an update: its 202, rendered in `buf`, or the refusal.
+/// What [`answer`] says was refused, for an update.
+pub(super) const UPLOAD: &str = "ota: upload";
+
+/// Writes the end of an update: its 202, rendered in `buf`, or the refusal. Also the end of a language
+/// that was asked for. `what`: for the log.
 pub(super) async fn answer<R: Read, W: ResponseWriter<Error = R::Error>>(
     api: Api,
     body: RequestBodyConnection<'_, R>,
     response_writer: W,
+    what: &str,
     result: Result<(Reply, Held), ApiError>,
     buf: &mut [u8],
 ) -> Result<ResponseSent, W::Error> {
     let (reply, held) = result.unwrap_or_else(|e| {
-        info!("ota: upload refused ({} {})", e.status(), e.code());
+        info!("{what} refused ({} {})", e.status(), e.code());
         (error_reply(e, buf), Held::none())
     });
     // Every answer of this route ends the connection (module doc); after a 202 the unit restarts.
@@ -637,15 +639,24 @@ pub(super) async fn switch(
 /// and the token, dropped here, resumes MQTT. Returns with no `.await` after the last look.
 async fn mqtt_yield() -> Result<ResumeToken, ApiError> {
     let resume = mqtt::request_yield().ok_or(ApiError::Busy)?;
+    if mqtt_left().await {
+        Ok(resume)
+    } else {
+        Err(ApiError::Busy)
+    }
+}
+
+/// Waits for the MQTT session to hold no memory, its token taken: `false` if not in time.
+pub(super) async fn mqtt_left() -> bool {
     let deadline = Instant::now() + YIELD_WAIT;
     loop {
         if mqtt::held_bytes() == 0 {
-            return Ok(resume);
+            return true;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.as_ticks() == 0 {
             warn!("ota: the MQTT session did not free its memory in time");
-            return Err(ApiError::Busy);
+            return false;
         }
         Timer::after(left.min(YIELD_POLL)).await;
     }

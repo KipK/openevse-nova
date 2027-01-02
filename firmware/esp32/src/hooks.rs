@@ -23,6 +23,7 @@
 //! | `POST /debug/ota-flip {"armed":0\|1}` | the next slot read-back of an update finds one byte of its sector buffer flipped after the write: the "Read-back mismatch" |
 //! | `POST /debug/cache-lines {"lines":0..=255}` | the record map's read cache gets at most that many 512 B lines per map call (design D7; 255, the default, is no cap): a store under heap pressure, for the Off latency tests |
 //! | `POST /debug/heap-leave {"bytes":0\|16384..=262144[,"ms":100..=120000]}` | hold heap in 1 KiB pieces until at most that many bytes (plus one piece) are free, or release it all (`0`): a store and requests at low heap, for the Off latency tests (design D7, D14). With `ms` it is released by itself that long after (a request may be refused at the level held: `m6-ap-memory` 2.1) |
+//! | `POST /debug/heap-refuse {"nth":0..=64}` | the nth next allocation of `http::try_buffer` or `http::try_box_with` is refused, whoever asks, as without memory (`0`: none); its size is logged (`m6-language-packs` 3.3) |
 //! | `POST /debug/flash-hold {"mode":"ipc"\|"rtc"\|"unheld"}` | how core 1 is kept off the flash (`flash.rs` module doc, bench diagnostics): `ipc` the built-in hold (default), `rtc` the first design's RTC stall (reproduces the 2026-12-12 hang), `unheld` reads with core 1 running |
 //! | `POST /debug/join-restart-delay {"s":5..=300}` | the unattended restart after a setup join comes that long after the joins that follow instead of 300 s (`m1-setup-network` task 3.5, for L2 4.2 and 4.4) |
 //! | `POST /debug/button {"hold_ms":0..=30000}` | only in the images without the board's button (404 on a classic ESP32 test image, which reads GPIO0): the simulated button is down until that long from now (`m4-physical-recovery` D1); the answer comes at once |
@@ -206,6 +207,18 @@ const EATEN_PIECE: usize = 1024;
 const EATEN_MAX_PIECES: usize = 256;
 const HEAP_LEAVE_MIN: u32 = 16 * 1024;
 const HEAP_LEAVE_MAX: u32 = 256 * 1024;
+/// `/debug/heap-refuse`: which of the next guarded allocations is refused; 0: none.
+static REFUSED_NTH: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the guarded allocation of `bytes` that comes now is the one to refuse.
+pub fn refuses(bytes: usize) -> bool {
+    let refused = REFUSED_NTH.try_update(Relaxed, Relaxed, |nth| nth.checked_sub(1)) == Ok(1);
+    if refused {
+        warn!("hooks: allocation of {} B refused", bytes);
+    }
+    refused
+}
+
 /// When the heap of `/debug/heap-leave` is released by itself; 0: not.
 static EATEN_UNTIL_MS: AtomicU32 = AtomicU32::new(0);
 const HEAP_LEAVE_MS_MIN: u32 = 100;
@@ -1280,6 +1293,7 @@ pub fn serve(
         | b"/debug/flash-hold"
         | b"/debug/cache-lines"
         | b"/debug/heap-leave"
+        | b"/debug/heap-refuse"
         | b"/debug/join-restart-delay"
         | b"/debug/network-lost"
         | b"/debug/ap-window"
@@ -1453,6 +1467,11 @@ pub fn serve(
             json(200, buf, |o| {
                 write!(o, "{{\"held\":{held},\"free\":{free}}}")
             })
+        }
+        b"/debug/heap-refuse" => {
+            let nth = required(body, "nth", 0, 64)?;
+            REFUSED_NTH.store(nth, Relaxed);
+            json(200, buf, |o| write!(o, "{{\"nth\":{nth}}}"))
         }
         b"/debug/join-restart-delay" => {
             let s = required(

@@ -15,12 +15,12 @@
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
 #         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
-#         than its gate: 1,572,864 B for `release esp32` (80 % of the 1,966,080 B OTA slot; spec firmware-runtime),
+#         than its gate: 1,671,168 B for `release esp32` (85 % of the 1,966,080 B OTA slot; spec firmware-runtime),
 #         1,769,472 B (90 %) for the images that never ship: `test`, `emu` and `release esp32s3`, which only runs
 #         in the emulator (`m6-tls-client` design D10).
 #         NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
-#         134,144 B gzipped.
+#         134,656 B gzipped.
 # A `release` build ends with `help: vX.Y.Z` (the commit has this version tag and the tree is clean) or `help: main`.
 # Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 12 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).
@@ -69,11 +69,11 @@ else
   unset NOVA_FAIL_BOOT_EARLY
 fi
 cd "$(dirname "$0")"
-# Size gates (spec firmware-runtime): 80 % of the OTA slot for the image that ships, TLS included
-# (`m6-github-update` D8); 90 % for the others (`m6-tls-client` D10). NOVA_SIZE_GATE overrides the gate of any
+# Size gates (spec firmware-runtime): 85 % of the OTA slot for the image that ships, TLS included
+# (`m6-language-packs` D12); 90 % for the others (`m6-tls-client` D10). NOVA_SIZE_GATE overrides the gate of any
 # image (to lower it).
 case "$kind-$chip" in
-  release-esp32) gate=${NOVA_SIZE_GATE:-1572864} ;;
+  release-esp32) gate=${NOVA_SIZE_GATE:-1671168} ;;
   *) gate=${NOVA_SIZE_GATE:-1769472} ;;
 esac
 target=xtensa-$chip-none-elf

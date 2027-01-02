@@ -471,6 +471,11 @@ A published version that the charger fetches and installs by itself. The images 
 | `test_download_network.py` | Wi-Fi lost for 40 s, and for 70 s with and without a phone on the access point; the restart after a setup waits | 10 |
 | `test_download_timing.py` | Figures on two cores and one: Off, RAPI gap, heap, stack, age of the hold (`artifacts/download-timing/figures.json`) | 12 |
 
+`test_languages.py` (change `m6-language-packs`, 4 min) has the language packs: one added, read, removed, lost in the
+middle of a download, kept across a restart. Then each end of a download: an allocation refused
+(`POST /debug/heap-refuse`), the access point, a restart, a factory reset, and a charge, on a unit of its own with a
+simulated vehicle. Same unit otherwise, same site with other files.
+
 `download_support.py` has:
 
 - `published`, the tool that writes `0.0.0+vX.Y.Z` in the descriptor of a test image and seals it again: a build has a

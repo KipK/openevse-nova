@@ -638,9 +638,10 @@ it.each([['de', 'Deutsch', false], ['ja', 'English', true]] as const)(
     expect(options()[1]!.text).toBe(proposed);
     expect(options().map(option => option.value).slice(1).sort()).toEqual(['cs', 'de', 'en', 'es', 'fr', 'it', 'nl', 'pt']);
     // Only once Nova is to write.
-    expect(text('Chinese')).toBe(false);
+    expect(text(de['installer.screen_no_cjk'])).toBe(false);
+    expect(text(ja['installer.screen_no_cjk'])).toBe(false);
     await fireEvent.change(select(), { target: { value: options()[1]!.value } });
-    expect(text('The screen cannot show Chinese, Japanese or Korean.')).toBe(said);
+    expect(text(ja['installer.screen_no_cjk'])).toBe(said);
   });
 
 it('shows no choice for a value of a newer unit, and sends only a chosen one', async () => {

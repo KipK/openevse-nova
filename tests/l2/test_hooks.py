@@ -40,6 +40,7 @@ HOOK_ROUTES = [
     ("POST", "/debug/flash-churn", b'{"period_ms":0}'),
     ("POST", "/debug/config-delay", b'{"ms":0}'),
     ("POST", "/debug/history-hold", b'{"ms":0}'),
+    ("POST", "/debug/heap-refuse", b'{"nth":0}'),
     ("POST", "/debug/rfid", b"{}"),
     ("POST", "/debug/tls", b"{}"),
     ("POST", "/debug/update-site", b"{}"),

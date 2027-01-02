@@ -32,12 +32,13 @@ After the first beta, in the same change (group 10 of the tasks): if the charger
 - `published-updates` (added by `m6-github-update`): the site also holds the packs, and a page may have Nova contact it for a language.
 - `mqtt`, `firmware-update`: a language also ends the MQTT session, and an update is refused meanwhile.
 - `controller-display`, `config`: the languages of the two-line screen.
+- `firmware-runtime`: the limit of the release image, from 80 % to 85 % of the update slot.
 
 ## Impact
 
 `crates/api`, `nvs-map`, `firmware/esp32`, `web-ui`, `api/openapi.yaml`, `tools/release.sh`, `release.yml`, `site.yml`, `ci.yml`, both guides, `evse-core`, `config`. `m6-github-update` and `m6-mqtt-tls` are archived first: this change modifies a requirement that the first one adds.
 
-The image should lose about 13 KB of page and gain as much: 6 to 9 KB for the packs, 4 KB for the screen's words, 2 KB for the page (estimates, D12). 8,000 to 12,000 B stay free. Static RAM: 512 B at most, taken from the heap.
+The image loses 10 KB of page and gains 27 KB for the packs and 4 KB for the screen's words. Its limit goes from 1,572,864 to 1,671,168 B (owner, 2027-01-01, D12), which leaves about 89,000 B. Static RAM: 512 B at most, taken from the heap.
 
 ## Safety impact
 
