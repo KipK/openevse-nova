@@ -19,7 +19,7 @@ Svelte is used at build time: the page has seven states and changes language, wh
 | Fact | Source |
 |---|---|
 | The board has no automatic reset: hold GPIO0, press and release RESET, release GPIO0 | upstream `docs/flash_migrate_worklog.md`, `openevse-wifi-modules.png` (two buttons) |
-| The supply voltage of the adapter header is not confirmed: the text `connect.power` sends to the marking of the board | open, owner |
+| The board accepts 5 V; the adapter is usually set to 3.3 V, which the texts recommend | owner, 2027-01-02 |
 | `main('no_reset')` syncs without touching DTR and RTS, then uploads the stub | `esptool-js` 0.8.1, `esploader.js` |
 | Speed stays 115200: when a change fails, the library falls back on a reset that this board does not have. Writing takes about two minutes | same |
 | The secure download mode is never set for a classic ESP32 (no security info command): nothing in the page for it | same, `identifyChip` |
