@@ -33,7 +33,8 @@ export type MqttSettings = {
   home_assistant: boolean;
   accept_commands: boolean;
 };
-export type MqttDocument = MqttSettings & { password_set: boolean; status: MqttStatus };
+/** `tls` and `certificate_set`: not on this page yet. Nova keeps what it has of an absent `tls`, and refuses `certificate_set`. */
+export type MqttDocument = MqttSettings & { password_set: boolean; tls: boolean; certificate_set: boolean; status: MqttStatus };
 
 export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean; http_inputs: Quantity[]; grid_overrun_delay_s: number };
 export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
@@ -45,7 +46,7 @@ export type MqttForm = Omit<MqttSettings, 'port'> & {
   was: Pick<MqttSettings, 'home_assistant' | 'accept_commands'>;
 };
 
-export function toForm({ password_set: _, status: __, ...settings }: MqttDocument): MqttForm {
+export function toForm({ password_set: _, tls: __, certificate_set: ___, status: ____, ...settings }: MqttDocument): MqttForm {
   return { ...settings, password: '', clear_password: false, was: { home_assistant: settings.home_assistant, accept_commands: settings.accept_commands } };
 }
 
