@@ -13,7 +13,7 @@ Volg de laadvoortgang van je auto en kies vanaf je telefoon of computer wanneer 
 - [De batterij van mijn auto bekijken en stoppen bij 80 %](vehicle.md)
 - [Uitzoeken waarom het laden vertraagt als mijn huis meer stroom gebruikt](load-shedding.md)
 - [Nova op mijn telefoon zetten](https-access.md)
-- [De pagina in mijn taal gebruiken](user-guide.md#choose-your-language)
+- [De pagina in mijn taal gebruiken](user-guide.md#kies-je-taal)
 - **[Mijn auto laadt niet, of ik vind mijn laadpaal niet](troubleshooting.md)**
 
 Iedereen op je Wi-Fi kan het laden starten of stoppen en de planning wijzigen. Voor het starten kun je [een badge vereisen](badges.md). Voor de andere instellingen is het installateurswachtwoord nodig, tenzij je [een pagina openzet](installation.md#kies-welke-paginas-om-het-wachtwoord-vragen).

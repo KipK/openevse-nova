@@ -8,4 +8,4 @@
 
 한도에 도달한 뒤에는 다음 경우에도 지워져요: 재개할 때, 충전기 버튼을 짧게 누를 때, **Boost**를 시작할 때, 또는 **끔**에서 벗어날 때.
 
-[전체 안내](../../ko/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[전체 안내](../../ko/user-guide.md#이번-충전을-시간이나-전력량으로-멈추기)

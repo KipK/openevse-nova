@@ -13,7 +13,7 @@
 - [查看电动车的电池，并在 80 % 时停止](vehicle.md)
 - [了解家里用电增加时充电为何变慢](load-shedding.md)
 - [将 Nova 添加到手机](https-access.md)
-- [使用自己语言的页面](user-guide.md#choose-your-language)
+- [使用自己语言的页面](user-guide.md#选择语言)
 - **[电动车无法充电或找不到充电桩](troubleshooting.md)**
 
 连接到家庭 Wi-Fi 的任何人都可以开始或停止充电，并更改定时计划。若要限制开始充电，可以[要求使用感应卡](badges.md)。其他设置需要安装人员密码，除非[开放某个页面](installation.md#选择哪些页面需要密码)。

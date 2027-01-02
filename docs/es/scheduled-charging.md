@@ -33,7 +33,7 @@ Con la [carga solar](solar-charging.md) activada, marca **Cargar con sol fuera d
 
 El objetivo queda fijado para las cargas futuras. Solar y Boost suman al total. La carga solar puede seguir por encima del objetivo, igual que **Normal** y **Boost**.
 
-Para limitar solo esta carga, usa [**Esta carga**](user-guide.md#stop-this-charge-after-a-time-or-an-energy).
+Para limitar solo esta carga, usa [**Esta carga**](user-guide.md#parar-esta-carga-tras-un-tiempo-o-una-energía).
 
 ## Necesito el coche ya
 
@@ -45,4 +45,4 @@ Boost respeta el límite de intensidad y el límite de la casa. Puede quitar una
 
 Tras un corte de corriente, la carga programada espera a que el reloj se sincronice por internet o con el servidor de hora local configurado en la página **Red**. La carga solar y Boost siguen funcionando. Si la hora mostrada es incorrecta, corrige la zona horaria y guarda.
 
-[Tras un corte de corriente](troubleshooting.md#scheduling-after-a-power-cut)
+[Tras un corte de corriente](troubleshooting.md#programación-tras-un-corte-de-luz)

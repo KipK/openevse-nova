@@ -523,7 +523,7 @@ mode: single
 - `mode: single` nikdy nespustí druhou zprávu, dokud je jedna ještě na cestě, a `timeout: 5` to vzdá po 5 sekundách.
 - **Pro jinou hodnotu** vytvořte stejným způsobem druhý příkaz a druhou automatizaci, aby každý senzor měl svou kontrolu. Ne pro přijatý limit výkonu: ten se posílá jednou při každé změně, ne každých 30 sekund.
 
-Home Assistant nezobrazí žádnou chybu, když nabíjecí stanice zprávu odmítne: v **Nastavení** > **Systém** > **Protokoly** hledejte `Status code` a podívejte se na [Řešení potíží](troubleshooting.md#values-sent-over-http).
+Home Assistant nezobrazí žádnou chybu, když nabíjecí stanice zprávu odmítne: v **Nastavení** > **Systém** > **Protokoly** hledejte `Status code` a podívejte se na [Řešení potíží](troubleshooting.md#hodnoty-odeslané-přes-http).
 
 ## Opožděné hodnoty
 

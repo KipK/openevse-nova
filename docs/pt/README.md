@@ -13,7 +13,7 @@ Acompanhe a carga do seu carro e escolha quando carregar a partir do telemóvel 
 - [Ver a bateria do meu carro e parar aos 80 %](vehicle.md)
 - [Perceber porque é que a carga abranda quando a casa consome mais](load-shedding.md)
 - [Adicionar o Nova ao telemóvel](https-access.md)
-- [Usar a página no meu idioma](user-guide.md#choose-your-language)
+- [Usar a página no meu idioma](user-guide.md#escolher-o-idioma)
 - **[O meu carro não carrega ou não encontro o meu carregador](troubleshooting.md)**
 
 Qualquer pessoa na sua rede Wi-Fi pode iniciar ou parar a carga e alterar a programação. Para iniciar, pode [exigir um cartão](badges.md). As outras definições precisam da palavra-passe do instalador, a não ser que [abra uma página](installation.md#escolher-as-páginas-que-pedem-a-palavra-passe).

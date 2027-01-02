@@ -103,11 +103,30 @@ Utile seulement pour une carte neuve, ou si la borne ne répond plus.
 
 > **Danger : tension du secteur.** La carte Wi-Fi est à l’intérieur de la borne. Un électricien qualifié doit couper le disjoncteur, puis sortir la carte **avant** de la brancher à un ordinateur.
 
-Il faut un adaptateur USB-série en **3,3 V**, l’outil [esptool](https://github.com/espressif/esptool) et le fichier de Nova **avec** `usb` dans son nom. Remplacez le nom du fichier par le vôtre :
+Il faut un adaptateur USB-série en **3,3 V** et l’outil [esptool](https://github.com/espressif/esptool).
+
+**1. Regardez quelle carte vous avez.** Elle a 4 Mo ou 16 Mo de mémoire :
+
+```bash
+esptool flash_id
+```
+
+Lisez la ligne **Detected flash size**.
+
+**2. Prenez le fichier correspondant** sur la [page des versions de Nova](https://github.com/KipK/openevse-nova/releases) :
+
+| Detected flash size | Fichier dont le nom finit par |
+|---|---|
+| **4MB** | `usb-4mb.bin` |
+| **16MB** | `usb-16mb.bin` |
+
+**3. Installez-le.** Remplacez le nom du fichier par le vôtre :
 
 ```bash
 esptool erase_flash
-esptool write_flash 0x0 nova-esp32-usb.bin
+esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
 ```
 
-La première commande efface tous les réglages. Remontez la carte, remettez le courant, puis faites la [première configuration](installation.md#première-configuration).
+**Tout ce qui est sur la carte est effacé**, réglages compris. Remontez la carte, remettez le courant, puis faites la [première configuration](installation.md#première-configuration).
+
+**Vous avez mis le fichier 4 Mo sur une carte de 16 Mo ?** Nova fonctionne, mais garde trois langues ajoutées au lieu de toutes. Seule une nouvelle installation par USB change cela : une mise à jour depuis la page ne change jamais le partage de la mémoire. Le fichier 16 Mo ne tient pas sur une carte de 4 Mo : esptool le refuse.

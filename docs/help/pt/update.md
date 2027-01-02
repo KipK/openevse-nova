@@ -12,4 +12,4 @@ Beta e De desenvolvimento são versões de teste, pouco ou nunca experimentadas 
 
 **Antes de instalar uma versão anterior**, transfira o **Ficheiro das definições** abaixo. Depois, verifique os seus limites e proteções. Se o Nova ficar em **Desligado** ou recusar a palavra-passe, desligue o carregador e volte a ligá-lo: a versão mais recente regressa. Se não, instale-a de novo. Nunca use para isso o botão de reposição da placa Wi-Fi.
 
-[Guia completo](../../pt/user-guide.md#update-nova)
+[Guia completo](../../pt/user-guide.md#atualizar-o-nova)

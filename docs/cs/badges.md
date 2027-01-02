@@ -22,9 +22,9 @@ Příklad: večer Anna zapojí auto v režimu **Plán** a přiloží kartu. Nab�
 - Po zastavení nabíjecí stanice čeká 30 sekund, než nabíjení znovu spustí. Kartu znovu přikládat nemusíte.
 - Pokud dům spotřebovává příliš mnoho výkonu, [omezení odběru](load-shedding.md) nechá auto čekat. Potom se nabíjení samo spustí.
 - Zatímco se auto Anny nabíjí, Markova karta nic nedělá.
-- Pokud auto zastavil [limit tohoto nabíjení](user-guide.md#stop-this-charge-after-a-time-or-an-energy), přiložení karty limit zruší a nabíjení znovu spustí.
+- Pokud auto zastavil [limit tohoto nabíjení](user-guide.md#ukončení-tohoto-nabíjení-po-čase-nebo-energii), přiložení karty limit zruší a nabíjení znovu spustí.
 
-**Kartu musíte přiložit znovu**, jakmile bylo auto odpojeno, a po výpadku napájení, aktualizaci nebo restartu nabíjecí stanice. Po výpadku v noci tedy auto čeká na vaši kartu. U tlačítka [**Spustit**](user-guide.md#start-each-charge-yourself) je to jinak: po výpadku napájení ho není třeba stisknout znovu.
+**Kartu musíte přiložit znovu**, jakmile bylo auto odpojeno, a po výpadku napájení, aktualizaci nebo restartu nabíjecí stanice. Po výpadku v noci tedy auto čeká na vaši kartu. U tlačítka [**Spustit**](user-guide.md#každé-nabíjení-spouštět-sami) je to jinak: po výpadku napájení ho není třeba stisknout znovu.
 
 ## Přidání karty
 
@@ -33,7 +33,7 @@ Příklad: večer Anna zapojí auto v režimu **Plán** a přiloží kartu. Nab�
 3. Na displeji nabíjecí stanice se objeví `Pridat kartu`. Přiložte kartu ke čtečce do minuty: tam se objeví `Karta pridana` a na stránce **Karta přidána.**
 4. Zaškrtněte **Pro nabíjení vyžadovat kartu**.
 
-Můžete uložit až 16 karet. Kartu smažete tlačítkem **Smazat**. Pokud tato karta spustila aktuální nabíjení, nabíjení se zastaví. Dokud je vyžadována karta, musí zůstat aspoň jedna.
+Můžete uložit až 16 karet. Kartu odeberete tlačítkem **Odebrat**. Pokud tato karta spustila aktuální nabíjení, nabíjení se zastaví. Dokud je vyžadována karta, musí zůstat aspoň jedna.
 
 **Zaškrtnutí políčka zastaví aktuální nabíjení.** Potom přiložte kartu, aby se nabíjení obnovilo.
 
@@ -59,7 +59,7 @@ Bez této volby může kdokoli dál nabíjení pozastavit z webové stránky a o
 
 Při přidávání karty může displej nabíjecí stanice ukázat také `Karta uz ulozena` (tato karta už je v seznamu) nebo `Karta nepridana` (přidejte ji znovu).
 
-Displej nabíjecí stanice tyto texty ukazuje jen tehdy, když na něj [Nova zapisuje](user-guide.md#the-chargers-screen).
+Displej nabíjecí stanice tyto texty ukazuje jen tehdy, když na něj [Nova zapisuje](user-guide.md#displej-nabíjecí-stanice).
 
 ## Když čtečka přestane odpovídat
 

@@ -13,7 +13,7 @@ Controlla l’avanzamento della ricarica della tua auto e scegli quando caricare
 - [Vedi la batteria della mia auto e fermati all’80%](vehicle.md)
 - [Scopri perché la ricarica rallenta quando la casa consuma di più](load-shedding.md)
 - [Aggiungi Nova al telefono](https-access.md)
-- [Usa la pagina nella mia lingua](user-guide.md#choose-your-language)
+- [Usa la pagina nella mia lingua](user-guide.md#scegli-la-tua-lingua)
 - **[La mia auto non si ricarica o non trovo la wallbox](troubleshooting.md)**
 
 Chiunque sia sulla tua rete Wi-Fi può avviare o fermare la ricarica e cambiare la programmazione. Per avviare, puoi [richiedere un badge](badges.md). Le altre impostazioni richiedono la password installatore, a meno che tu non [apra una pagina](installation.md#scegliere-quali-pagine-chiedono-la-password).

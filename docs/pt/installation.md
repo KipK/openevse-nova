@@ -20,7 +20,7 @@ Se um carregador mais antigo começar a carregar sozinho por causa de um tempori
 
 É preciso o carregador ligado à corrente, um telemóvel ou computador, e o nome e a palavra-passe do Wi-Fi de casa.
 
-Num carregador novo, a configuração está em inglês. Os passos abaixo indicam as palavras que aparecem, com o seu significado entre parênteses. Depois de o carregador estar no Wi-Fi de casa, a primeira página que abrir aí propõe-lhe [o seu idioma](user-guide.md#choose-your-language).
+Num carregador novo, a configuração está em inglês. Os passos abaixo indicam as palavras que aparecem, com o seu significado entre parênteses. Depois de o carregador estar no Wi-Fi de casa, a primeira página que abrir aí propõe-lhe [o seu idioma](user-guide.md#escolher-o-idioma).
 
 1. Na lista de redes Wi-Fi do seu telemóvel, escolha a rede chamada `nova-` seguida de seis caracteres, por exemplo `nova-a1b2c3`. A sua palavra-passe é `openevse`. É o Wi-Fi próprio do carregador, chamado **ponto de acesso**.
 2. Muitas vezes, uma página abre sozinha. Toque em **Open in browser** (abrir no navegador) ou em **Continue here** (continuar aqui). Se nada abrir, escreva `http://192.168.4.1` no seu navegador.
@@ -61,7 +61,7 @@ Um contador ou uma automação da casa que envie valores por HTTP não precisa d
 
 ## Atualizar o firmware
 
-O firmware é o próprio Nova. A forma mais simples é deixar [o carregador transferi-lo](user-guide.md#update-nova) (**Atualização online**). Para o enviar pessoalmente (**Atualização manual**), precisa do **ficheiro de atualização** da placa Wi-Fi do carregador. As versões publicadas estão na [página de Releases](https://github.com/KipK/openevse-nova/releases) do projeto: use `nova-esp32-vX.Y.Z.bin`, em que `vX.Y.Z` é a versão. O ficheiro que termina em `-usb.bin` não serve para esta página. **Instale apenas ficheiros do Nova, de uma fonte em que confie.** O Nova verifica o ficheiro, mas não verifica a assinatura do editor. Outro firmware pode ignorar a sua corrente máxima.
+O firmware é o próprio Nova. A forma mais simples é deixar [o carregador transferi-lo](user-guide.md#atualizar-o-nova) (**Atualização online**). Para o enviar pessoalmente (**Atualização manual**), precisa do **ficheiro de atualização** da placa Wi-Fi do carregador. As versões publicadas estão na [página de Releases](https://github.com/KipK/openevse-nova/releases) do projeto: use `nova-esp32-vX.Y.Z.bin`, em que `vX.Y.Z` é a versão. É o mesmo ficheiro para todas as placas. Os ficheiros com `usb` no nome não servem para esta página. **Instale apenas ficheiros do Nova, de uma fonte em que confie.** O Nova verifica o ficheiro, mas não verifica a assinatura do editor. Outro firmware pode ignorar a sua corrente máxima.
 
 1. Se o carro estiver a carregar, toque em **Pausar**.
 2. Abra **Definições** > **Firmware**. Desbloqueie a página se estiver protegida.
@@ -71,7 +71,7 @@ O firmware é o próprio Nova. A forma mais simples é deixar [o carregador tran
 
 As suas definições são mantidas. Se a nova versão não arrancar bem, o carregador volta à anterior e indica **A atualização falhou. Versão anterior em uso.**
 
-Para repor o firmware original do carregador, veja [Voltar ao firmware original](switch-to-nova.md#go-back-to-the-original-firmware).
+Para repor o firmware original do carregador, veja [Voltar ao firmware original](switch-to-nova.md#voltar-ao-firmware-original).
 
 ## Guardar e restaurar as definições
 
@@ -94,13 +94,13 @@ Em **Definições** > **Firmware**, **Ficheiro das definições**, pode guardar 
 
 ## Recomeçar do zero
 
-Se souber a palavra-passe, a opção **Repor de fábrica**, na página **Firmware**, em **Reinício e reposição**, apaga todas as definições, palavras-passe, cartões, total de energia e o [histórico](user-guide.md#history). É-lhe pedida a palavra-passe e que escreva `factory-reset`. Os idiomas acrescentados mantêm-se. Depois, faça outra vez [a primeira configuração](#primeira-configuração). Se o ecrã **Carga** mostrar então uma pausa, toque em **Retomar**.
+Se souber a palavra-passe, a opção **Repor de fábrica**, na página **Firmware**, em **Reinício e reposição**, apaga todas as definições, palavras-passe, cartões, total de energia e o [histórico](user-guide.md#histórico). É-lhe pedida a palavra-passe e que escreva `factory-reset`. Os idiomas acrescentados mantêm-se. Depois, faça outra vez [a primeira configuração](#primeira-configuração). Se o ecrã **Carga** mostrar então uma pausa, toque em **Retomar**.
 
 ## Perdeu a palavra-passe do instalador
 
 Não há forma de a ler nem de a alterar a partir da página, e as páginas abertas não ajudam: o **Acesso** continua a pedir a palavra-passe. Tem de apagar o carregador com [o botão da sua placa Wi-Fi](#o-botão-da-placa-wi-fi), e depois fazer outra vez [a primeira configuração](#primeira-configuração). Todas as definições se perdem.
 
-O mesmo botão ajuda se o Nova disser que as credenciais do instalador são ilegíveis. Mas se o Nova também mostrar **Armazenamento só de leitura**, não abra o carregador por isso: o botão não consegue apagar nada. Nesse caso, ou se o botão não funcionar, a placa Wi-Fi tem de ser ligada a um computador por USB, apagada, e [o Nova instalado de novo](switch-to-nova.md#install-nova-by-usb).
+O mesmo botão ajuda se o Nova disser que as credenciais do instalador são ilegíveis. Mas se o Nova também mostrar **Armazenamento só de leitura**, não abra o carregador por isso: o botão não consegue apagar nada. Nesse caso, ou se o botão não funcionar, a placa Wi-Fi tem de ser ligada a um computador por USB, apagada, e [o Nova instalado de novo](switch-to-nova.md#instalar-o-nova-por-usb).
 
 ## O botão da placa Wi-Fi
 
@@ -108,7 +108,7 @@ A placa Wi-Fi tem um botão pequeno próprio, muitas vezes marcado `BOOT` ou `GP
 
 > **Perigo: tensão da rede.** Este botão está dentro do carregador, que tem de ser aberto: deixe-o a um eletricista qualificado. Só funciona com o carregador ligado à corrente, por isso as partes com tensão ficam ao alcance.
 
-A luz da placa pisca para o guiar. Se o [Nova escrever no ecrã do carregador](user-guide.md#the-chargers-screen), também indica o que fazer.
+A luz da placa pisca para o guiar. Se o [Nova escrever no ecrã do carregador](user-guide.md#o-ecrã-do-carregador), também indica o que fazer.
 
 ### Ligar o Wi-Fi próprio do carregador
 
@@ -150,8 +150,8 @@ Para os problemas do dia a dia, veja o [guia de resolução de problemas](troubl
 
 | No ecrã Definições | O que encontra lá | Pede a palavra-passe |
 |---|---|---|
-| **Estado do carregador** | energia total, temperatura, [estado de saúde do carregador](troubleshooting.md#the-charger-health), rede, versões, avisos | não |
-| **Preferências** (no próprio ecrã) | **Idioma** ([acrescentar ou remover um](user-guide.md#choose-your-language)) e **Tema**: **Automático**, **Claro** ou **Escuro** | não |
+| **Estado do carregador** | energia total, temperatura, [estado de saúde do carregador](troubleshooting.md#o-estado-de-saúde-do-carregador), rede, versões, avisos | não |
+| **Preferências** (no próprio ecrã) | **Idioma** ([acrescentar ou remover um](user-guide.md#escolher-o-idioma)) e **Tema**: **Automático**, **Claro** ou **Escuro** | não |
 | **Carga** > **Programação** | [carregar às horas que escolher](scheduled-charging.md) | não, no início |
 | **Carga** > **Solar** | [carregar com o excedente solar](solar-charging.md) | sim, no início |
 | **Carga** > **Limitação de consumo** | [proteger o disjuntor geral](load-shedding.md) | sim, no início |
@@ -161,7 +161,7 @@ Para os problemas do dia a dia, veja o [guia de resolução de problemas](troubl
 | **Carregador** > **Instalação elétrica** | [as três correntes máximas, nível de tensão, deteção do cabo](charger-settings.md), **Número de fases**, **Tensão por fase** (230 V na Europa, 240 V nos EUA) | sempre |
 | **Carregador** > **Segurança** | [as verificações de segurança do carregador e os contadores de falhas](charger-settings.md#segurança) | sempre |
 | **Carregador** > **Contador de energia** | energia total; **Importar o total do controlador** assume o que o carregador tinha contado antes; **Repor o contador a zero** põe-no a zero, de forma definitiva; [calibração da corrente](charger-settings.md#calibração-da-corrente) | sim, no início |
-| **Carregador** > **Luz e ecrã** | [brilho da luz do carregador](user-guide.md#the-light-on-the-charger) e o seu repouso, [texto do ecrã](user-guide.md#the-chargers-screen) e [o seu tipo](charger-settings.md#tipo-de-ecrã) | sim, no início |
+| **Carregador** > **Luz e ecrã** | [brilho da luz do carregador](user-guide.md#a-luz-do-carregador) e o seu repouso, [texto do ecrã](user-guide.md#o-ecrã-do-carregador) e [o seu tipo](charger-settings.md#tipo-de-ecrã) | sim, no início |
 | **Carregador** > **Firmware** | versões, [atualização](#atualizar-o-firmware), [reiniciar o controlador](charger-settings.md#reiniciar-o-controlador), **Reiniciar o Nova**, **Repor de fábrica**, [ficheiro das definições](#guardar-e-restaurar-as-definições) (pede sempre a palavra-passe) | sim, no início |
 | **Carregador** > **Acesso** | palavra-passe do instalador, [que páginas a pedem](#escolher-as-páginas-que-pedem-a-palavra-passe) | sempre |
 

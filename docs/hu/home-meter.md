@@ -523,7 +523,7 @@ mode: single
 - A `mode: single` soha nem indít második üzenetet, amíg egy még úton van, a `timeout: 5` pedig 5 másodperc után feladja.
 - **Másik értékhez** ugyanígy készítsen második parancsot és második automatizálást, hogy minden érzékelőnek legyen saját ellenőrzése. A teljesítménykorlátra nem: az változásonként egyszer küldődik, nem 30 másodpercenként.
 
-A Home Assistant nem jelez hibát, ha a töltő elutasít egy üzenetet: nézze meg a **Beállítások** > **Rendszer** > **Napló** oldalon a `Status code` sorokat, és lásd a [Hibaelhárítást](troubleshooting.md#values-sent-over-http).
+A Home Assistant nem jelez hibát, ha a töltő elutasít egy üzenetet: nézze meg a **Beállítások** > **Rendszer** > **Napló** oldalon a `Status code` sorokat, és lásd a [Hibaelhárítást](troubleshooting.md#http-n-küldött-értékek).
 
 ## Késve érkező értékek
 

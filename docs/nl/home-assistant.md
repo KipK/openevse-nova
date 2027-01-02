@@ -45,7 +45,7 @@ De namen staan in het Engels, wat de taal van Home Assistant ook is. Heeft de la
 - **Wanneer [een badge vereist is](badges.md)**: Badge access, Start without badge allowed. Nooit de naam of het nummer van een badge.
 - **Met de planning aan**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Tijdvakken wijzig je in Nova, niet in Home Assistant.
 
-**Charge enabled** staat uit wanneer het laden stilligt tot jij ingrijpt: modus Uit, een pauze, een stop door iets anders, een laadlimiet van deze laadbeurt die is bereikt, of een auto die [wacht op Start](user-guide.md#start-each-charge-yourself). Hij blijft aan terwijl Nova alleen wacht, bijvoorbeeld op de planning of de zon.
+**Charge enabled** staat uit wanneer het laden stilligt tot jij ingrijpt: modus Uit, een pauze, een stop door iets anders, een laadlimiet van deze laadbeurt die is bereikt, of een auto die [wacht op Start](user-guide.md#elke-laadbeurt-zelf-starten). Hij blijft aan terwijl Nova alleen wacht, bijvoorbeeld op de planning of de zon.
 
 **Current limit** is de waarde die je koos. **Permitted current** is wat Nova nu toestaat, en **Limited by** zegt waarom. **Current** is wat de auto echt opneemt.
 
@@ -118,7 +118,7 @@ Bij het starten vraagt Home Assistant naar de stroom en de duur.
 ## Goede gewoonten
 
 - **Een commando kan verloren gaan**, zonder melding, bijvoorbeeld terwijl de **MQTT**-instellingen worden opgeslagen. Controleer **Status** na een belangrijk commando. Bij een slecht netwerk kan een commando ook tot 45 seconden te laat aankomen.
-- **[Een taal toevoegen](user-guide.md#choose-your-language) stopt MQTT** hooguit 30 seconden. De laadpaal toont dan als niet beschikbaar, en een commando dat dan wordt verstuurd, gaat verloren.
+- **[Een taal toevoegen](user-guide.md#kies-je-taal) stopt MQTT** hooguit 30 seconden. De laadpaal toont dan als niet beschikbaar, en een commando dat dan wordt verstuurd, gaat verloren.
 - **Stuur dezelfde laadlimiet niet steeds opnieuw.** Elke keer begint de telling opnieuw op nul, zodat de limiet misschien nooit wordt bereikt.
 - **Wijzig de modus of de stroomlimiet niet voortdurend** (elke paar seconden of minuten, de hele dag). Elke wijziging kan worden weggeschreven naar het geheugen van de laadpaal, dat slijt.
 - **Wordt een stop geweigerd** (**Command refused** zegt `busy` of `outcome_unknown`), controleer dan **Status**. Laadt de auto nog, verstuur het dan opnieuw.

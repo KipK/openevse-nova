@@ -101,7 +101,7 @@ Por encima de 6 A, solo la potencia solar adicional sube la intensidad de carga.
 
 **Desde 1380 W aceptados** (4140 W en trifásico), el coche carga a 6 A sin nada de sol, **también de noche**.
 
-Para cargar a 16 A con sol y red a la vez, usa el modo **Normal** con un [límite de carga](user-guide.md#set-a-charging-limit) de 16 A. La potencia solar disponible se sigue usando, y la red aporta el resto. Una batería de casa también puede alimentar el coche y descargarse.
+Para cargar a 16 A con sol y red a la vez, usa el modo **Normal** con un [límite de carga](user-guide.md#fijar-un-límite-de-carga) de 16 A. La potencia solar disponible se sigue usando, y la red aporta el resto. Una batería de casa también puede alimentar el coche y descargarse.
 
 Este ajuste no se usa con **Primero la batería**.
 
@@ -113,7 +113,7 @@ Si dejan de llegar lecturas del contador, Nova mantiene 6 A durante el tiempo in
 
 ### Pausa, reanudación y parada
 
-Cambiar a **Solar** mientras se carga puede reducir la intensidad al momento. Un temporizador del propio cargador también puede parar la carga sin que Nova lo detecte. [Pausar y reanudar](user-guide.md#pause-and-resume)
+Cambiar a **Solar** mientras se carga puede reducir la intensidad al momento. Un temporizador del propio cargador también puede parar la carga sin que Nova lo detecte. [Pausar y reanudar](user-guide.md#pausar-y-reanudar)
 
 Tras desactivar la carga solar, comprueba en la pantalla **Carga** que el coche sigue cargando, o pulsa **Reanudar**: una carga que acababa de empezar puede seguir en pausa.
 

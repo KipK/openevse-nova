@@ -20,7 +20,7 @@ Ha egy régebbi töltő magától kezd tölteni a saját kijelzőjén beállíto
 
 Szükség van a bekapcsolt töltőre, egy telefonra vagy számítógépre, valamint az otthoni Wi-Fi nevére és jelszavára.
 
-Új töltőn a beállítás angolul jelenik meg. Amint a töltő az otthoni Wi-Fi-hálózaton van, az ott megnyitott első oldal felajánlja [az Ön nyelvét](user-guide.md#choose-your-language).
+Új töltőn a beállítás angolul jelenik meg. Amint a töltő az otthoni Wi-Fi-hálózaton van, az ott megnyitott első oldal felajánlja [az Ön nyelvét](user-guide.md#válassza-ki-a-nyelvet).
 
 1. A telefonja Wi-Fi-listájában válassza azt a hálózatot, amelynek neve `nova-`, majd még hat karakter, például `nova-a1b2c3`. Jelszava `openevse`. Ez a töltő saját Wi-Fi-hálózata, amelyet **access point** (hozzáférési pont) néven hívnak.
 2. Gyakran magától megnyílik egy oldal. Nyomja meg az **Open in browser** (megnyitás böngészőben) vagy a **Continue here** (folytatás itt) gombot. Ha semmi nem nyílik meg, írja be a böngészőbe: `http://192.168.4.1`.
@@ -61,7 +61,7 @@ A HTTP-n értékeket küldő mérőnek vagy okosotthon-rendszernek nincs szüks�
 
 ## A firmware frissítése
 
-A firmware maga Nova. A legegyszerűbb, ha [a töltő letölti](user-guide.md#update-nova) (**Online frissítés**). Ha inkább Ön küldi el (**Kézi frissítés**), szükséges a **frissítőfájl** a töltő Wi-Fi-paneljéhez. A közzétett verziók a projekt [Kiadások oldalán](https://github.com/KipK/openevse-nova/releases) találhatók: a `nova-esp32-vX.Y.Z.bin` fájlt, ahol a `vX.Y.Z` a verzió. A `-usb.bin` végződésű fájl nem erre az oldalra való. **Csak megbízható forrásból származó Nova-fájlt telepítsen.** Nova ellenőrzi a fájlt, de nem ellenőrzi a kiadó aláírását. Más firmware figyelmen kívül hagyhatja a maximális áramot.
+A firmware maga Nova. A legegyszerűbb, ha [a töltő letölti](user-guide.md#a-nova-frissítése) (**Online frissítés**). Ha inkább Ön küldi el (**Kézi frissítés**), szükséges a **frissítőfájl** a töltő Wi-Fi-paneljéhez. A közzétett verziók a projekt [Kiadások oldalán](https://github.com/KipK/openevse-nova/releases) találhatók: a `nova-esp32-vX.Y.Z.bin` fájlt, ahol a `vX.Y.Z` a verzió. Minden kártyához ugyanez a fájl való. A `usb` szót tartalmazó fájlok nem erre az oldalra valók. **Csak megbízható forrásból származó Nova-fájlt telepítsen.** Nova ellenőrzi a fájlt, de nem ellenőrzi a kiadó aláírását. Más firmware figyelmen kívül hagyhatja a maximális áramot.
 
 1. Ha az autó tölt, nyomja meg a **Szünet** gombot.
 2. Nyissa meg a **Beállítások** > **Firmware** oldalt. Oldja fel az oldalt, ha védett.
@@ -71,7 +71,7 @@ A firmware maga Nova. A legegyszerűbb, ha [a töltő letölti](user-guide.md#up
 
 A beállításai megmaradnak. Ha az új verzió nem indul el rendesen, a töltő visszavált az előzőre, és ezt mondja: **Sikertelen frissítés. Az előző verzió fut.**
 
-Az eredeti firmware visszaállításához lásd: [Visszatérés az eredeti firmware-hez](switch-to-nova.md#go-back-to-the-original-firmware).
+Az eredeti firmware visszaállításához lásd: [Visszatérés az eredeti firmware-hez](switch-to-nova.md#visszatérés-az-eredeti-firmware-hez).
 
 ## Beállítások mentése és visszaállítása
 
@@ -94,13 +94,13 @@ A **Beállítások** > **Firmware** oldalon, a **Beállításfájl** alatt a be�
 
 ## Újrakezdés
 
-Ha ismeri a jelszót, a **Firmware** oldalon, az **Újraindítás és visszaállítás** alatt található **Gyári visszaállítás** minden beállítást, jelszót, kártyát, energiaösszeget és az [előzményeket](user-guide.md#history) törli. Ehhez meg kell adnia a jelszót, és be kell írnia: `factory-reset`. A hozzáadott nyelvek megmaradnak. Ezután végezze el újra az [első beállítást](#első-beállítás). Ha a **Töltés** képernyőn ezután szünet látszik, koppintson a **Folytatás** gombra.
+Ha ismeri a jelszót, a **Firmware** oldalon, az **Újraindítás és visszaállítás** alatt található **Gyári visszaállítás** minden beállítást, jelszót, kártyát, energiaösszeget és az [előzményeket](user-guide.md#előzmények) törli. Ehhez meg kell adnia a jelszót, és be kell írnia: `factory-reset`. A hozzáadott nyelvek megmaradnak. Ezután végezze el újra az [első beállítást](#első-beállítás). Ha a **Töltés** képernyőn ezután szünet látszik, koppintson a **Folytatás** gombra.
 
 ## Elveszett telepítői jelszó
 
 A jelszót az oldalról nem lehet sem megtekinteni, sem módosítani, és a jelszó nélkül elérhető oldalak sem segítenek: a **Hozzáférés** továbbra is jelszót kér. A töltőt a [Wi-Fi-panelja gombjával](#a-wi-fi-panel-gombja) kell törölni, majd újra el kell végezni az [első beállítást](#első-beállítás). Minden beállítás elveszik.
 
-Ugyanez a gomb segít, ha Nova azt jelzi, hogy a telepítői azonosító adatok nem olvashatók. De ha Nova a **A tárhely csak olvasható** üzenetet is mutatja, ne nyissa ki emiatt a töltőt: a gomb nem tud semmit törölni. Ebben az esetben, vagy ha a gomb nem működik, a Wi-Fi-panelt USB-n számítógéphez kell csatlakoztatni, törölni kell, és [újra telepíteni Novát](switch-to-nova.md#install-nova-by-usb).
+Ugyanez a gomb segít, ha Nova azt jelzi, hogy a telepítői azonosító adatok nem olvashatók. De ha Nova a **A tárhely csak olvasható** üzenetet is mutatja, ne nyissa ki emiatt a töltőt: a gomb nem tud semmit törölni. Ebben az esetben, vagy ha a gomb nem működik, a Wi-Fi-panelt USB-n számítógéphez kell csatlakoztatni, törölni kell, és [újra telepíteni Novát](switch-to-nova.md#a-nova-telepítése-usb-n).
 
 ## A Wi-Fi-panel gombja
 
@@ -108,7 +108,7 @@ A Wi-Fi-panelen külön kis gomb van, gyakran `BOOT` vagy `GPIO0` jelöléssel. 
 
 > **Veszély: hálózati feszültség.** Ez a gomb a töltőn belül van, amelyet ki kell nyitni: ezt hagyja képzett villanyszerelőre. Csak akkor működik, ha a töltő be van kapcsolva, így a feszültség alatt álló részek elérhetők.
 
-A panel színes jelzőfénye villogva vezet. Ha [Nova ír a töltő kijelzőjére](user-guide.md#the-chargers-screen), az is megmondja, mit kell tenni.
+A panel színes jelzőfénye villogva vezet. Ha [Nova ír a töltő kijelzőjére](user-guide.md#a-töltő-kijelzője), az is megmondja, mit kell tenni.
 
 ### A töltő saját Wi-Fi-jének bekapcsolása
 
@@ -150,8 +150,8 @@ A napi problémákért lásd a [hibaelhárítási útmutatót](troubleshooting.m
 
 | A Beállítások képernyőn | Mit talál ott | Kér jelszót |
 |---|---|---|
-| **Töltő állapota** | összes energia, hőmérséklet, [töltődiagnosztika](troubleshooting.md#the-charger-health), hálózat, verziók, figyelmeztetések | nem |
-| **Preferenciák** (magán a képernyőn) | **Nyelv** ([nyelv hozzáadása vagy eltávolítása](user-guide.md#choose-your-language)) és **Téma**: **Automatikus**, **Világos** vagy **Sötét** | nem |
+| **Töltő állapota** | összes energia, hőmérséklet, [töltődiagnosztika](troubleshooting.md#töltődiagnosztika), hálózat, verziók, figyelmeztetések | nem |
+| **Preferenciák** (magán a képernyőn) | **Nyelv** ([nyelv hozzáadása vagy eltávolítása](user-guide.md#válassza-ki-a-nyelvet)) és **Téma**: **Automatikus**, **Világos** vagy **Sötét** | nem |
 | **Töltés** > **Ütemterv** | [töltés a kiválasztott órákban](scheduled-charging.md) | kezdetben nem |
 | **Töltés** > **Napelem** | [töltés a napelemes többlettel](solar-charging.md) | kezdetben igen |
 | **Töltés** > **Terheléskorlátozás** | [a főkismegszakító védelme](load-shedding.md) | kezdetben igen |
@@ -161,7 +161,7 @@ A napi problémákért lásd a [hibaelhárítási útmutatót](troubleshooting.m
 | **Töltő** > **Elektromos bekötés** | [a három maximális áram, a feszültségszint, a kábelérzékelés](charger-settings.md), **Fázisok száma**, **Fázisonkénti feszültség** (Európában 230 V, az USA-ban 240 V) | mindig |
 | **Töltő** > **Biztonság** | [a töltő biztonsági ellenőrzései és hibaszámlálói](charger-settings.md#biztonság) | mindig |
 | **Töltő** > **Energiaszámláló** | összes energia; a **Vezérlő összegének importálása** átveszi azt, amit a töltő addig számolt; a **Számláló nullázása** véglegesen nullára állítja; [árammérés kalibrálása](charger-settings.md#árammérés-kalibrálása) | kezdetben igen |
-| **Töltő** > **Fény és kijelző** | [a töltő fényének fényereje](user-guide.md#the-light-on-the-charger) és nyugalmi állapota, [a kijelző szövege](user-guide.md#the-chargers-screen) és [típusa](charger-settings.md#kijelző-típusa) | kezdetben igen |
+| **Töltő** > **Fény és kijelző** | [a töltő fényének fényereje](user-guide.md#a-töltő-fénye) és nyugalmi állapota, [a kijelző szövege](user-guide.md#a-töltő-kijelzője) és [típusa](charger-settings.md#kijelző-típusa) | kezdetben igen |
 | **Töltő** > **Firmware** | verziók, [frissítés](#a-firmware-frissítése), [a vezérlő újraindítása](charger-settings.md#a-vezérlő-újraindítása), **Nova újraindítása**, **Gyári visszaállítás**, [beállításfájl](#beállítások-mentése-és-visszaállítása) (mindig kér jelszót) | kezdetben igen |
 | **Töltő** > **Hozzáférés** | telepítői jelszó, [melyik oldal kér jelszót](#melyik-oldal-kérjen-jelszót) | mindig |
 

@@ -33,7 +33,7 @@ O carregador lê então a corrente que o cabo de carga pode transportar.
 - **Ligue-a** para uma tomada que aceita um cabo amovível.
 - **Deixe-a desligada** se o cabo estiver preso ao carregador: pode recusar carregar, com a falha **Calibre do cabo não encontrado**. Depois, desconecte o carro e desligue-a.
 
-Quando o cabo suporta menos do que os outros limites, o ecrã Carga mostra **O cabo limita a carga a …**. O limite mais baixo prevalece sempre ([as mensagens](troubleshooting.md#why-is-charging-limited-or-paused)).
+Quando o cabo suporta menos do que os outros limites, o ecrã Carga mostra **O cabo limita a carga a …**. O limite mais baixo prevalece sempre ([as mensagens](troubleshooting.md#porque-é-que-a-carga-está-limitada-ou-em-pausa)).
 
 ## Segurança
 
@@ -57,7 +57,7 @@ Para desligar uma verificação, leia a frase apresentada e depois toque em **De
 - **Temperatura e sobrecorrente**: em alguns controladores, estas duas verificações são uma só definição. Desligar ou ligar uma faz o mesmo à outra, e a página mostra ambas. Se a verificação de sobrecorrente não voltar a ligar-se, ligue primeiro a verificação da temperatura.
 - Se o carregador continuar a assinalar uma falha depois de uma verificação ter sido desligada, a página pede que reinicie o controlador.
 
-**Contadores de falhas**: um número que sobe indica um problema; chame um eletricista ([o que contam](troubleshooting.md#the-charger-health)). **Repor a zero** apaga também o total de energia do próprio controlador; o do Nova mantém-se.
+**Contadores de falhas**: um número que sobe indica um problema; chame um eletricista ([o que contam](troubleshooting.md#o-estado-de-saúde-do-carregador)). **Repor a zero** apaga também o total de energia do próprio controlador; o do Nova mantém-se.
 
 ## Calibração da corrente
 
@@ -93,4 +93,4 @@ Em **Definições** > **Firmware**, toque em **Reiniciar o controlador** e depoi
 | **Desligue o circuito no disjuntor e mande verificar o relé.** | Faça-o, sem tentar de novo |
 | **Desligue e volte a ligar o carregador no disjuntor.** | Faça-o. Isto cancela uma pausa |
 | **A resposta perdeu-se.** | O reinício pode ter acontecido. Veja o ecrã Carga antes de tentar de novo |
-| **Assinala uma falha: …** | O controlador reiniciou, mas a falha persiste: veja [resolução de problemas](troubleshooting.md#if-something-is-wrong) |
+| **Assinala uma falha: …** | O controlador reiniciou, mas a falha persiste: veja [resolução de problemas](troubleshooting.md#se-algo-estiver-errado) |

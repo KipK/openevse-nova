@@ -20,7 +20,7 @@ Start een oudere laadpaal uit zichzelf een laadbeurt door een timer die op zijn 
 
 Je hebt de laadpaal onder spanning nodig, een telefoon of computer, en de naam en het wachtwoord van je thuis-Wi-Fi.
 
-Op een nieuwe laadpaal is de installatie in het Engels. De stappen hieronder geven de woorden die op het scherm staan, met hun betekenis tussen haakjes. Zodra de laadpaal op je thuis-Wi-Fi zit, biedt de eerste pagina die je op zijn adres opent [je taal](user-guide.md#choose-your-language) aan.
+Op een nieuwe laadpaal is de installatie in het Engels. De stappen hieronder geven de woorden die op het scherm staan, met hun betekenis tussen haakjes. Zodra de laadpaal op je thuis-Wi-Fi zit, biedt de eerste pagina die je op zijn adres opent [je taal](user-guide.md#kies-je-taal) aan.
 
 1. Kies in de Wi-Fi-lijst van je telefoon het netwerk met de naam `nova-` gevolgd door zes tekens, bijvoorbeeld `nova-a1b2c3`. Het wachtwoord is `openevse`. Dit is het eigen Wi-Fi van de laadpaal, het **access point** (toegangspunt).
 2. Vaak opent zich vanzelf een pagina. Tik op **Open in browser** (openen in browser) of **Continue here** (hier doorgaan). Opent er niets, typ dan `http://192.168.4.1` in je browser.
@@ -61,7 +61,7 @@ Een meter of een domoticasysteem dat waarden via HTTP stuurt, heeft geen wachtwo
 
 ## De firmware bijwerken
 
-De firmware is Nova zelf. Het makkelijkst is om [de laadpaal hem zelf te laten downloaden](user-guide.md#update-nova) (**Online bijwerken**). Wil je hem zelf sturen (**Handmatig bijwerken**), dan heb je het **updatebestand** nodig voor het Wi-Fi-board van je laadpaal. Gepubliceerde versies staan op de [Releases-pagina](https://github.com/KipK/openevse-nova/releases) van het project: neem `nova-esp32-vX.Y.Z.bin`, waarbij `vX.Y.Z` de versie is. Het bestand dat eindigt op `-usb.bin` hoort niet op deze pagina. **Installeer alleen Nova-bestanden, van een bron die je vertrouwt.** Nova controleert het bestand, maar controleert de handtekening van de uitgever niet. Andere firmware kan je maximale stroom negeren.
+De firmware is Nova zelf. Het makkelijkst is om [de laadpaal hem zelf te laten downloaden](user-guide.md#nova-bijwerken) (**Online bijwerken**). Wil je hem zelf sturen (**Handmatig bijwerken**), dan heb je het **updatebestand** nodig voor het Wi-Fi-board van je laadpaal. Gepubliceerde versies staan op de [Releases-pagina](https://github.com/KipK/openevse-nova/releases) van het project: neem `nova-esp32-vX.Y.Z.bin`, waarbij `vX.Y.Z` de versie is. Het is hetzelfde bestand voor elk board. De bestanden met `usb` in hun naam horen niet op deze pagina. **Installeer alleen Nova-bestanden, van een bron die je vertrouwt.** Nova controleert het bestand, maar controleert de handtekening van de uitgever niet. Andere firmware kan je maximale stroom negeren.
 
 1. Is de auto aan het laden, tik dan op **Pauzeren**.
 2. Open **Instellingen** > **Firmware**. Ontgrendel de pagina als die beveiligd is.
@@ -71,7 +71,7 @@ De firmware is Nova zelf. Het makkelijkst is om [de laadpaal hem zelf te laten d
 
 Je instellingen blijven bewaard. Start de nieuwe versie niet goed op, dan gaat de laadpaal terug naar de vorige en meldt hij **Update mislukt. De vorige versie draait nog.**
 
-Om de originele firmware van de laadpaal terug te zetten, zie [Teruggaan naar de originele firmware](switch-to-nova.md#go-back-to-the-original-firmware).
+Om de originele firmware van de laadpaal terug te zetten, zie [Teruggaan naar de originele firmware](switch-to-nova.md#terugkeren-naar-de-originele-firmware).
 
 ## Instellingen opslaan en terugzetten
 
@@ -94,13 +94,13 @@ Onder **Instellingen** > **Firmware**, **Instellingenbestand**, kun je je instel
 
 ## Opnieuw beginnen
 
-Ken je het wachtwoord, dan wist **Fabrieksinstellingen herstellen**, op de pagina **Firmware** onder **Herstarten en fabrieksinstellingen**, elke instelling, elk wachtwoord, elke badge, het energietotaal en de [geschiedenis](user-guide.md#history). Je wordt om het wachtwoord gevraagd en om `factory-reset` te typen. De toegevoegde talen blijven. Doe daarna opnieuw [de eerste installatie](#eerste-installatie). Toont het scherm **Laden** daarna een pauze, tik dan op **Hervatten**.
+Ken je het wachtwoord, dan wist **Fabrieksinstellingen herstellen**, op de pagina **Firmware** onder **Herstarten en fabrieksinstellingen**, elke instelling, elk wachtwoord, elke badge, het energietotaal en de [geschiedenis](user-guide.md#geschiedenis). Je wordt om het wachtwoord gevraagd en om `factory-reset` te typen. De toegevoegde talen blijven. Doe daarna opnieuw [de eerste installatie](#eerste-installatie). Toont het scherm **Laden** daarna een pauze, tik dan op **Hervatten**.
 
 ## Je installateurswachtwoord kwijt
 
 Je kunt het niet lezen of wijzigen vanaf de pagina, en open pagina’s helpen niet: **Toegang** vraagt nog steeds om het wachtwoord. Je moet de laadpaal wissen met [de knop van het Wi-Fi-board](#de-knop-van-het-wi-fi-board), en daarna opnieuw [de eerste installatie](#eerste-installatie) doen. Alle instellingen zijn dan weg.
 
-Dezelfde knop helpt als Nova meldt dat de installateursgegevens onleesbaar zijn. Meldt Nova ook **Opslag is alleen-lezen**, maak de laadpaal daar dan niet voor open: de knop kan dan niets wissen. In dat geval, of als de knop niet werkt, moet het Wi-Fi-board met een USB-kabel op een computer worden aangesloten, gewist, en [Nova opnieuw geïnstalleerd](switch-to-nova.md#install-nova-by-usb).
+Dezelfde knop helpt als Nova meldt dat de installateursgegevens onleesbaar zijn. Meldt Nova ook **Opslag is alleen-lezen**, maak de laadpaal daar dan niet voor open: de knop kan dan niets wissen. In dat geval, of als de knop niet werkt, moet het Wi-Fi-board met een USB-kabel op een computer worden aangesloten, gewist, en [Nova opnieuw geïnstalleerd](switch-to-nova.md#nova-installeren-via-usb).
 
 ## De knop van het Wi-Fi-board
 
@@ -108,7 +108,7 @@ Het Wi-Fi-board heeft een eigen klein knopje, vaak gemarkeerd met `BOOT` of `GPI
 
 > **Gevaar: netspanning.** Deze knop zit binnen in de laadpaal, die open moet: laat dat over aan een gekwalificeerde elektricien. De knop werkt alleen met de laadpaal onder spanning, dus er zijn onder spanning staande delen binnen handbereik.
 
-Het gekleurde lampje van het board knippert om je te begeleiden. Schrijft [Nova op het scherm van de laadpaal](user-guide.md#the-chargers-screen), dan zegt dat ook wat je moet doen.
+Het gekleurde lampje van het board knippert om je te begeleiden. Schrijft [Nova op het scherm van de laadpaal](user-guide.md#het-scherm-van-de-laadpaal), dan zegt dat ook wat je moet doen.
 
 ### Het eigen Wi-Fi van de laadpaal aanzetten
 
@@ -150,8 +150,8 @@ Voor dagelijkse problemen, zie de [probleemoplossingsgids](troubleshooting.md).
 
 | Op het scherm Instellingen | Wat je daar vindt | Vraagt om het wachtwoord |
 |---|---|---|
-| **Status laadpaal** | totale energie, temperatuur, [gezondheid van de laadpaal](troubleshooting.md#the-charger-health), netwerk, versies, waarschuwingen | nee |
-| **Voorkeuren** (op het scherm zelf) | **Taal** ([een taal toevoegen of verwijderen](user-guide.md#choose-your-language)) en **Thema**: **Automatisch**, **Licht** of **Donker** | nee |
+| **Status laadpaal** | totale energie, temperatuur, [gezondheid van de laadpaal](troubleshooting.md#staat-van-de-laadpaal), netwerk, versies, waarschuwingen | nee |
+| **Voorkeuren** (op het scherm zelf) | **Taal** ([een taal toevoegen of verwijderen](user-guide.md#kies-je-taal)) en **Thema**: **Automatisch**, **Licht** of **Donker** | nee |
 | **Laden** > **Planning** | [laden op de uren die je kiest](scheduled-charging.md) | nee, in het begin |
 | **Laden** > **Zon** | [laden met je overtollige zonne-energie](solar-charging.md) | ja, in het begin |
 | **Laden** > **Belastingbeperking** | [je hoofdzekering beschermen](load-shedding.md) | ja, in het begin |
@@ -161,7 +161,7 @@ Voor dagelijkse problemen, zie de [probleemoplossingsgids](troubleshooting.md).
 | **Laadpaal** > **Elektrische installatie** | [de drie maximale stromen, spanningsniveau, kabeldetectie](charger-settings.md), **Aantal fasen**, **Spanning per fase** (230 V in Europa, 240 V in de VS) | altijd |
 | **Laadpaal** > **Beveiliging** | [de veiligheidscontroles en storingstellers van de laadpaal](charger-settings.md#beveiliging) | altijd |
 | **Laadpaal** > **Energieteller** | totale energie; **Totaal van de controller importeren** neemt over wat de laadpaal eerder telde; **Meter op nul zetten** zet hem voorgoed op nul; [stroomkalibratie](charger-settings.md#kalibratie-van-de-stroom) | ja, in het begin |
-| **Laadpaal** > **Lampje en scherm** | [helderheid van het lampje van de laadpaal](user-guide.md#the-light-on-the-charger), ook in rust, [tekst op het scherm](user-guide.md#the-chargers-screen) en [het schermtype](charger-settings.md#schermtype) | ja, in het begin |
+| **Laadpaal** > **Lampje en scherm** | [helderheid van het lampje van de laadpaal](user-guide.md#het-lampje-op-de-laadpaal), ook in rust, [tekst op het scherm](user-guide.md#het-scherm-van-de-laadpaal) en [het schermtype](charger-settings.md#schermtype) | ja, in het begin |
 | **Laadpaal** > **Firmware** | versies, [update](#de-firmware-bijwerken), [controller herstarten](charger-settings.md#de-controller-herstarten), **Nova herstarten**, **Fabrieksinstellingen herstellen**, [instellingenbestand](#instellingen-opslaan-en-terugzetten) (vraagt altijd om het wachtwoord) | ja, in het begin |
 | **Laadpaal** > **Toegang** | installateurswachtwoord, [welke pagina’s erom vragen](#kies-welke-paginas-om-het-wachtwoord-vragen) | altijd |
 

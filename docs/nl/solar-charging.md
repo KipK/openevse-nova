@@ -101,7 +101,7 @@ Boven 6 A verhoogt alleen extra zonne-energie de laadstroom. Zo werkt het als je
 
 **Vanaf 1.380 W geaccepteerd** (4.140 W op drie fasen) laadt de auto op 6 A zonder zon, **ook ’s nachts**.
 
-Om met zon én net op 16 A te laden, gebruik je de modus **Normaal** met een [laadlimiet](user-guide.md#set-a-charging-limit) van 16 A. De beschikbare zonne-energie wordt nog steeds gebruikt, en het net levert de rest. Een thuisbatterij kan de auto ook voeden en zo leegraken.
+Om met zon én net op 16 A te laden, gebruik je de modus **Normaal** met een [laadlimiet](user-guide.md#een-laadlimiet-instellen) van 16 A. De beschikbare zonne-energie wordt nog steeds gebruikt, en het net levert de rest. Een thuisbatterij kan de auto ook voeden en zo leegraken.
 
 Deze instelling wordt niet gebruikt bij **Eerst de batterij**.
 
@@ -113,7 +113,7 @@ Als de meterwaarden stoppen, houdt Nova 6 A vast voor de tijd hieronder, en pauz
 
 ### Pauzeren, hervatten en stoppen
 
-Overschakelen naar **Zon** tijdens het laden kan de stroom meteen verlagen. Een timer op de laadpaal zelf kan het laden ook stoppen, zonder dat Nova dat merkt. [Pauzeren en hervatten](user-guide.md#pause-and-resume)
+Overschakelen naar **Zon** tijdens het laden kan de stroom meteen verlagen. Een timer op de laadpaal zelf kan het laden ook stoppen, zonder dat Nova dat merkt. [Pauzeren en hervatten](user-guide.md#pauzeren-en-hervatten)
 
 Nadat je zonneladen hebt uitgezet, controleer je op het scherm **Laden** of de auto nog laadt, of tik je op **Hervatten**: een laadbeurt die net begon, kan gepauzeerd blijven.
 

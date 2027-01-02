@@ -2,7 +2,7 @@
 
 # Nova hozzáadása a telefonhoz
 
-A gyors eléréshez [nyissa meg Novát](user-guide.md#find-your-charger-again), és tegye könyvjelzőbe az oldalt.
+A gyors eléréshez [nyissa meg Novát](user-guide.md#nyissa-meg-újra-a-töltőt), és tegye könyvjelzőbe az oldalt.
 
 Az alkalmazást a saját ikonjával az **https://** címmel telepítheti. Ha a címe **http://**-tel kezdődik, használja tovább a könyvjelzőt, vagy kérje meg azt, aki a hálózatát kezeli, hogy [állítsa be a HTTPS-t](#mire-van-szükség).
 

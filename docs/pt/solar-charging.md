@@ -101,7 +101,7 @@ Acima de 6 A, só a potência solar adicional aumenta a corrente de carga. Veja 
 
 **A partir de 1 380 W aceites** (4 140 W em trifásico), o carro carrega a 6 A sem qualquer sol, **também de noite**.
 
-Para carregar a 16 A com sol e rede em conjunto, use o modo **Normal** com um [limite de carga](user-guide.md#set-a-charging-limit) de 16 A. A potência solar disponível continua a ser usada, e a rede fornece o resto. Uma bateria da casa também pode alimentar o carro e descarregar-se.
+Para carregar a 16 A com sol e rede em conjunto, use o modo **Normal** com um [limite de carga](user-guide.md#definir-um-limite-de-carga) de 16 A. A potência solar disponível continua a ser usada, e a rede fornece o resto. Uma bateria da casa também pode alimentar o carro e descarregar-se.
 
 Esta definição não é usada com **A bateria primeiro**.
 
@@ -113,7 +113,7 @@ Se as leituras do contador pararem, o Nova mantém 6 A durante o tempo abaixo, d
 
 ### Pausa, retoma e paragem
 
-Mudar para **Solar** durante a carga pode reduzir a corrente de imediato. Um temporizador no próprio carregador também pode parar a carga sem que o Nova o detete. [Pausar e retomar](user-guide.md#pause-and-resume)
+Mudar para **Solar** durante a carga pode reduzir a corrente de imediato. Um temporizador no próprio carregador também pode parar a carga sem que o Nova o detete. [Pausar e retomar](user-guide.md#pausar-e-retomar)
 
 Depois de desligar a carga solar, verifique no ecrã **Carga** se o carro continua a carregar, ou toque em **Retomar**: uma carga que acabava de começar pode ficar em pausa.
 

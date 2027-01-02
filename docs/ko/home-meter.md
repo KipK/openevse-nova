@@ -523,7 +523,7 @@ mode: single
 - `mode: single`은 아직 가고 있는 메시지가 있으면 두 번째 메시지를 시작하지 않고, `timeout: 5`는 5초 뒤에 포기해요.
 - **다른 값**은 두 번째 명령과 두 번째 자동화를 같은 방식으로 만드세요. 그러면 각 센서가 자체 검사를 가져요. 전력 한도는 제외예요. 바뀔 때마다 한 번 보내지, 30초마다 보내지 않아요.
 
-Home Assistant는 충전기가 메시지를 거부해도 오류를 보여 주지 않아요. **설정** > **시스템** > **로그**에서 `Status code`를 보고, [문제 해결](troubleshooting.md#values-sent-over-http)을 보세요.
+Home Assistant는 충전기가 메시지를 거부해도 오류를 보여 주지 않아요. **설정** > **시스템** > **로그**에서 `Status code`를 보고, [문제 해결](troubleshooting.md#http로-보낸-값)을 보세요.
 
 ## 늦은 값
 

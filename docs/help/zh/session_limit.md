@@ -8,4 +8,4 @@
 
 达到限值后，在继续充电、短按充电桩按钮、开始 **Boost** 或离开 **关闭** 模式时，它也会被清除。
 
-[完整指南](../../zh/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[完整指南](../../zh/user-guide.md#按时间或电量结束本次充电)

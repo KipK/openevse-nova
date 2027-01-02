@@ -8,4 +8,4 @@ Maak de auto los, of tik op **Limiet verwijderen** om de limiet te wissen. Een n
 
 Zodra hij is bereikt, wordt de limiet ook gewist bij het hervatten, bij kort indrukken van de knop van de laadpaal, bij het starten van **Boost** of als je de modus Uit verlaat.
 
-[Volledige handleiding](../../nl/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Volledige handleiding](../../nl/user-guide.md#deze-laadbeurt-stoppen-na-een-tijd-of-energie)

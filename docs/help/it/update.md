@@ -12,4 +12,4 @@ Beta e Di sviluppo sono versioni di prova, provate poco o mai su una wallbox ver
 
 **Prima di installare una versione precedente**, scarica il **File delle impostazioni** qui sotto. Dopo, controlla i tuoi limiti e le protezioni. Se Nova resta su Spento o rifiuta la password, spegni e riaccendi la wallbox: torna la versione più recente. Se non succede, installala di nuovo. Non usare mai per questo il pulsante della scheda Wi-Fi.
 
-[Guida completa](../../it/user-guide.md#update-nova)
+[Guida completa](../../it/user-guide.md#aggiorna-nova)

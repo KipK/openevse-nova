@@ -125,7 +125,7 @@ Pour changer la luminosité et le délai avant le repos, ouvrez **Réglages** > 
 
 ## L’écran de la borne
 
-Si votre borne a un écran à deux lignes, Nova peut y écrire en anglais, français, espagnol, allemand, tchèque, néerlandais, italien ou portugais, sans accents. Rien n’est à télécharger. L’écran ne peut pas afficher le chinois, le japonais ni le coréen. Il faut un contrôleur en version 8.2.3 ou plus récente : voyez **Version du contrôleur** dans **Réglages** > **État de la borne**.
+Si votre borne a un écran à deux lignes, Nova peut y écrire en anglais, français, espagnol, allemand, tchèque, néerlandais, italien, portugais ou hongrois, sans accents. Rien n’est à télécharger. L’écran ne peut pas afficher le chinois, le japonais ni le coréen. Il faut un contrôleur en version 8.2.3 ou plus récente : voyez **Version du contrôleur** dans **Réglages** > **État de la borne**.
 
 Ouvrez **Réglages** > **Voyant et écran**, choisissez une langue sous **Texte de l’écran**, par exemple **Français**, puis **Enregistrer** juste en dessous. La langue de votre page est proposée en premier, quand l’écran peut l’afficher. Ce choix ne concerne que l’écran. **La borne elle-même** lui rend l’écran.
 
@@ -168,14 +168,14 @@ Le 4 mai 2027 à 1 h 30 du matin, vous avez branché ; la voiture a pris 12,4 kW
 
 ## Choisir sa langue
 
-La page parle anglais. Vous pouvez ajouter le français, l’espagnol, l’allemand, le tchèque, le néerlandais, l’italien, le portugais, le chinois (simplifié), le japonais ou le coréen.
+La page parle anglais. Vous pouvez ajouter le français, l’espagnol, l’allemand, le tchèque, le néerlandais, l’italien, le portugais, le hongrois, le chinois (simplifié), le japonais ou le coréen.
 
 **En haut de la page.** Si votre téléphone est dans une de ces langues et que la borne ne l’a pas encore, deux boutons apparaissent en haut, par exemple **Français** et **English**. Appuyez sur **Français** : la borne télécharge le français, puis la page change. Appuyez sur **English** pour rester en anglais : les boutons ne reviennent plus sur ce navigateur.
 
 **Dans les réglages.** Ouvrez **Réglages** et choisissez sous **Langue**. Pour enlever une langue, appuyez sur **Retirer** suivi de son nom, juste en dessous, par exemple **Retirer Deutsch**.
 
 - Un seul téléchargement suffit pour toute la maison. Chaque téléphone ou ordinateur garde son choix.
-- La borne garde **trois** langues ajoutées. Pour une quatrième, retirez-en une d’abord.
+- Si la carte Wi-Fi a 4 Mo de mémoire, la borne garde **trois** langues ajoutées. Pour une quatrième, retirez-en une d’abord. Avec 16 Mo, elle les garde **toutes**.
 - Aucun mot de passe n’est demandé : toute personne sur votre Wi-Fi peut ajouter ou retirer une langue.
 - La borne a besoin d’Internet, et de l’heure, qu’elle obtient par Internet. Sans Internet, elle reste en anglais pour le moment.
 - **Avec MQTT activé**, ajoutez une langue entre deux charges, pas pendant. MQTT s’interrompt 30 secondes au plus et revient tout seul.
@@ -183,7 +183,7 @@ La page parle anglais. Vous pouvez ajouter le français, l’espagnol, l’allem
 
 **Votre page était en français et elle est maintenant en anglais ?** Une version de développement plus ancienne avait le français intégré. Appuyez une fois sur **Français**, en haut.
 
-Les aides « ? » et ces guides existent seulement en anglais et en français. Dans les autres langues, l’aide est en anglais. Un problème ? Voyez [Une langue n’arrive pas](troubleshooting.md#une-langue-narrive-pas).
+Les aides « ? » et ces guides existent dans toutes ces langues. Un problème ? Voyez [Une langue n’arrive pas](troubleshooting.md#une-langue-narrive-pas).
 
 ## Mettre Nova à jour
 

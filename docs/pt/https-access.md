@@ -2,7 +2,7 @@
 
 # Adicionar o Nova ao telemóvel
 
-Para um acesso rápido, [abra o Nova](user-guide.md#find-your-charger-again) e guarde a página nos marcadores.
+Para um acesso rápido, [abra o Nova](user-guide.md#encontrar-o-carregador-outra-vez) e guarde a página nos marcadores.
 
 Para instalar a aplicação com o seu próprio ícone, precisa de um endereço **https://**. Se o seu endereço começar por **http://**, continue a usar o marcador, ou peça a quem gere a sua rede para [configurar o HTTPS](#o-que-precisa).
 

@@ -45,7 +45,7 @@ Home Assistant 可以显示充电桩，并在允许的情况下控制它。开�
 - **[需要感应卡](badges.md)时**：Badge access、Start without badge allowed。从不显示感应卡的名称或编号。
 - **开启定时计划时**：In a schedule slot、Schedule goal reached、Schedule goal、Next schedule change、Schedule slots。时段须在 Nova 中修改，而非在 Home Assistant 中。
 
-在需要手动操作才能恢复充电时，**Charge enabled** 为关闭状态：模式为关闭、暂停、被其他因素停止、已达到本次充电限值，或车辆[正在等待开始](user-guide.md#start-each-charge-yourself)。Nova 只是在等待（例如等待定时或阳光）时，它保持开启。
+在需要手动操作才能恢复充电时，**Charge enabled** 为关闭状态：模式为关闭、暂停、被其他因素停止、已达到本次充电限值，或车辆[正在等待开始](user-guide.md#每次充电都由自己开始)。Nova 只是在等待（例如等待定时或阳光）时，它保持开启。
 
 **Current limit** 是所设定的值。**Permitted current** 是 Nova 当前允许的电流，**Limited by** 说明原因。**Current** 是车辆实际取用的电流。
 
@@ -118,7 +118,7 @@ sequence:
 ## 使用建议
 
 - **命令可能丢失**，且不会有任何提示，例如在保存 **MQTT** 设置期间。发送重要命令后，请检查 **Status**。网络不佳时，命令最多可能延迟 45 秒才到达。
-- **[添加语言](user-guide.md#choose-your-language)会使 MQTT 停止**，最长 30 秒。充电桩会显示为不可用，在此期间发送的命令会丢失。
+- **[添加语言](user-guide.md#选择语言)会使 MQTT 停止**，最长 30 秒。充电桩会显示为不可用，在此期间发送的命令会丢失。
 - **不要反复发送同一个本次充电限值。** 每次都会从零开始计算，因此限值可能永远无法达到。
 - **不要一直更改模式或电流限值**（例如整天每隔几秒或几分钟更改一次）。每次更改都可能写入充电桩的存储器，而存储器会磨损。
 - **若停止命令被拒绝**（**Command refused** 显示 `busy` 或 `outcome_unknown`），请检查 **Status**。若车辆仍在充电，请重新发送。

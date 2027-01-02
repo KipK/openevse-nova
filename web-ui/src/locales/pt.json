@@ -833,7 +833,7 @@
   "fault.16": "Calibre do cabo não encontrado",
   "fault.17": "Falha na memória do controlador",
   "fault.unknown": "Falha desconhecida do controlador",
-  "status.health": "Estado do carregador",
+  "status.health": "Saúde do carregador",
   "status.last_values": "Últimos valores conhecidos",
   "status.on": "Ativo",
   "status.off": "Desligado",

@@ -523,7 +523,7 @@ mode: single
 - `mode: single` nunca inicia uma segunda mensagem enquanto outra ainda está a caminho, e `timeout: 5` desiste ao fim de 5 segundos.
 - **Para outro valor**, crie um segundo comando e uma segunda automação da mesma forma, para que cada sensor tenha a sua verificação. Não para o limite de potência: é enviado uma vez por cada alteração, e não a cada 30 segundos.
 
-O Home Assistant não mostra erro quando o carregador recusa uma mensagem: veja em **Configuração** > **Sistema** > **Logs** o `Status code`, e consulte [Resolução de problemas](troubleshooting.md#values-sent-over-http).
+O Home Assistant não mostra erro quando o carregador recusa uma mensagem: veja em **Configuração** > **Sistema** > **Logs** o `Status code`, e consulte [Resolução de problemas](troubleshooting.md#valores-enviados-por-http).
 
 ## Valores atrasados
 

@@ -101,7 +101,7 @@ Sopra i 6 A, solo la potenza solare aggiuntiva aumenta la corrente di ricarica. 
 
 **Da 1.380 W accettati** (4.140 W su tre fasi), l’auto carica a 6 A senza alcun sole, **anche di notte**.
 
-Per caricare a 16 A con sole e rete insieme, usa la modalità **Normale** con un [limite di ricarica](user-guide.md#set-a-charging-limit) di 16 A. La potenza solare disponibile viene comunque usata, e la rete fornisce il resto. Anche una batteria di casa può alimentare l’auto e scaricarsi.
+Per caricare a 16 A con sole e rete insieme, usa la modalità **Normale** con un [limite di ricarica](user-guide.md#impostare-un-limite-di-ricarica) di 16 A. La potenza solare disponibile viene comunque usata, e la rete fornisce il resto. Anche una batteria di casa può alimentare l’auto e scaricarsi.
 
 Questa impostazione non viene usata con **Prima la batteria**.
 
@@ -113,7 +113,7 @@ Se le letture del contatore si fermano, Nova mantiene 6 A per il tempo indicato 
 
 ### Pausa, ripresa e arresto
 
-Passare a **Solare** durante la ricarica può ridurre subito la corrente. Anche un timer della wallbox stessa può fermare la ricarica senza che Nova se ne accorga. [Pausa e ripresa](user-guide.md#pause-and-resume)
+Passare a **Solare** durante la ricarica può ridurre subito la corrente. Anche un timer della wallbox stessa può fermare la ricarica senza che Nova se ne accorga. [Pausa e ripresa](user-guide.md#pausa-e-ripresa)
 
 Dopo aver disattivato la ricarica solare, controlla nella schermata **Ricarica** che l’auto stia ancora caricando, oppure premi **Riprendi**: una ricarica appena iniziata può restare in pausa.
 

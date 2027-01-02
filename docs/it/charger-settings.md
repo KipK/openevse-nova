@@ -33,7 +33,7 @@ Con il rilevamento attivo, la wallbox legge quanta corrente può portare il cavo
 - **Attivalo** per una presa che accetta un cavo staccabile.
 - **Lascialo disattivato** se il cavo è fisso alla wallbox: potrebbe rifiutare la ricarica, con l’anomalia **Portata del cavo non trovata**. Allora scollega l’auto e disattivalo.
 
-Quando il cavo regge meno degli altri limiti, la schermata Ricarica mostra **Il cavo limita la ricarica a …**. Vince sempre il limite più basso ([i messaggi](troubleshooting.md#why-is-charging-limited-or-paused)).
+Quando il cavo regge meno degli altri limiti, la schermata Ricarica mostra **Il cavo limita la ricarica a …**. Vince sempre il limite più basso ([i messaggi](troubleshooting.md#perché-la-ricarica-è-limitata-o-in-pausa)).
 
 ## Sicurezza
 
@@ -57,7 +57,7 @@ Per disattivare un controllo, leggi la frase mostrata, poi premi **Disattiva**. 
 - **Temperatura e sovracorrente**: su alcuni controller questi due controlli sono un’unica impostazione. Disattivarne uno, o attivarlo, fa lo stesso con l’altro, e la pagina mostra entrambi. Se il controllo della sovracorrente non si riattiva, attiva prima il controllo della temperatura.
 - Se la wallbox segnala ancora un’anomalia dopo aver disattivato un controllo, la pagina ti chiede di riavviare il controller.
 
-**Contatori delle anomalie**: un numero che sale indica un problema, chiama un elettricista ([cosa contano](troubleshooting.md#the-charger-health)). **Azzera** cancella anche il totale di energia del controller; quello di Nova viene mantenuto.
+**Contatori delle anomalie**: un numero che sale indica un problema, chiama un elettricista ([cosa contano](troubleshooting.md#salute-della-wallbox)). **Azzera** cancella anche il totale di energia del controller; quello di Nova viene mantenuto.
 
 ## Taratura della corrente
 
@@ -93,4 +93,4 @@ In **Impostazioni** > **Firmware**, premi **Riavvia il controller**, poi **Confe
 | **Stacca il circuito dall’interruttore e fai controllare il relè.** | Fallo, senza riprovare |
 | **Spegni e riaccendi la wallbox dall’interruttore.** | Fallo. Questo annulla una pausa |
 | **La risposta è andata persa.** | Il riavvio potrebbe essere avvenuto. Guarda la schermata Ricarica prima di riprovare |
-| **Segnala un’anomalia: …** | Il controller si è riavviato ma resta un’anomalia: vedi [risoluzione dei problemi](troubleshooting.md#if-something-is-wrong) |
+| **Segnala un’anomalia: …** | Il controller si è riavviato ma resta un’anomalia: vedi [risoluzione dei problemi](troubleshooting.md#se-qualcosa-non-va) |

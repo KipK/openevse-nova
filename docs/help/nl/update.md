@@ -12,4 +12,4 @@ Bètaversie en Ontwikkelversie zijn testversies. Ze zijn weinig of helemaal niet
 
 **Voor je een oudere versie installeert**, download je hieronder het **Instellingenbestand**. Controleer daarna je limieten en beveiligingen. Blijft Nova op Uit staan of weigert hij het wachtwoord, zet de laadpaal dan uit en weer aan: dan komt de nieuwere versie terug. Zo niet, installeer hem dan opnieuw. Gebruik daarvoor nooit de resetknop van het Wi-Fi-board.
 
-[Volledige handleiding](../../nl/user-guide.md#update-nova)
+[Volledige handleiding](../../nl/user-guide.md#nova-bijwerken)

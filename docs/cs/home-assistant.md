@@ -45,7 +45,7 @@ Názvy jsou anglicky, ať je v Home Assistant nastavena jakákoli řeč. Když n
 - **Když se vyžaduje [karta](badges.md)**: Badge access, Start without badge allowed. Nikdy jméno ani číslo karty.
 - **Se zapnutým plánem**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Úseky se mění v Nově, ne v Home Assistant.
 
-**Charge enabled** je vypnuto, když je nabíjení zastavené, dokud nezasáhnete: režim Vypnuto, pozastavení, zastavení něčím jiným, dosažený limit tohoto nabíjení, nebo auto [čekající na Spustit](user-guide.md#start-each-charge-yourself). Zůstává zapnuto, když Nova jen čeká, například na plán nebo na slunce.
+**Charge enabled** je vypnuto, když je nabíjení zastavené, dokud nezasáhnete: režim Vypnuto, pozastavení, zastavení něčím jiným, dosažený limit tohoto nabíjení, nebo auto [čekající na Spustit](user-guide.md#každé-nabíjení-spouštět-sami). Zůstává zapnuto, když Nova jen čeká, například na plán nebo na slunce.
 
 **Current limit** je to, co jste zvolili. **Permitted current** je to, co Nova povoluje právě teď, a **Limited by** říká proč. **Current** je to, co auto skutečně odebírá.
 
@@ -118,7 +118,7 @@ Když ho spustíte, Home Assistant se zeptá na proud a dobu.
 ## Dobré návyky
 
 - **Příkaz se může ztratit**, bez zprávy, například když se ukládá nastavení **MQTT**. Po důležitém příkazu zkontrolujte **Status**. Ve špatné síti může příkaz dorazit až o 45 sekund později.
-- **[Přidání jazyka](user-guide.md#choose-your-language) zastaví MQTT** nejvýše na 30 sekund. Nabíjecí stanice se ukáže jako nedostupná a příkaz odeslaný v té době se ztratí.
+- **[Přidání jazyka](user-guide.md#volba-jazyka) zastaví MQTT** nejvýše na 30 sekund. Nabíjecí stanice se ukáže jako nedostupná a příkaz odeslaný v té době se ztratí.
 - **Neposílejte stejný limit tohoto nabíjení pořád dokola.** Pokaždé se počítání začne od nuly, takže limit se nemusí nikdy dosáhnout.
 - **Neměňte režim ani proudový limit pořád** (každých několik sekund nebo minut, celý den). Každá změna se může zapsat do paměti nabíjecí stanice, která se opotřebovává.
 - **Je-li zastavení odmítnuto** (**Command refused** ukáže `busy` nebo `outcome_unknown`), zkontrolujte **Status**. Pokud se auto pořád nabíjí, pošlete příkaz znovu.

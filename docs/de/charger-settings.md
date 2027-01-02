@@ -33,7 +33,7 @@ Die Wallbox liest dann aus, wie viel Strom das Ladekabel führen kann.
 - **Schalten Sie sie ein** bei einer Steckdose, die ein abnehmbares Kabel aufnimmt.
 - **Lassen Sie sie aus**, wenn das Kabel fest an der Wallbox angebracht ist: Sie kann das Laden verweigern, mit der Störung **Kabelkennwert nicht gefunden**. Stecken Sie dann das Auto ab und schalten Sie sie aus.
 
-Führt das Kabel weniger Strom als die anderen Grenzen, zeigt der Bildschirm **Laden** **Das Kabel begrenzt das Laden auf …**. Die niedrigste Grenze gilt immer ([die Meldungen](troubleshooting.md#why-is-charging-limited-or-paused)).
+Führt das Kabel weniger Strom als die anderen Grenzen, zeigt der Bildschirm **Laden** **Das Kabel begrenzt das Laden auf …**. Die niedrigste Grenze gilt immer ([die Meldungen](troubleshooting.md#warum-ist-das-laden-begrenzt-oder-pausiert)).
 
 ## Sicherheit
 
@@ -57,7 +57,7 @@ Um eine Prüfung auszuschalten, lesen Sie den angezeigten Satz und drücken Sie 
 - **Temperatur und Überstrom**: Bei manchen Controllern ist dies eine einzige Einstellung. Schalten Sie eine davon aus oder ein, wirkt das auch auf die andere, und die Seite zeigt beide. Kommt die Überstromprüfung nicht wieder ein, schalten Sie zuerst die Temperaturprüfung ein.
 - Meldet die Wallbox nach dem Ausschalten einer Prüfung weiter eine Störung, verlangt die Seite einen Neustart des Controllers.
 
-**Störungszähler**: Eine Zahl, die steigt, bedeutet ein Problem: Rufen Sie eine Elektrofachkraft ([was sie zählen](troubleshooting.md#the-charger-health)). **Auf null setzen** löscht auch die eigene Energiesumme des Controllers; die von Nova bleibt erhalten.
+**Störungszähler**: Eine Zahl, die steigt, bedeutet ein Problem: Rufen Sie eine Elektrofachkraft ([was sie zählen](troubleshooting.md#der-zustand-der-wallbox)). **Auf null setzen** löscht auch die eigene Energiesumme des Controllers; die von Nova bleibt erhalten.
 
 ## Kalibrierung des Stroms
 
@@ -93,4 +93,4 @@ Das hilft nach einem fehlgeschlagenen FI-Selbsttest oder nachdem eine Prüfung a
 | **Schalten Sie den Stromkreis am Sicherungsautomaten ab und lassen Sie das Relais prüfen.** | Tun Sie das, ohne es erneut zu versuchen |
 | **Schalten Sie die Wallbox am Sicherungsautomaten aus und wieder ein.** | Tun Sie das. Dadurch wird eine Pause aufgehoben |
 | **Die Antwort ging verloren.** | Der Neustart hat vielleicht stattgefunden. Sehen Sie auf dem Bildschirm Laden nach, bevor Sie es erneut versuchen |
-| **Sie meldet eine Störung: …** | Der Controller wurde neu gestartet, aber eine Störung bleibt: siehe [Fehlerbehebung](troubleshooting.md#if-something-is-wrong) |
+| **Sie meldet eine Störung: …** | Der Controller wurde neu gestartet, aber eine Störung bleibt: siehe [Fehlerbehebung](troubleshooting.md#wenn-etwas-nicht-stimmt) |

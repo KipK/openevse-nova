@@ -20,7 +20,7 @@ Se una wallbox più vecchia avvia la ricarica da sola con un timer impostato sul
 
 Ti servono la wallbox accesa, un telefono o un computer, e il nome e la password del Wi-Fi di casa.
 
-Una wallbox nuova mostra la configurazione **in inglese**. I passaggi seguenti riportano le parole mostrate, con il loro significato tra parentesi. Una volta che la wallbox è sul Wi-Fi di casa, la prima pagina aperta al suo indirizzo propone [la tua lingua](user-guide.md#choose-your-language).
+Una wallbox nuova mostra la configurazione **in inglese**. I passaggi seguenti riportano le parole mostrate, con il loro significato tra parentesi. Una volta che la wallbox è sul Wi-Fi di casa, la prima pagina aperta al suo indirizzo propone [la tua lingua](user-guide.md#scegli-la-tua-lingua).
 
 1. Nell’elenco dei Wi-Fi del telefono, scegli la rete chiamata `nova-` seguito da sei caratteri, per esempio `nova-a1b2c3`. La sua password è `openevse`. È il Wi-Fi proprio della wallbox, chiamato **access point** (punto di accesso).
 2. Spesso una pagina si apre da sola. Premi **Open in browser** (apri nel browser) oppure **Continue here** (continua qui). Se non si apre nulla, scrivi `http://192.168.4.1` nel browser.
@@ -61,7 +61,7 @@ Un contatore o una domotica che invia valori via HTTP non richiede password, ma 
 
 ## Aggiornare il firmware
 
-Il firmware è Nova. Il modo più semplice è lasciare che [la wallbox lo scarichi](user-guide.md#update-nova) (**Aggiornamento online**). Per inviarlo tu (**Aggiornamento manuale**), ti serve il **file di aggiornamento** per la scheda Wi-Fi della tua wallbox. Le versioni pubblicate sono nella [pagina delle release](https://github.com/KipK/openevse-nova/releases) del progetto: prendi `nova-esp32-vX.Y.Z.bin`, dove `vX.Y.Z` è la versione. Il file che finisce con `-usb.bin` non serve a questa pagina. **Installa solo file di Nova, da una fonte di cui ti fidi.** Nova controlla il file ma non verifica la firma dell’editore. Un altro firmware potrebbe ignorare la tua corrente massima.
+Il firmware è Nova. Il modo più semplice è lasciare che [la wallbox lo scarichi](user-guide.md#aggiorna-nova) (**Aggiornamento online**). Per inviarlo tu (**Aggiornamento manuale**), ti serve il **file di aggiornamento** per la scheda Wi-Fi della tua wallbox. Le versioni pubblicate sono nella [pagina delle release](https://github.com/KipK/openevse-nova/releases) del progetto: prendi `nova-esp32-vX.Y.Z.bin`, dove `vX.Y.Z` è la versione. È lo stesso file per ogni scheda. I file con `usb` nel nome non vanno usati in questa pagina. **Installa solo file di Nova, da una fonte di cui ti fidi.** Nova controlla il file ma non verifica la firma dell’editore. Un altro firmware potrebbe ignorare la tua corrente massima.
 
 1. Se l’auto sta caricando, premi **Pausa**.
 2. Apri **Impostazioni** > **Firmware**. Sblocca la pagina se è protetta.
@@ -71,7 +71,7 @@ Il firmware è Nova. Il modo più semplice è lasciare che [la wallbox lo scaric
 
 Le tue impostazioni restano. Se la nuova versione non parte bene, la wallbox torna alla precedente e dice **Aggiornamento non riuscito. Resta in uso la versione precedente.**
 
-Per rimettere il firmware originale della wallbox, vedi [Tornare al firmware originale](switch-to-nova.md#go-back-to-the-original-firmware).
+Per rimettere il firmware originale della wallbox, vedi [Tornare al firmware originale](switch-to-nova.md#torna-al-firmware-originale).
 
 ## Salvare e ripristinare le impostazioni
 
@@ -94,13 +94,13 @@ Sotto **Impostazioni** > **Firmware**, **File delle impostazioni**, puoi conserv
 
 ## Ricominciare da capo
 
-Se conosci la password, **Ripristino di fabbrica**, nella pagina **Firmware** sotto **Riavvio e ripristino**, cancella ogni impostazione, password, badge, totale di energia e lo [storico](user-guide.md#history). Ti viene chiesto di inserire la password e di scrivere `factory-reset`. Le lingue aggiunte restano. Poi rifai [la prima configurazione](#prima-configurazione). Se la schermata **Ricarica** mostra poi una pausa, tocca **Riprendi**.
+Se conosci la password, **Ripristino di fabbrica**, nella pagina **Firmware** sotto **Riavvio e ripristino**, cancella ogni impostazione, password, badge, totale di energia e lo [storico](user-guide.md#storico). Ti viene chiesto di inserire la password e di scrivere `factory-reset`. Le lingue aggiunte restano. Poi rifai [la prima configurazione](#prima-configurazione). Se la schermata **Ricarica** mostra poi una pausa, tocca **Riprendi**.
 
 ## Hai perso la password installatore
 
 Non c’è modo di leggerla o cambiarla dalla pagina, e le pagine aperte non aiutano: **Accesso** chiede comunque la password. Devi cancellare la wallbox con [il pulsante della sua scheda Wi-Fi](#il-pulsante-della-scheda-wi-fi), poi rifare [la prima configurazione](#prima-configurazione). Tutte le impostazioni vanno perse.
 
-Lo stesso pulsante aiuta se Nova dice che le credenziali installatore sono illeggibili. Ma se Nova mostra anche **Memoria in sola lettura**, non aprire la wallbox per questo: il pulsante non può cancellare nulla. In quel caso, o se il pulsante non funziona, la scheda Wi-Fi va collegata a un computer via USB, cancellata, e [Nova installato di nuovo](switch-to-nova.md#install-nova-by-usb).
+Lo stesso pulsante aiuta se Nova dice che le credenziali installatore sono illeggibili. Ma se Nova mostra anche **Memoria in sola lettura**, non aprire la wallbox per questo: il pulsante non può cancellare nulla. In quel caso, o se il pulsante non funziona, la scheda Wi-Fi va collegata a un computer via USB, cancellata, e [Nova installato di nuovo](switch-to-nova.md#installa-nova-via-usb).
 
 ## Il pulsante della scheda Wi-Fi
 
@@ -108,7 +108,7 @@ La scheda Wi-Fi ha un suo piccolo pulsante, spesso segnato `BOOT` o `GPIO0`. Non
 
 > **Pericolo: tensione di rete.** Questo pulsante è dentro la wallbox, che va aperta: affida il lavoro a un elettricista qualificato. Funziona solo con la wallbox accesa, quindi le parti sotto tensione sono a portata di mano.
 
-La spia colorata della scheda lampeggia per guidarti. Se [Nova scrive sullo schermo della wallbox](user-guide.md#the-chargers-screen), dice anche cosa fare.
+La spia colorata della scheda lampeggia per guidarti. Se [Nova scrive sullo schermo della wallbox](user-guide.md#lo-schermo-della-wallbox), dice anche cosa fare.
 
 ### Riaccendere il Wi-Fi proprio della wallbox
 
@@ -150,8 +150,8 @@ Per i problemi quotidiani, vedi la [guida alla risoluzione dei problemi](trouble
 
 | Nella schermata Impostazioni | Cosa trovi | Chiede la password |
 |---|---|---|
-| **Stato della wallbox** | energia totale, temperatura, [stato della wallbox](troubleshooting.md#the-charger-health), rete, versioni, avvisi | no |
-| **Preferenze** (sulla schermata stessa) | **Lingua** ([aggiungine o rimuovine una](user-guide.md#choose-your-language)) e **Tema**: **Automatico**, **Chiaro** o **Scuro** | no |
+| **Stato della wallbox** | energia totale, temperatura, [salute della wallbox](troubleshooting.md#salute-della-wallbox), rete, versioni, avvisi | no |
+| **Preferenze** (sulla schermata stessa) | **Lingua** ([aggiungine o rimuovine una](user-guide.md#scegli-la-tua-lingua)) e **Tema**: **Automatico**, **Chiaro** o **Scuro** | no |
 | **Ricarica** > **Programmazione** | [ricarica nelle ore che scegli](scheduled-charging.md) | no, all’inizio |
 | **Ricarica** > **Solare** | [ricarica con il surplus solare](solar-charging.md) | sì, all’inizio |
 | **Ricarica** > **Limite casa** | [proteggi il tuo interruttore generale](load-shedding.md) | sì, all’inizio |
@@ -161,7 +161,7 @@ Per i problemi quotidiani, vedi la [guida alla risoluzione dei problemi](trouble
 | **Wallbox** > **Impianto elettrico** | [le tre correnti massime, livello di tensione, rilevamento del cavo](charger-settings.md), **Numero di fasi**, **Tensione per fase** (230 V in Europa, 240 V negli Stati Uniti) | sempre |
 | **Wallbox** > **Sicurezza** | [i controlli di sicurezza e i contatori delle anomalie della wallbox](charger-settings.md#sicurezza) | sempre |
 | **Wallbox** > **Contatore di energia** | energia totale; **Importa il totale del controller** riprende ciò che la wallbox aveva conteggiato prima; **Azzera il contatore** lo riporta a zero, in modo definitivo; [taratura della corrente](charger-settings.md#taratura-della-corrente) | sì, all’inizio |
-| **Wallbox** > **Spia e schermo** | [luminosità della spia della wallbox](user-guide.md#the-light-on-the-charger) e il suo riposo, [testo dello schermo](user-guide.md#the-chargers-screen) e [tipo](charger-settings.md#tipo-di-schermo) | sì, all’inizio |
+| **Wallbox** > **Spia e schermo** | [luminosità della spia della wallbox](user-guide.md#la-spia-della-wallbox) e il suo riposo, [testo dello schermo](user-guide.md#lo-schermo-della-wallbox) e [tipo](charger-settings.md#tipo-di-schermo) | sì, all’inizio |
 | **Wallbox** > **Firmware** | versioni, [aggiornamento](#aggiornare-il-firmware), [riavvio del controller](charger-settings.md#riavviare-il-controller), **Riavvia Nova**, **Ripristino di fabbrica**, [file delle impostazioni](#salvare-e-ripristinare-le-impostazioni) (chiede sempre la password) | sì, all’inizio |
 | **Wallbox** > **Accesso** | password installatore, [quali pagine la chiedono](#scegliere-quali-pagine-chiedono-la-password) | sempre |
 

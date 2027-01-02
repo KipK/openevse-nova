@@ -207,7 +207,7 @@ S MQTT 3.1.1 zpráva větší než 512 bajtů přeruší spojení a omezení odb
 
 ## Nabíjení se nerozběhne
 
-Třetí přepínač na téže stránce, **Ruční spuštění**, je něco jiného: viz [Spouštění každého nabíjení ručně](user-guide.md#start-each-charge-yourself).
+Třetí přepínač na téže stránce, **Ruční spuštění**, je něco jiného: viz [Spouštění každého nabíjení ručně](user-guide.md#každé-nabíjení-spouštět-sami).
 
 Pokud se nabíjení obnovuje normálně, nechte obě volby vypnuté. Jinak nejdřív zkontrolujte vlastní časovač auta a limit nabíjení. Pokud se auto znovu rozběhne až tehdy, když ho odemknete nebo znovu připojíte, možná usnulo.
 

@@ -33,7 +33,7 @@ Com a [carga solar](solar-charging.md) ativada, marque **Carregar com sol fora d
 
 O objetivo fica definido para as cargas seguintes. O Solar e o Boost contam para o total. A carga solar pode continuar para além do objetivo, tal como **Normal** e **Boost**.
 
-Para limitar só esta carga, use [**Esta carga**](user-guide.md#stop-this-charge-after-a-time-or-an-energy).
+Para limitar só esta carga, use [**Esta carga**](user-guide.md#parar-esta-carga-após-um-tempo-ou-uma-energia).
 
 ## Preciso do carro já
 
@@ -45,4 +45,4 @@ O Boost respeita o limite de corrente e a limitação de consumo. Pode terminar 
 
 Depois de uma falha de energia, a carga programada espera que o relógio se sincronize pela Internet ou com o servidor de hora local definido na página **Rede**. O Solar e o Boost continuam a funcionar. Se a hora mostrada estiver errada, corrija o fuso horário e guarde.
 
-[Depois de uma falha de energia](troubleshooting.md#scheduling-after-a-power-cut)
+[Depois de uma falha de energia](troubleshooting.md#programação-depois-de-um-corte-de-energia)

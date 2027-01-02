@@ -8,4 +8,4 @@ Desconectar o veículo ou tocar em **Remover o limite** remove-o. Um novo limite
 
 Depois de atingido, também é removido ao retomar, ao premir brevemente o botão do carregador, ao iniciar o **Boost** ou ao sair do modo **Desligado**.
 
-[Guia completo](../../pt/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Guia completo](../../pt/user-guide.md#parar-esta-carga-após-um-tempo-ou-uma-energia)

@@ -33,7 +33,7 @@ A **Leállás a célnál** az ütemezett idősávok alatt leadott energiát korl
 
 A cél a következő töltésekre is érvényben marad. A napelemes töltés és a Boost beleszámít az összegbe. A cél elérése után a napelemes töltés, a **Normál** mód és a **Boost** tovább mehet.
 
-Csak erre a töltésre korlátozáshoz használja az [**Ez a töltés**](user-guide.md#stop-this-charge-after-a-time-or-an-energy) lehetőséget.
+Csak erre a töltésre korlátozáshoz használja az [**Ez a töltés**](user-guide.md#az-adott-töltés-leállítása-idő-vagy-energia-után) lehetőséget.
 
 ## Most kell az autó
 
@@ -45,4 +45,4 @@ A Boost tiszteletben tartja az áramkorlátot és a terheléskorlátozást. Felo
 
 Áramkimaradás után az ütemezett töltés addig vár, amíg az óra szinkronizálódik az internetről vagy a **Hálózat** oldalon beállított helyi időszerverről. A napelemes töltés és a Boost továbbra is működik. Ha a kijelzett idő téves, javítsa az időzónát, és mentsen.
 
-[Áramkimaradás után](troubleshooting.md#scheduling-after-a-power-cut)
+[Áramkimaradás után](troubleshooting.md#ütemezés-áramszünet-után)

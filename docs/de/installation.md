@@ -20,7 +20,7 @@ Startet eine ältere Wallbox von selbst eine Ladung, weil auf ihrem eigenen Disp
 
 Sie brauchen die eingeschaltete Wallbox, ein Telefon oder einen Computer und den Namen und das Passwort des WLANs zu Hause.
 
-Eine neue Wallbox zeigt die Einrichtung auf Englisch. Die Schritte unten nennen die angezeigten Wörter mit ihrer Bedeutung in Klammern. Sobald die Wallbox im WLAN Ihres Hauses ist, bietet die erste Seite, die Sie dort öffnen, [Ihre Sprache](user-guide.md#choose-your-language) an.
+Eine neue Wallbox zeigt die Einrichtung auf Englisch. Die Schritte unten nennen die angezeigten Wörter mit ihrer Bedeutung in Klammern. Sobald die Wallbox im WLAN Ihres Hauses ist, bietet die erste Seite, die Sie dort öffnen, [Ihre Sprache](user-guide.md#sprache-wählen) an.
 
 1. Wählen Sie in der WLAN-Liste Ihres Telefons das Netz `nova-`, gefolgt von sechs Zeichen, zum Beispiel `nova-a1b2c3`. Sein Passwort ist `openevse`. Das ist das eigene WLAN der Wallbox, der **access point** (Zugangspunkt).
 2. Oft öffnet sich eine Seite von selbst. Drücken Sie **Open in browser** (im Browser öffnen) oder **Continue here** (hier weitermachen). Öffnet sich nichts, tippen Sie `http://192.168.4.1` in Ihren Browser ein.
@@ -61,7 +61,7 @@ Ein Zähler oder eine Hausautomatisierung, die Werte über HTTP sendet, braucht 
 
 ## Die Firmware aktualisieren
 
-Die Firmware ist Nova selbst. Am einfachsten lassen Sie [die Wallbox sie herunterladen](user-guide.md#update-nova) (**Online-Update**). Wollen Sie sie selbst senden (**Manuelles Update**), brauchen Sie die **Update-Datei** für die WLAN-Platine Ihrer Wallbox. Veröffentlichte Versionen finden Sie auf der [Releases-Seite](https://github.com/KipK/openevse-nova/releases) des Projekts: Nehmen Sie `nova-esp32-vX.Y.Z.bin`, wobei `vX.Y.Z` die Version ist. Die Datei mit der Endung `-usb.bin` gehört nicht auf diese Seite. **Installieren Sie nur Nova-Dateien aus einer Quelle, der Sie vertrauen.** Nova prüft die Datei, aber nicht die Signatur des Herausgebers. Andere Firmware kann Ihren maximalen Strom ignorieren.
+Die Firmware ist Nova selbst. Am einfachsten lassen Sie [die Wallbox sie herunterladen](user-guide.md#nova-aktualisieren) (**Online-Update**). Wollen Sie sie selbst senden (**Manuelles Update**), brauchen Sie die **Update-Datei** für die WLAN-Platine Ihrer Wallbox. Veröffentlichte Versionen finden Sie auf der [Releases-Seite](https://github.com/KipK/openevse-nova/releases) des Projekts: Nehmen Sie `nova-esp32-vX.Y.Z.bin`, wobei `vX.Y.Z` die Version ist. Es ist für jede Platine dieselbe Datei. Die Dateien mit `usb` im Namen gehören nicht auf diese Seite. **Installieren Sie nur Nova-Dateien aus einer Quelle, der Sie vertrauen.** Nova prüft die Datei, aber nicht die Signatur des Herausgebers. Andere Firmware kann Ihren maximalen Strom ignorieren.
 
 1. Lädt das Auto, drücken Sie **Pause**.
 2. Öffnen Sie **Einstellungen** > **Firmware**. Entsperren Sie die Seite, falls sie geschützt ist.
@@ -71,7 +71,7 @@ Die Firmware ist Nova selbst. Am einfachsten lassen Sie [die Wallbox sie herunte
 
 Ihre Einstellungen bleiben erhalten. Startet die neue Version nicht richtig, kehrt die Wallbox zur vorherigen zurück und zeigt **Update fehlgeschlagen. Vorherige Version läuft.**
 
-Um die originale Firmware der Wallbox wiederherzustellen, lesen Sie [Zur originalen Firmware zurückkehren](switch-to-nova.md#go-back-to-the-original-firmware).
+Um die originale Firmware der Wallbox wiederherzustellen, lesen Sie [Zur originalen Firmware zurückkehren](switch-to-nova.md#zurück-zur-ursprünglichen-firmware).
 
 ## Einstellungen speichern und wiederherstellen
 
@@ -94,13 +94,13 @@ Unter **Einstellungen** > **Firmware**, **Einstellungsdatei**, können Sie Ihre 
 
 ## Neu beginnen
 
-Wenn Sie das Passwort kennen, löscht **Werkseinstellungen** auf der Seite **Firmware** unter **Neustart und Zurücksetzen** jede Einstellung, jedes Passwort, jedes Badge, die Energiesumme und den [Verlauf](user-guide.md#history). Sie werden nach dem Passwort gefragt und müssen `factory-reset` eingeben. Die hinzugefügten Sprachen bleiben. Führen Sie danach [die erste Einrichtung](#erste-einrichtung) erneut durch. Zeigt der Bildschirm **Laden** dann eine Pause, tippen Sie auf **Fortsetzen**.
+Wenn Sie das Passwort kennen, löscht **Werkseinstellungen** auf der Seite **Firmware** unter **Neustart und Zurücksetzen** jede Einstellung, jedes Passwort, jedes Badge, die Energiesumme und den [Verlauf](user-guide.md#verlauf). Sie werden nach dem Passwort gefragt und müssen `factory-reset` eingeben. Die hinzugefügten Sprachen bleiben. Führen Sie danach [die erste Einrichtung](#erste-einrichtung) erneut durch. Zeigt der Bildschirm **Laden** dann eine Pause, tippen Sie auf **Fortsetzen**.
 
 ## Sie haben das Installateur-Passwort verloren
 
 Es gibt keinen Weg, es von der Seite aus zu lesen oder zu ändern, und offene Seiten helfen nicht: **Zugang** fragt weiterhin nach dem Passwort. Sie müssen die Wallbox mit [dem Knopf ihrer WLAN-Platine](#der-knopf-der-wlan-platine) löschen und danach [die erste Einrichtung](#erste-einrichtung) erneut durchführen. Alle Einstellungen gehen verloren.
 
-Derselbe Knopf hilft, wenn Nova meldet, dass die Installateur-Zugangsdaten nicht lesbar sind. Meldet Nova aber auch **Speicher nur lesbar**, öffnen Sie die Wallbox dafür nicht: Der Knopf kann dann nichts löschen. In diesem Fall, oder wenn der Knopf nicht funktioniert, muss die WLAN-Platine per USB an einen Computer angeschlossen, gelöscht und [Nova erneut installiert](switch-to-nova.md#install-nova-by-usb) werden.
+Derselbe Knopf hilft, wenn Nova meldet, dass die Installateur-Zugangsdaten nicht lesbar sind. Meldet Nova aber auch **Speicher nur lesbar**, öffnen Sie die Wallbox dafür nicht: Der Knopf kann dann nichts löschen. In diesem Fall, oder wenn der Knopf nicht funktioniert, muss die WLAN-Platine per USB an einen Computer angeschlossen, gelöscht und [Nova erneut installiert](switch-to-nova.md#nova-per-usb-installieren) werden.
 
 ## Der Knopf der WLAN-Platine
 
@@ -108,7 +108,7 @@ Die WLAN-Platine hat einen eigenen kleinen Knopf, oft mit `BOOT` oder `GPIO0` be
 
 > **Gefahr: Netzspannung.** Dieser Knopf liegt im Inneren der Wallbox, die geöffnet werden muss: Überlassen Sie das einer Elektrofachkraft. Er funktioniert nur, wenn die Wallbox eingeschaltet ist, spannungsführende Teile sind also erreichbar.
 
-Das Farblicht der Platine blinkt, um Sie zu leiten. Schreibt [Nova auf den Bildschirm der Wallbox](user-guide.md#the-chargers-screen), sagt Nova Ihnen zusätzlich, was zu tun ist.
+Das Farblicht der Platine blinkt, um Sie zu leiten. Schreibt [Nova auf den Bildschirm der Wallbox](user-guide.md#der-bildschirm-der-wallbox), sagt Nova Ihnen zusätzlich, was zu tun ist.
 
 ### Das eigene WLAN der Wallbox einschalten
 
@@ -150,8 +150,8 @@ Für alltägliche Probleme siehe die [Fehlerbehebung](troubleshooting.md).
 
 | Auf dem Bildschirm Einstellungen | Was Sie dort finden | Fragt nach dem Passwort |
 |---|---|---|
-| **Status der Wallbox** | Gesamtenergie, Temperatur, [Zustand der Wallbox](troubleshooting.md#the-charger-health), Netzwerk, Versionen, Warnungen | nein |
-| **Optionen** (auf dem Bildschirm selbst) | **Sprache** ([eine hinzufügen oder entfernen](user-guide.md#choose-your-language)) und **Design**: **Automatisch**, **Hell** oder **Dunkel** | nein |
+| **Status der Wallbox** | Gesamtenergie, Temperatur, [Zustand der Wallbox](troubleshooting.md#der-zustand-der-wallbox), Netzwerk, Versionen, Warnungen | nein |
+| **Optionen** (auf dem Bildschirm selbst) | **Sprache** ([eine hinzufügen oder entfernen](user-guide.md#sprache-wählen)) und **Design**: **Automatisch**, **Hell** oder **Dunkel** | nein |
 | **Laden** > **Zeitplan** | [zu den gewählten Stunden laden](scheduled-charging.md) | anfangs nein |
 | **Laden** > **Solar** | [mit Ihrem Solar-Überschuss laden](solar-charging.md) | anfangs ja |
 | **Laden** > **Lastmanagement** | [Ihre Hauptsicherung schützen](load-shedding.md) | anfangs ja |
@@ -161,7 +161,7 @@ Für alltägliche Probleme siehe die [Fehlerbehebung](troubleshooting.md).
 | **Wallbox** > **Elektroinstallation** | [die drei maximalen Ströme, Spannungsebene, Kabelerkennung](charger-settings.md), **Anzahl der Phasen**, **Spannung pro Phase** (230 V in Europa, 240 V in den USA) | immer |
 | **Wallbox** > **Sicherheit** | [die Sicherheitsprüfungen der Wallbox und Störungszähler](charger-settings.md#sicherheit) | immer |
 | **Wallbox** > **Energiezähler** | Gesamtenergie; **Gesamtwert des Controllers importieren** übernimmt, was die Wallbox vorher gezählt hat; **Zähler zurücksetzen** setzt ihn dauerhaft auf null; [Stromkalibrierung](charger-settings.md#kalibrierung-des-stroms) | anfangs ja |
-| **Wallbox** > **Licht und Display** | [Helligkeit der Leuchte der Wallbox](user-guide.md#the-light-on-the-charger) und im Ruhezustand, [Text des Bildschirms](user-guide.md#the-chargers-screen) und [dessen Typ](charger-settings.md#displaytyp) | anfangs ja |
+| **Wallbox** > **Licht und Display** | [Helligkeit der Leuchte der Wallbox](user-guide.md#das-licht-der-wallbox) und im Ruhezustand, [Text des Bildschirms](user-guide.md#der-bildschirm-der-wallbox) und [dessen Typ](charger-settings.md#displaytyp) | anfangs ja |
 | **Wallbox** > **Firmware** | Versionen, [Update](#die-firmware-aktualisieren), [Controller neu starten](charger-settings.md#den-controller-neu-starten), **Nova neu starten**, **Werkseinstellungen**, [Einstellungsdatei](#einstellungen-speichern-und-wiederherstellen) (fragt immer nach dem Passwort) | anfangs ja |
 | **Wallbox** > **Zugang** | Installateur-Passwort, [welche Seiten danach fragen](#wählen-sie-welche-seiten-nach-dem-passwort-fragen) | immer |
 

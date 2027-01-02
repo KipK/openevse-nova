@@ -207,7 +207,7 @@ MQTT 3.1.1 esetén az 512 bájtnál nagyobb üzenet megszakítja a kapcsolatot, 
 
 ## A töltés nem folytatódik
 
-Az ottani harmadik kapcsoló, a **Kézi indítás**, más dolog: lásd [Indítsa el maga a töltéseket](user-guide.md#start-each-charge-yourself).
+Az ottani harmadik kapcsoló, a **Kézi indítás**, más dolog: lásd [Indítsa el maga a töltéseket](user-guide.md#minden-töltést-ön-indítson-el).
 
 Ha a töltés rendesen folytatódik, hagyja mindkét opciót kikapcsolva. Egyébként először nézze meg az autó saját időzítőjét és töltési korlátját. Ha az autó csak akkor indul újra, amikor feloldja vagy újra bedugja, lehet, hogy elaludt.
 

@@ -20,7 +20,7 @@ Si un cargador antiguo arranca la carga sola con un temporizador configurado en 
 
 Necesitas el cargador con corriente, un teléfono o un ordenador, y el nombre y la contraseña del Wi-Fi de casa.
 
-Un cargador nuevo muestra la configuración **en inglés**. Los pasos de abajo dan los textos que aparecen, con su significado entre paréntesis. Una vez que el cargador está en el Wi-Fi de casa, la primera página que abras allí ofrece [tu idioma](user-guide.md#choose-your-language).
+Un cargador nuevo muestra la configuración **en inglés**. Los pasos de abajo dan los textos que aparecen, con su significado entre paréntesis. Una vez que el cargador está en el Wi-Fi de casa, la primera página que abras allí ofrece [tu idioma](user-guide.md#elegir-tu-idioma).
 
 1. En la lista de redes Wi-Fi de tu teléfono, elige la red llamada `nova-` seguida de seis caracteres, por ejemplo `nova-a1b2c3`. Su contraseña es `openevse`. Es el Wi-Fi propio del cargador, llamado **punto de acceso**.
 2. A menudo se abre una página sola. Pulsa **Open in browser** (abrir en el navegador) o **Continue here** (continuar aquí). Si no se abre nada, escribe `http://192.168.4.1` en tu navegador.
@@ -61,7 +61,7 @@ Un contador o una domótica que envía valores por HTTP no necesita contraseña,
 
 ## Actualizar el firmware
 
-El firmware es el propio Nova. La forma más sencilla es dejar que [el cargador lo descargue](user-guide.md#update-nova) (**Actualización en línea**). Para enviarlo tú (**Actualización manual**), necesitas el **archivo de actualización** de la placa Wi-Fi de tu cargador. Las versiones publicadas están en la [página de versiones](https://github.com/KipK/openevse-nova/releases) del proyecto: toma `nova-esp32-vX.Y.Z.bin`, donde `vX.Y.Z` es la versión. El archivo que termina en `-usb.bin` no es para esta página. **Instala solo archivos de Nova, de una fuente en la que confíes.** Nova comprueba el archivo, pero no verifica la firma de quien lo publica. Otro firmware puede ignorar tu intensidad máxima.
+El firmware es el propio Nova. La forma más sencilla es dejar que [el cargador lo descargue](user-guide.md#actualizar-nova) (**Actualización en línea**). Para enviarlo tú (**Actualización manual**), necesitas el **archivo de actualización** de la placa Wi-Fi de tu cargador. Las versiones publicadas están en la [página de versiones](https://github.com/KipK/openevse-nova/releases) del proyecto: toma `nova-esp32-vX.Y.Z.bin`, donde `vX.Y.Z` es la versión. Es el mismo archivo para todas las placas. Los archivos con `usb` en su nombre no son para esta página. **Instala solo archivos de Nova, de una fuente en la que confíes.** Nova comprueba el archivo, pero no verifica la firma de quien lo publica. Otro firmware puede ignorar tu intensidad máxima.
 
 1. Si el coche está cargando, pulsa **Pausar**.
 2. Abre **Ajustes** > **Firmware**. Desbloquea la página si está protegida.
@@ -71,7 +71,7 @@ El firmware es el propio Nova. La forma más sencilla es dejar que [el cargador 
 
 Tus ajustes se conservan. Si la nueva versión no arranca bien, el cargador vuelve a la anterior y muestra **Actualización fallida. Sigue funcionando la versión anterior.**
 
-Para volver al firmware original del cargador, consulta [Volver al firmware original](switch-to-nova.md#go-back-to-the-original-firmware).
+Para volver al firmware original del cargador, consulta [Volver al firmware original](switch-to-nova.md#volver-al-firmware-original).
 
 ## Guardar y restaurar los ajustes
 
@@ -94,13 +94,13 @@ En **Ajustes** > **Firmware**, **Archivo de ajustes**, puedes guardar tus ajuste
 
 ## Empezar de nuevo
 
-Si conoces la contraseña, **Restablecer de fábrica**, en la página **Firmware** bajo **Reinicio y restablecimiento**, borra todos los ajustes, contraseñas y tarjetas, el total de energía y el [historial](user-guide.md#history). Te piden la contraseña y escribir `factory-reset`. Los idiomas añadidos se mantienen. Luego haz [la primera configuración](#primera-configuración) de nuevo. Si la pantalla **Carga** muestra entonces una pausa, pulsa **Reanudar**.
+Si conoces la contraseña, **Restablecer de fábrica**, en la página **Firmware** bajo **Reinicio y restablecimiento**, borra todos los ajustes, contraseñas y tarjetas, el total de energía y el [historial](user-guide.md#historial). Te piden la contraseña y escribir `factory-reset`. Los idiomas añadidos se mantienen. Luego haz [la primera configuración](#primera-configuración) de nuevo. Si la pantalla **Carga** muestra entonces una pausa, pulsa **Reanudar**.
 
 ## Perdiste la contraseña de instalador
 
 No hay forma de leerla ni cambiarla desde la página, y las páginas sin contraseña no ayudan: **Acceso** sigue pidiendo la contraseña. Tienes que borrar el cargador con [el botón de su placa Wi-Fi](#el-botón-de-la-placa-wi-fi), y luego hacer [la primera configuración](#primera-configuración) de nuevo. Se pierden todos los ajustes.
 
-El mismo botón sirve si Nova dice que las credenciales de instalador son ilegibles. Pero si Nova muestra además **Almacenamiento de solo lectura**, no abras el cargador para ello: el botón no puede borrar nada. En ese caso, o si el botón no funciona, la placa Wi-Fi debe conectarse a un ordenador por USB, borrarse, y [volver a instalar Nova](switch-to-nova.md#install-nova-by-usb).
+El mismo botón sirve si Nova dice que las credenciales de instalador son ilegibles. Pero si Nova muestra además **Almacenamiento de solo lectura**, no abras el cargador para ello: el botón no puede borrar nada. En ese caso, o si el botón no funciona, la placa Wi-Fi debe conectarse a un ordenador por USB, borrarse, y [volver a instalar Nova](switch-to-nova.md#instalar-nova-por-usb).
 
 ## El botón de la placa Wi-Fi
 
@@ -108,7 +108,7 @@ La placa Wi-Fi tiene su propio botón pequeño, a menudo marcado `BOOT` o `GPIO0
 
 > **Peligro: tensión de red.** Este botón está dentro del cargador, que hay que abrir: déjaselo a un electricista cualificado. Solo funciona con el cargador encendido, así que las partes con tensión están al alcance.
 
-La luz de color de la placa parpadea para guiarte. Si [Nova escribe en la pantalla del cargador](user-guide.md#the-chargers-screen), también indica qué hacer.
+La luz de color de la placa parpadea para guiarte. Si [Nova escribe en la pantalla del cargador](user-guide.md#la-pantalla-del-cargador), también indica qué hacer.
 
 ### Activar el Wi-Fi propio del cargador
 
@@ -150,8 +150,8 @@ Para los problemas del día a día, consulta la [guía de solución de problemas
 
 | En la pantalla Ajustes | Lo que hay allí | Pide la contraseña |
 |---|---|---|
-| **Estado del cargador** | energía total, temperatura, [estado del cargador](troubleshooting.md#the-charger-health), red, versiones, avisos | no |
-| **Preferencias** (en la propia pantalla) | **Idioma** ([añadir o quitar uno](user-guide.md#choose-your-language)) y **Tema**: **Automático**, **Claro** u **Oscuro** | no |
+| **Estado del cargador** | energía total, temperatura, [estado del cargador](troubleshooting.md#la-salud-del-cargador), red, versiones, avisos | no |
+| **Preferencias** (en la propia pantalla) | **Idioma** ([añadir o quitar uno](user-guide.md#elegir-tu-idioma)) y **Tema**: **Automático**, **Claro** u **Oscuro** | no |
 | **Carga** > **Programación** | [cargar a las horas que elijas](scheduled-charging.md) | no, al principio |
 | **Carga** > **Solar** | [cargar con tu excedente solar](solar-charging.md) | sí, al principio |
 | **Carga** > **Límite de la casa** | [proteger tu interruptor general](load-shedding.md) | sí, al principio |
@@ -161,7 +161,7 @@ Para los problemas del día a día, consulta la [guía de solución de problemas
 | **Cargador** > **Instalación eléctrica** | [las tres intensidades máximas, nivel de tensión, detección del cable](charger-settings.md), **Número de fases**, **Tensión por fase** (230 V en Europa, 240 V en Estados Unidos) | siempre |
 | **Cargador** > **Seguridad** | [las comprobaciones de seguridad del cargador y los contadores de fallos](charger-settings.md#seguridad) | siempre |
 | **Cargador** > **Contador de energía** | total de energía; **Importar el total del controlador** toma lo que el cargador había contado antes; **Poner el contador a cero** lo pone a cero, para siempre; [calibrado de la intensidad](charger-settings.md#calibrado-de-la-intensidad) | sí, al principio |
-| **Cargador** > **Luz y pantalla** | [brillo de la luz del cargador](user-guide.md#the-light-on-the-charger) y su reposo, [texto de la pantalla](user-guide.md#the-chargers-screen) y [su tipo](charger-settings.md#tipo-de-pantalla) | sí, al principio |
+| **Cargador** > **Luz y pantalla** | [brillo de la luz del cargador](user-guide.md#la-luz-del-cargador) y su reposo, [texto de la pantalla](user-guide.md#la-pantalla-del-cargador) y [su tipo](charger-settings.md#tipo-de-pantalla) | sí, al principio |
 | **Cargador** > **Firmware** | versiones, [actualización](#actualizar-el-firmware), [reiniciar el controlador](charger-settings.md#reiniciar-el-controlador), **Reiniciar Nova**, **Restablecer de fábrica**, [archivo de ajustes](#guardar-y-restaurar-los-ajustes) (siempre pide la contraseña) | sí, al principio |
 | **Cargador** > **Acceso** | contraseña de instalador, [qué páginas la piden](#elegir-qué-páginas-piden-la-contraseña) | siempre |
 

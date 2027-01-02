@@ -2,7 +2,7 @@
 
 # Aggiungere Nova al telefono
 
-Per un accesso rapido, [apri Nova](user-guide.md#find-your-charger-again) e salva la pagina nei preferiti.
+Per un accesso rapido, [apri Nova](user-guide.md#ritrova-la-wallbox) e salva la pagina nei preferiti.
 
 Per installare l’app con una sua icona, serve un indirizzo **https://**. Se il tuo indirizzo inizia con **http://**, continua a usare il preferito, oppure chiedi a chi gestisce la tua rete di [configurare HTTPS](#di-cosa-hai-bisogno).
 

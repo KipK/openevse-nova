@@ -523,7 +523,7 @@ mode: single
 - `mode: single` start nooit een tweede bericht zolang er nog één onderweg is, en `timeout: 5` geeft op na 5 seconden.
 - **Voor een andere waarde** maak je op dezelfde manier een tweede commando en een tweede automatisering, zodat elke sensor zijn eigen controle heeft. Niet voor de vermogenslimiet: die wordt één keer per wijziging verstuurd, niet elke 30 seconden.
 
-Home Assistant toont geen fout wanneer de laadpaal een bericht weigert: kijk onder **Instellingen** > **Systeem** > **Logboeken** naar `Status code`, en zie [Probleemoplossing](troubleshooting.md#values-sent-over-http).
+Home Assistant toont geen fout wanneer de laadpaal een bericht weigert: kijk onder **Instellingen** > **Systeem** > **Logboeken** naar `Status code`, en zie [Probleemoplossing](troubleshooting.md#waarden-verstuurd-via-http).
 
 ## Late waarden
 

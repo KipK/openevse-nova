@@ -523,7 +523,7 @@ mode: single
 - `mode: single` non avvia un secondo messaggio mentre uno è ancora in viaggio, e `timeout: 5` rinuncia dopo 5 secondi.
 - **Per un altro valore**, crea un secondo comando e una seconda automazione allo stesso modo, così ogni sensore ha il proprio controllo. Non per il limite di potenza: viene inviato una volta per ogni cambiamento, non ogni 30 secondi.
 
-Home Assistant non mostra alcun errore quando la wallbox rifiuta un messaggio: in **Impostazioni** > **Sistema** > **Registri** cerca `Status code`, e vedi [Risoluzione dei problemi](troubleshooting.md#values-sent-over-http).
+Home Assistant non mostra alcun errore quando la wallbox rifiuta un messaggio: in **Impostazioni** > **Sistema** > **Registri** cerca `Status code`, e vedi [Risoluzione dei problemi](troubleshooting.md#valori-inviati-via-http).
 
 ## Valori in ritardo
 

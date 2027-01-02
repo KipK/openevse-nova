@@ -22,9 +22,9 @@ Beispiel: Abends steckt Anna ihr Auto im Modus **Zeitplan** ein und hält ihr Ba
 - Nach einem Stopp wartet die Wallbox 30 Sekunden, bevor sie erneut startet. Sie müssen das Badge dafür kein weiteres Mal hinhalten.
 - Verbraucht das Haus viel Strom, lässt das [Lastmanagement](load-shedding.md) das Auto warten. Danach startet es von selbst.
 - Solange Annas Auto lädt, bewirkt Marcs Badge nichts.
-- Hat eine [Grenze für diese Ladung](user-guide.md#stop-this-charge-after-a-time-or-an-energy) das Auto gestoppt, entfernt das Hinhalten des Badges die Grenze und startet das Laden wieder.
+- Hat eine [Grenze für diese Ladung](user-guide.md#diese-ladung-nach-zeit-oder-energie-beenden) das Auto gestoppt, entfernt das Hinhalten des Badges die Grenze und startet das Laden wieder.
 
-**Sie müssen das Badge erneut hinhalten**, sobald das Auto abgesteckt wurde, sowie nach einem Stromausfall, einem Update oder einem Neustart der Wallbox. Nach einem nächtlichen Stromausfall wartet das Auto also auf Ihr Badge. Der [**Start**](user-guide.md#start-each-charge-yourself) einer Ladung ist anders: Nach einem Stromausfall wird er nicht erneut verlangt.
+**Sie müssen das Badge erneut hinhalten**, sobald das Auto abgesteckt wurde, sowie nach einem Stromausfall, einem Update oder einem Neustart der Wallbox. Nach einem nächtlichen Stromausfall wartet das Auto also auf Ihr Badge. Der [**Start**](user-guide.md#jede-ladung-selbst-starten) einer Ladung ist anders: Nach einem Stromausfall wird er nicht erneut verlangt.
 
 ## Badge hinzufügen
 
@@ -59,7 +59,7 @@ Ohne diese Option kann trotzdem jede Person die Ladung auf der Seite pausieren u
 
 Beim Hinzufügen eines Badges kann der Bildschirm der Wallbox auch `Schon bekannt` (dieses Badge ist schon in der Liste) oder `Nicht angelernt` (fügen Sie es erneut hinzu) zeigen.
 
-Der Bildschirm der Wallbox zeigt diese Texte nur, wenn [Nova sie dort anzeigt](user-guide.md#the-chargers-screen).
+Der Bildschirm der Wallbox zeigt diese Texte nur, wenn [Nova sie dort anzeigt](user-guide.md#der-bildschirm-der-wallbox).
 
 ## Wenn der Leser nicht mehr antwortet
 

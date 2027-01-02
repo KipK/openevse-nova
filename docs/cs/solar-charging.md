@@ -101,7 +101,7 @@ Nad 6 A zvyšuje nabíjecí proud jen přídavný solární výkon. Takto funguj
 
 **Od 1 380 W přijatelných** (4 140 W na třech fázích) se auto nabíjí na 6 A bez jakéhokoli slunce, **i v noci**.
 
-Chcete-li nabíjet na 16 A společně se sluncem a sítí, použijte režim **Normální** s [limitem nabíjení](user-guide.md#set-a-charging-limit) na 16 A. Dostupný solární výkon se i nadále využije a zbytek dodá síť. Domácí baterie může také napájet auto a vybíjet se.
+Chcete-li nabíjet na 16 A společně se sluncem a sítí, použijte režim **Normální** s [limitem nabíjení](user-guide.md#nastavení-limitu-nabíjení) na 16 A. Dostupný solární výkon se i nadále využije a zbytek dodá síť. Domácí baterie může také napájet auto a vybíjet se.
 
 Toto nastavení se při **Nejdřív baterie** nepoužívá.
 
@@ -113,7 +113,7 @@ Když údaje elektroměru přestanou přicházet, Nova drží 6 A po níže uved
 
 ### Pozastavení, obnovení a zastavení
 
-Přepnutí na **Solár** během nabíjení může proud hned snížit. Časovač přímo na nabíjecí stanici může také nabíjení zastavit, aniž by to Nova zaznamenala. [Pozastavení a obnovení](user-guide.md#pause-and-resume)
+Přepnutí na **Solár** během nabíjení může proud hned snížit. Časovač přímo na nabíjecí stanici může také nabíjení zastavit, aniž by to Nova zaznamenala. [Pozastavení a obnovení](user-guide.md#pozastavení-a-pokračování)
 
 Po vypnutí solárního nabíjení zkontrolujte na obrazovce **Nabíjení**, že se auto pořád nabíjí, nebo stiskněte **Pokračovat**: nabíjení, které právě začínalo, může zůstat pozastavené.
 

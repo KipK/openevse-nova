@@ -12,4 +12,4 @@ Beta a Vývojová jsou zkušební verze, na skutečné nabíjecí stanici zkouš
 
 **Před starší verzí** si stáhněte **Soubor nastavení** níže. Potom zkontrolujte své limity a ochrany. Pokud Nova zůstane v režimu Vypnuto nebo odmítne heslo, vypněte nabíjecí stanici a znovu ji zapněte: vrátí se novější verze. Pokud ne, nainstalujte ji znovu. K tomu nikdy nepoužívejte resetovací tlačítko Wi-Fi desky.
 
-[Celý návod](../../cs/user-guide.md#update-nova)
+[Celý návod](../../cs/user-guide.md#aktualizace-novy)

@@ -207,7 +207,7 @@ Con MQTT 3.1.1, un mensaje de más de 512 bytes corta la conexión, y el límite
 
 ## La carga no se reanuda
 
-El tercer interruptor, **Inicio manual**, es otra cosa: consulta [Iniciar cada carga tú mismo](user-guide.md#start-each-charge-yourself).
+El tercer interruptor, **Inicio manual**, es otra cosa: consulta [Iniciar cada carga tú mismo](user-guide.md#iniciar-cada-carga-tú-mismo).
 
 Si la carga se reanuda con normalidad, deja ambas opciones desactivadas. Si no, comprueba antes el temporizador y el límite de carga del propio coche. Si el coche solo vuelve a cargar cuando lo desbloqueas o lo vuelves a enchufar, puede que se haya dormido.
 

@@ -8,4 +8,4 @@ Limit zrušíte odpojením nebo klepnutím na **Zrušit limit**. Nový limit ho 
 
 Po dosažení se zruší také tehdy, když nabíjení obnovíte, krátce stisknete tlačítko nabíjecí stanice, spustíte **Boost** nebo opustíte režim **Vypnuto**.
 
-[Celý návod](../../cs/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Celý návod](../../cs/user-guide.md#ukončení-tohoto-nabíjení-po-čase-nebo-energii)

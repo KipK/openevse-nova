@@ -207,7 +207,7 @@ Com MQTT 3.1.1, uma mensagem com mais de 512 bytes corta a ligação, e a limita
 
 ## A carga não retoma
 
-O terceiro interruptor aí, **Arranque manual**, é outra coisa: veja [Iniciar cada carga por si](user-guide.md#start-each-charge-yourself).
+O terceiro interruptor aí, **Arranque manual**, é outra coisa: veja [Iniciar cada carga por si](user-guide.md#iniciar-cada-carga-por-si).
 
 Se a carga retomar normalmente, deixe as duas opções desligadas. Caso contrário, verifique primeiro o temporizador e o limite de carga do próprio carro. Se o carro só voltar a arrancar quando o desbloquear ou o voltar a conectar, pode ter adormecido.
 

@@ -31,8 +31,10 @@ const names = text => [...new Set([...all(text, /\*\*([^*\n]+)\*\*/g), ...all(te
 
 /** The texts of the page that have this English text, without the final stop or the unit that a guide leaves out. */
 function translated(name, texts) {
+  // "Remove" alone stands for the buttons "Remove {name}".
+  const before = Object.keys(english).filter(key => english[key] === `${name} {name}`).map(key => texts[key]?.replace('{name}', '').trim());
   const keys = Object.keys(english).filter(key => english[key] === name || english[key] === `${name}.`);
-  return [...new Set(keys.map(key => texts[key]).filter(Boolean).map(text => english[keys[0]] === name ? text : text.replace(/[.。]$/, '')))];
+  return [...new Set([...before, ...keys.map(key => texts[key])].filter(Boolean).map(text => english[keys[0]] !== `${name}.` ? text : text.replace(/[.。]$/, '')))];
 }
 
 /** The target that a link of the English file has in the translation. */
@@ -79,8 +81,8 @@ function problems(code, file) {
   if (guide && !text.startsWith(first)) found.push(`the first line must start with ${first.trim()}`);
   for (const name of names(source)) {
     const wanted = translated(name, texts);
-    // The first setup is in English on the charger, and so are the names in Home Assistant: their guides keep them.
-    if (wanted.length && ![...wanted, ...(['installation.md', 'home-assistant.md', 'https-access.md'].includes(file) ? [name] : [])].some(one => text.includes(one.replace(/[.:。：]$/, '')))) found.push(`"${name}" is "${wanted.join('" or "')}" on the page`);
+    // In English on the charger: the first setup, the page of the original firmware, the names in Home Assistant. Their guides keep them.
+    if (wanted.length && ![...wanted, ...(['installation.md', 'home-assistant.md', 'https-access.md', 'switch-to-nova.md'].includes(file) ? [name] : [])].some(one => text.includes(one.replace(/[.:。：]$/, '')))) found.push(`"${name}" is "${wanted.join('" or "')}" on the page`);
     if (!wanted.length && source.includes('`' + name + '`') && !/[a-z]{3} [a-z]/i.test(name) && !text.includes(name) && !text.includes(name.replace('.', ',')) && !text.replace(/(?<=\d)[.,\s\u00a0\u202f](?=\d{3})/g, '').includes(name.replace(/(?<=\d),(?=\d{3})/g, ''))) found.push(`\`${name}\` is missing`);
   }
   const lines = new Set(prose(source).split('\n').filter(line => (line.replace(/\[[^\]]*\]\([^)]*\)|`[^`]*`/g, '').match(/[a-z]{3,}/gi) ?? []).length > 5));

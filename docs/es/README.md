@@ -13,7 +13,7 @@ Consulta el progreso de la carga de tu coche y elige cuándo cargar desde tu tel
 - [Ver la batería de mi coche y parar al 80 %](vehicle.md)
 - [Saber por qué la carga se ralentiza cuando mi casa consume más potencia](load-shedding.md)
 - [Añadir Nova a mi teléfono](https-access.md)
-- [Usar la página en mi idioma](user-guide.md#choose-your-language)
+- [Usar la página en mi idioma](user-guide.md#elegir-tu-idioma)
 - **[Mi coche no carga o no encuentro mi cargador](troubleshooting.md)**
 
 Cualquiera de tu Wi-Fi puede iniciar o parar la carga y cambiar la programación. Para iniciar, puedes [exigir una tarjeta](badges.md). Los demás ajustes necesitan la contraseña de instalador, salvo que [dejes una página sin contraseña](installation.md#elegir-qué-páginas-piden-la-contraseña).

@@ -8,4 +8,4 @@ Húzza ki az autót, vagy koppintson a **Korlát törlése** gombra a törlésé
 
 Ha már elérte, a folytatáskor, a töltő gombjának rövid megnyomásakor, a **Boost** indításakor vagy amikor a **Ki** mód véget ér, szintén törlődik.
 
-[Teljes útmutató](../../hu/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Teljes útmutató](../../hu/user-guide.md#az-adott-töltés-leállítása-idő-vagy-energia-után)

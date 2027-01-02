@@ -8,4 +8,4 @@ Stecken Sie das Auto ab oder tippen Sie auf **Grenze aufheben**, um die Grenze z
 
 Nach dem Erreichen verschwindet sie auch beim Fortsetzen, bei einem kurzen Druck auf den Knopf der Wallbox, beim Start von **Boost** oder beim Wechsel auf **Aus**.
 
-[Vollständige Anleitung](../../de/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Vollständige Anleitung](../../de/user-guide.md#diese-ladung-nach-zeit-oder-energie-beenden)

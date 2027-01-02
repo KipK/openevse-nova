@@ -33,7 +33,7 @@
 
 目标会保留，用于之后的充电。太阳能充电和 Boost 计入总量。太阳能充电可以超过目标继续充电，**正常** 模式和 **Boost** 也可以。
 
-若只想限制本次充电，请使用[**本次充电**](user-guide.md#stop-this-charge-after-a-time-or-an-energy)。
+若只想限制本次充电，请使用[**本次充电**](user-guide.md#按时间或电量结束本次充电)。
 
 ## 马上需要车辆时
 
@@ -45,4 +45,4 @@ Boost 遵守电流限值和用电保护。它可以解除暂停，并清除已�
 
 停电后，定时充电会等待时钟通过互联网或 **网络** 页面设置的本地时间服务器同步。太阳能充电和 Boost 仍可工作。若显示的时间有误，请更正时区并保存。
 
-[停电后](troubleshooting.md#scheduling-after-a-power-cut)
+[停电后](troubleshooting.md#停电后的计划)

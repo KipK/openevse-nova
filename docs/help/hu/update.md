@@ -12,4 +12,4 @@ A **Frissítés keresése** a projekt oldalát kérdezi meg. Nyomja meg a **… 
 
 **Régebbi verzió előtt** töltse le lentebb a **Beállításfájlt**. Utána ellenőrizze a korlátokat és a védelmeket. Ha Nova Ki módban marad, vagy nem fogadja el a jelszót, kapcsolja ki, majd vissza be a töltőt: ekkor visszatér az újabb verzió. Ha nem, telepítse újra. Erre a célra soha ne használja a Wi-Fi-panel gombját.
 
-[Teljes útmutató](../../hu/user-guide.md#update-nova)
+[Teljes útmutató](../../hu/user-guide.md#a-nova-frissítése)

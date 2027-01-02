@@ -22,3 +22,4 @@ jobs:
           node-version: "22"
       # Plain Node, nothing to install.
       - run: node web-ui/scripts/help.mjs
+      - run: node web-ui/scripts/guides.mjs

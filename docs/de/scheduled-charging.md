@@ -33,7 +33,7 @@ Wenn das [Solarladen](solar-charging.md) aktiviert ist, setzen Sie den Haken bei
 
 Das Ziel bleibt für künftige Ladungen eingestellt. Solar und Boost zählen zur Gesamtmenge mit. Das Solarladen kann über das Ziel hinaus weiterlaufen, ebenso **Normal** und **Boost**.
 
-Um nur diese Ladung zu begrenzen, verwenden Sie [**Diese Ladung**](user-guide.md#stop-this-charge-after-a-time-or-an-energy).
+Um nur diese Ladung zu begrenzen, verwenden Sie [**Diese Ladung**](user-guide.md#diese-ladung-nach-zeit-oder-energie-beenden).
 
 ## Ich brauche das Auto jetzt
 
@@ -45,4 +45,4 @@ Boost beachtet die Strombegrenzung und das Lastmanagement. Er kann eine Pause au
 
 Nach einem Stromausfall wartet das Laden nach Zeitplan, bis die Uhr über das Internet oder den auf der Seite **Netzwerk** eingestellten lokalen Zeitserver synchronisiert ist. Solar und Boost funktionieren weiterhin. Ist die angezeigte Uhrzeit falsch, korrigieren Sie die Zeitzone und speichern Sie.
 
-[Zeitplan nach einem Stromausfall](troubleshooting.md#scheduling-after-a-power-cut)
+[Zeitplan nach einem Stromausfall](troubleshooting.md#zeitplan-nach-einem-stromausfall)

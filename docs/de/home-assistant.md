@@ -45,7 +45,7 @@ Die Namen sind immer auf Englisch, unabhängig von der Sprache von Home Assistan
 - **Wenn [ein Badge verlangt wird](badges.md)**: Badge access, Start without badge allowed. Nie der Name oder die Nummer eines Badges.
 - **Mit aktivem Zeitplan**: In einem Zeitfenster Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Zeitfenster werden in Nova geändert, nicht in Home Assistant.
 
-**Charge enabled** (Laden freigegeben) ist aus, wenn das Laden angehalten ist, bis Sie handeln: Modus Aus, eine Pause, ein Stopp durch etwas anderes, eine erreichte Grenze für diese Ladung oder ein Auto, das auf den [Start](user-guide.md#start-each-charge-yourself) wartet. Es bleibt an, solange Nova nur wartet, zum Beispiel auf den Zeitplan oder die Sonne.
+**Charge enabled** (Laden freigegeben) ist aus, wenn das Laden angehalten ist, bis Sie handeln: Modus Aus, eine Pause, ein Stopp durch etwas anderes, eine erreichte Grenze für diese Ladung oder ein Auto, das auf den [Start](user-guide.md#jede-ladung-selbst-starten) wartet. Es bleibt an, solange Nova nur wartet, zum Beispiel auf den Zeitplan oder die Sonne.
 
 **Current limit** (Strombegrenzung) ist das, was Sie gewählt haben. **Permitted current** (erlaubter Strom) ist das, was Nova jetzt erlaubt, und **Limited by** (begrenzt durch) sagt, warum. **Current** (Strom) ist das, was das Auto tatsächlich aufnimmt.
 
@@ -118,7 +118,7 @@ Beim Start fragt Home Assistant nach dem Strom und der Dauer.
 ## Gute Gewohnheiten
 
 - **Ein Befehl kann ohne Meldung verloren gehen**, zum Beispiel während die Einstellungen **MQTT** gespeichert werden. Prüfen Sie **Status** nach einem wichtigen Befehl. Bei einem schlechten Netz kann ein Befehl auch bis zu 45 Sekunden verspätet ankommen.
-- **[Eine Sprache hinzuzufügen](user-guide.md#choose-your-language) stoppt MQTT** höchstens 30 Sekunden lang. Die Wallbox zeigt sich als nicht verfügbar, und ein Befehl, der dann gesendet wird, geht verloren.
+- **[Eine Sprache hinzuzufügen](user-guide.md#sprache-wählen) stoppt MQTT** höchstens 30 Sekunden lang. Die Wallbox zeigt sich als nicht verfügbar, und ein Befehl, der dann gesendet wird, geht verloren.
 - **Senden Sie dieselbe Grenze für diese Ladung nicht immer wieder.** Jedes Mal beginnt die Zählung bei null, sodass die Grenze unter Umständen nie erreicht wird.
 - **Ändern Sie den Modus oder die Strombegrenzung nicht ständig** (alle paar Sekunden oder Minuten, den ganzen Tag). Jede Änderung kann in den Speicher der Wallbox geschrieben werden, der sich abnutzt.
 - **Wird ein Stopp abgelehnt** (**Command refused** zeigt `busy` oder `outcome_unknown`), prüfen Sie **Status**. Lädt das Auto noch, senden Sie den Befehl erneut.

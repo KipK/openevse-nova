@@ -124,7 +124,7 @@ Para que el contador funcione bien, debe enviar un valor a intervalo fijo, inclu
 
 ### Cuando algo no parece bien
 
-Estos mensajes aparecen en la pantalla **Carga**. Para los demás, como `En pausa. Pulsa Reanudar para cargar.`, consulta la [guía de usuario](user-guide.md#if-something-is-wrong). Si elegiste **Cargar a 6 A**, pueden empezar por `Cargando a 6 A:` o `Limitada a 6 A:`.
+Estos mensajes aparecen en la pantalla **Carga**. Para los demás, como `En pausa. Pulsa Reanudar para cargar.`, consulta la [guía de usuario](user-guide.md#si-algo-va-mal). Si elegiste **Cargar a 6 A**, pueden empezar por `Cargando a 6 A:` o `Limitada a 6 A:`.
 
 | Lo que ves | Por qué | Qué hacer |
 |---|---|---|

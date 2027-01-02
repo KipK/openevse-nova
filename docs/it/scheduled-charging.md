@@ -33,7 +33,7 @@ Con la [ricarica solare](solar-charging.md) attiva, spunta **Ricarica con il sol
 
 L’obiettivo resta impostato per le sessioni future. La ricarica solare e Boost contano nel totale. La ricarica solare può andare oltre l’obiettivo, come possono farlo **Normale** e **Boost**.
 
-Per limitare solo questa sessione, usa [**Questa ricarica**](user-guide.md#stop-this-charge-after-a-time-or-an-energy).
+Per limitare solo questa sessione, usa [**Questa ricarica**](user-guide.md#fermare-questa-ricarica-dopo-un-tempo-o-unenergia).
 
 ## Mi serve l’auto adesso
 
@@ -45,4 +45,4 @@ Boost rispetta il limite di corrente e il limite casa. Può togliere una pausa e
 
 Dopo un’interruzione di corrente, la ricarica programmata attende che l’orologio si sincronizzi via Internet o con il server dell’ora locale impostato nella pagina **Rete**. La ricarica solare e Boost funzionano comunque. Se l’orario mostrato è sbagliato, correggi il fuso orario e salva.
 
-[Dopo un’interruzione di corrente](troubleshooting.md#scheduling-after-a-power-cut)
+[Dopo un’interruzione di corrente](troubleshooting.md#programmazione-dopo-uninterruzione-di-corrente)

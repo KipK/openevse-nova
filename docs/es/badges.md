@@ -22,9 +22,9 @@ Ejemplo: por la tarde, Anna enchufa su coche en modo **Programado** y acerca su 
 - Tras una parada, el cargador espera 30 segundos antes de volver a empezar. No necesitas acercar la tarjeta otra vez.
 - Si la casa consume demasiada potencia, el [límite de la casa](load-shedding.md) hace esperar al coche. Luego vuelve a empezar solo.
 - Mientras carga el coche de Anna, la tarjeta de Marc no hace nada.
-- Si un [límite para esta carga](user-guide.md#stop-this-charge-after-a-time-or-an-energy) ha parado el coche, acercar la tarjeta quita el límite y vuelve a cargar.
+- Si un [límite para esta carga](user-guide.md#parar-esta-carga-tras-un-tiempo-o-una-energía) ha parado el coche, acercar la tarjeta quita el límite y vuelve a cargar.
 
-**Debes volver a acercar la tarjeta** una vez desenchufado el coche, y tras un corte de corriente, una actualización o un reinicio del cargador. Así, tras un corte de corriente por la noche, el coche espera tu tarjeta. Pulsar [**Iniciar**](user-guide.md#start-each-charge-yourself) para empezar una carga es distinto: no se vuelve a pedir tras un corte de corriente.
+**Debes volver a acercar la tarjeta** una vez desenchufado el coche, y tras un corte de corriente, una actualización o un reinicio del cargador. Así, tras un corte de corriente por la noche, el coche espera tu tarjeta. Pulsar [**Iniciar**](user-guide.md#iniciar-cada-carga-tú-mismo) para empezar una carga es distinto: no se vuelve a pedir tras un corte de corriente.
 
 ## Añadir una tarjeta
 
@@ -59,7 +59,7 @@ Sin esta opción, cualquiera puede seguir pausando desde la página, y reanudar 
 
 Mientras añades una tarjeta, la pantalla del cargador puede mostrar también `Ya registrada` (esta tarjeta ya está en la lista) o `No guardada` (añádela de nuevo).
 
-La pantalla del cargador muestra estos textos solo si [Nova escribe en ella](user-guide.md#the-chargers-screen).
+La pantalla del cargador muestra estos textos solo si [Nova escribe en ella](user-guide.md#la-pantalla-del-cargador).
 
 ## Si el lector deja de responder
 

@@ -33,7 +33,7 @@ Als je [zonneladen](solar-charging.md) hebt ingeschakeld, vink je **Laden met de
 
 Het doel blijft ingesteld voor volgende laadbeurten. Zonneladen en Boost tellen mee voor het totaal. Zonneladen kan na het doel doorgaan, net als **Normaal** en **Boost**.
 
-Om alleen deze laadbeurt te beperken, gebruik je [**Deze laadbeurt**](user-guide.md#stop-this-charge-after-a-time-or-an-energy).
+Om alleen deze laadbeurt te beperken, gebruik je [**Deze laadbeurt**](user-guide.md#deze-laadbeurt-stoppen-na-een-tijd-of-energie).
 
 ## Ik heb de auto nu nodig
 
@@ -45,4 +45,4 @@ Boost houdt rekening met de stroomlimiet en de belastingbeperking. Het kan een p
 
 Na een stroomuitval wacht het geplande laden tot de klok is gesynchroniseerd, via internet of via de lokale tijdserver die op de pagina **Netwerk** is ingesteld. Zon en Boost werken nog steeds. Klopt de getoonde tijd niet, corrigeer dan de tijdzone en sla op.
 
-[Na een stroomuitval](troubleshooting.md#scheduling-after-a-power-cut)
+[Na een stroomuitval](troubleshooting.md#planning-na-een-stroomuitval)

@@ -22,9 +22,9 @@ Példa: Anna este, **Ütemezett** módban csatlakoztatja az autóját, és odata
 - Leállítás után a töltő 30 másodpercet vár, mielőtt újra indulna. Nem kell újra odatartania a kártyát.
 - Ha a ház túl sok teljesítményt használ, a [terheléskorlátozás](load-shedding.md) miatt az autó várakozik. Utána magától indul.
 - Amíg Anna autója tölt, Marc kártyája nem tesz semmit.
-- Ha egy [töltési korlát](user-guide.md#stop-this-charge-after-a-time-or-an-energy) leállította az autót, a kártya odatartása törli a korlátot, és újra elindítja a töltést.
+- Ha egy [töltési korlát](user-guide.md#az-adott-töltés-leállítása-idő-vagy-energia-után) leállította az autót, a kártya odatartása törli a korlátot, és újra elindítja a töltést.
 
-**Újra oda kell tartania a kártyát**, miután az autót kihúzták, illetve áramkimaradás, frissítés vagy a töltő újraindítása után. Így éjszakai áramkimaradás után az autó a kártyájára vár. A töltés [**Indítás**](user-guide.md#start-each-charge-yourself) gombbal való elindítása más: áramkimaradás után nem kell megismételni.
+**Újra oda kell tartania a kártyát**, miután az autót kihúzták, illetve áramkimaradás, frissítés vagy a töltő újraindítása után. Így éjszakai áramkimaradás után az autó a kártyájára vár. A töltés [**Indítás**](user-guide.md#minden-töltést-ön-indítson-el) gombbal való elindítása más: áramkimaradás után nem kell megismételni.
 
 ## Kártya hozzáadása
 
@@ -59,7 +59,7 @@ E nélkül az opció nélkül is bárki szüneteltetheti a töltést az oldalró
 
 Kártya hozzáadásakor a töltő kijelzője a `Mar felveve` szöveget is mutathatja (ez a kártya már szerepel a listán), vagy a `Nem lett felveve` szöveget (adja hozzá újra).
 
-A töltő kijelzője csak akkor mutatja ezeket a szövegeket, ha [Nova ír rá](user-guide.md#the-chargers-screen).
+A töltő kijelzője csak akkor mutatja ezeket a szövegeket, ha [Nova ír rá](user-guide.md#a-töltő-kijelzője).
 
 ## Ha az olvasó nem válaszol
 

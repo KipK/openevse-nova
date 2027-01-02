@@ -207,7 +207,7 @@ Met MQTT 3.1.1 verbreekt een bericht van meer dan 512 bytes de verbinding, en be
 
 ## Laden hervat niet
 
-De derde schakelaar daar, **Handmatig starten**, is iets anders: zie [Elke laadbeurt zelf starten](user-guide.md#start-each-charge-yourself).
+De derde schakelaar daar, **Handmatig starten**, is iets anders: zie [Elke laadbeurt zelf starten](user-guide.md#elke-laadbeurt-zelf-starten).
 
 Hervat het laden normaal, laat dan beide opties uit. Zo niet, controleer dan eerst de eigen timer en laadlimiet van de auto. Start de auto pas weer als je hem ontgrendelt of opnieuw aansluit, dan is hij misschien in slaap gevallen.
 

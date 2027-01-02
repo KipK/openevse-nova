@@ -2,7 +2,7 @@
 
 # Nova auf Ihrem Handy hinzufügen
 
-Für einen schnellen Zugriff [öffnen Sie Nova](user-guide.md#find-your-charger-again) und legen Sie ein Lesezeichen für die Seite an.
+Für einen schnellen Zugriff [öffnen Sie Nova](user-guide.md#die-wallbox-wiederfinden) und legen Sie ein Lesezeichen für die Seite an.
 
 Um die App mit eigenem Symbol zu installieren, brauchen Sie eine **https://**-Adresse. Beginnt Ihre Adresse mit **http://**, verwenden Sie weiter Ihr Lesezeichen oder bitten Sie die Person, die Ihr Netzwerk verwaltet, [HTTPS einzurichten](#was-sie-brauchen).
 

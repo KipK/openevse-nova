@@ -12,4 +12,4 @@ Beta y De desarrollo son versiones de prueba, probadas poco o nada en un cargado
 
 **Antes de instalar una versión anterior**, descarga el **Archivo de ajustes** de abajo. Después, revisa tus límites y protecciones. Si Nova se queda en Apagado o rechaza la contraseña, apaga el cargador y vuelve a encenderlo: así vuelve a aparecer la versión más nueva. Si no, instálala de nuevo. Nunca uses para ello el botón de reinicio de la placa Wi-Fi.
 
-[Guía completa](../../es/user-guide.md#update-nova)
+[Guía completa](../../es/user-guide.md#actualizar-nova)

@@ -33,7 +33,7 @@ El cargador lee entonces cuánta intensidad puede soportar el cable de carga.
 - **Actívala** para una toma que admite un cable desmontable.
 - **Déjala desactivada** si el cable está unido al cargador: puede negarse a cargar, con el fallo **No se ha detectado la capacidad del cable**. Entonces desenchufa el coche y desactívala.
 
-Cuando el cable admite menos que los demás límites, la pantalla Carga muestra **El cable limita la carga a …**. Siempre gana el límite más bajo ([los mensajes](troubleshooting.md#why-is-charging-limited-or-paused)).
+Cuando el cable admite menos que los demás límites, la pantalla Carga muestra **El cable limita la carga a …**. Siempre gana el límite más bajo ([los mensajes](troubleshooting.md#por-qué-está-limitada-o-pausada-la-carga)).
 
 ## Seguridad
 
@@ -57,7 +57,7 @@ Para desactivar una comprobación, lee la frase que aparece y luego pulsa **Desa
 - **Temperatura y sobreintensidad**: en algunos controladores, estas dos comprobaciones son un único ajuste. Desactivar o activar una hace lo mismo con la otra, y la página muestra ambas. Si la comprobación de sobreintensidad no vuelve a activarse, activa primero la de temperatura.
 - Si el cargador sigue señalando un fallo tras desactivar una comprobación, la página te pide reiniciar el controlador.
 
-**Contadores de fallos**: un número que sube indica un problema: llama a un electricista ([qué cuentan](troubleshooting.md#the-charger-health)). **Poner a cero** borra también el total de energía del controlador; el de Nova se conserva.
+**Contadores de fallos**: un número que sube indica un problema: llama a un electricista ([qué cuentan](troubleshooting.md#la-salud-del-cargador)). **Poner a cero** borra también el total de energía del controlador; el de Nova se conserva.
 
 ## Calibrado de la intensidad
 
@@ -93,4 +93,4 @@ Sirve tras un autotest GFCI fallido, o tras desactivar una comprobación. No rei
 | **Corta el circuito en su interruptor automático y haz revisar el relé.** | Hazlo, sin volver a intentarlo |
 | **Apaga y enciende el cargador en su interruptor automático.** | Hazlo. Esto cancela una pausa |
 | **Se ha perdido la respuesta.** | El reinicio puede haberse producido. Mira la pantalla Carga antes de volver a intentarlo |
-| **Señala un fallo: …** | El controlador se ha reiniciado, pero queda un fallo: consulta [solución de problemas](troubleshooting.md#if-something-is-wrong) |
+| **Señala un fallo: …** | El controlador se ha reiniciado, pero queda un fallo: consulta [solución de problemas](troubleshooting.md#si-algo-va-mal) |

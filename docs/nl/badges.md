@@ -22,9 +22,9 @@ Voorbeeld: ’s avonds sluit Anna haar auto aan, in de modus **Gepland**, en hou
 - Na een stop wacht de laadpaal 30 seconden voordat hij opnieuw start. Je hoeft de badge dan niet nog eens voor te houden.
 - Als het huis te veel stroom gebruikt, laat [belastingbeperking](load-shedding.md) de auto wachten. Daarna start het laden zelf weer.
 - Terwijl de auto van Anna laadt, doet de badge van Marc niets.
-- Als een [limiet voor deze laadbeurt](user-guide.md#stop-this-charge-after-a-time-or-an-energy) de auto heeft gestopt, verwijdert een voorgehouden badge de limiet en begint het laden weer.
+- Als een [limiet voor deze laadbeurt](user-guide.md#deze-laadbeurt-stoppen-na-een-tijd-of-energie) de auto heeft gestopt, verwijdert een voorgehouden badge de limiet en begint het laden weer.
 
-**Je moet de badge opnieuw voorhouden** nadat de auto is losgekoppeld, en na een stroomuitval, een update of een herstart van de laadpaal. Na een stroomuitval ’s nachts wacht de auto dus op je badge. De [**Start**](user-guide.md#start-each-charge-yourself) van een laadbeurt is anders: die wordt na een stroomuitval niet opnieuw gevraagd.
+**Je moet de badge opnieuw voorhouden** nadat de auto is losgekoppeld, en na een stroomuitval, een update of een herstart van de laadpaal. Na een stroomuitval ’s nachts wacht de auto dus op je badge. De [**Start**](user-guide.md#elke-laadbeurt-zelf-starten) van een laadbeurt is anders: die wordt na een stroomuitval niet opnieuw gevraagd.
 
 ## Een badge toevoegen
 
@@ -59,7 +59,7 @@ Zonder deze optie kan iedereen nog steeds pauzeren vanaf de pagina, en een laadb
 
 Tijdens het toevoegen van een badge kan het scherm van de laadpaal ook `Al opgeslagen` tonen (deze badge staat al in de lijst) of `Niet toegevoegd` (voeg hem opnieuw toe).
 
-Het scherm van de laadpaal toont deze teksten alleen als [Nova ze op het scherm zet](user-guide.md#the-chargers-screen).
+Het scherm van de laadpaal toont deze teksten alleen als [Nova ze op het scherm zet](user-guide.md#het-scherm-van-de-laadpaal).
 
 ## Als de lezer niet meer reageert
 

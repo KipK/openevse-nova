@@ -101,7 +101,7 @@ Den Batteriewert senden Sie wie unter [Batterieleistung](home-meter.md#batteriel
 
 **Ab 1380 W akzeptierter Netzleistung** (4140 W auf drei Phasen) lädt das Auto mit 6 A ganz ohne Sonne, **auch nachts**.
 
-Um mit 16 A aus Sonne und Netz zusammen zu laden, verwenden Sie den Modus **Normal** mit einer [Ladegrenze](user-guide.md#set-a-charging-limit) von 16 A. Der verfügbare Solarstrom wird weiterhin genutzt, das Netz liefert den Rest. Eine Hausbatterie kann das Auto ebenfalls versorgen und sich dabei entladen.
+Um mit 16 A aus Sonne und Netz zusammen zu laden, verwenden Sie den Modus **Normal** mit einer [Ladegrenze](user-guide.md#ladegrenze-festlegen) von 16 A. Der verfügbare Solarstrom wird weiterhin genutzt, das Netz liefert den Rest. Eine Hausbatterie kann das Auto ebenfalls versorgen und sich dabei entladen.
 
 Diese Einstellung wird mit **Erst die Batterie** nicht verwendet.
 
@@ -113,7 +113,7 @@ Bleiben die Zählerwerte aus, hält Nova 6 A für die unten genannte Zeit und pa
 
 ### Pause, Fortsetzen und Stopp
 
-Wenn Sie während des Ladens auf **Solar** wechseln, kann der Strom sofort sinken. Ein Timer an der Wallbox selbst kann das Laden auch stoppen, ohne dass Nova es bemerkt. [Pause und Fortsetzen](user-guide.md#pause-and-resume)
+Wenn Sie während des Ladens auf **Solar** wechseln, kann der Strom sofort sinken. Ein Timer an der Wallbox selbst kann das Laden auch stoppen, ohne dass Nova es bemerkt. [Pause und Fortsetzen](user-guide.md#pausieren-und-fortsetzen)
 
 Nach dem Ausschalten des Solarladens prüfen Sie auf dem Bildschirm **Laden**, ob das Auto noch lädt, oder drücken Sie **Fortsetzen**: Eine Ladung, die gerade erst begonnen hat, kann pausiert bleiben.
 

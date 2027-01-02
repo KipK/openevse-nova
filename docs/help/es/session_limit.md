@@ -8,4 +8,4 @@ Desenchufa o pulsa **Quitar el límite** para borrarlo. Un nuevo límite sustitu
 
 Una vez alcanzado, también se borra al reanudar, al pulsar brevemente el botón del cargador, al iniciar **Boost** o al salir del modo **Apagado**.
 
-[Guía completa](../../es/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Guía completa](../../es/user-guide.md#parar-esta-carga-tras-un-tiempo-o-una-energía)

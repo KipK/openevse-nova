@@ -124,7 +124,7 @@ Aby elektroměr fungoval dobře, musí posílat hodnotu v pevném intervalu, i k
 
 ### Když něco vypadá špatně
 
-Tyto zprávy se zobrazují na obrazovce **Nabíjení**. Ostatní, například `Pozastaveno. Pro nabíjení stiskněte Pokračovat.`, najdete v [uživatelské příručce](user-guide.md#if-something-is-wrong). Pokud jste zvolili **Nabíjet na 6 A**, mohou začínat `Nabíjení na 6 A:` nebo `Omezeno na 6 A:`.
+Tyto zprávy se zobrazují na obrazovce **Nabíjení**. Ostatní, například `Pozastaveno. Pro nabíjení stiskněte Pokračovat.`, najdete v [uživatelské příručce](user-guide.md#když-něco-nefunguje). Pokud jste zvolili **Nabíjet na 6 A**, mohou začínat `Nabíjení na 6 A:` nebo `Omezeno na 6 A:`.
 
 | Co vidíte | Proč | Co dělat |
 |---|---|---|

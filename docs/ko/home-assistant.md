@@ -45,7 +45,7 @@ Home Assistant 2026.11 이상과, 설치할 수 있는 관리자 계정이 필�
 - **[카드가 필요할 때](badges.md)**: Badge access, Start without badge allowed. 카드의 이름이나 번호는 절대 나타나지 않아요.
 - **예약을 켰을 때**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. 시간대는 Home Assistant가 아니라 Nova에서 바꿔요.
 
-**Charge enabled**는 사용자가 조치하기 전까지 충전이 멈춰 있을 때 꺼져요. 끔 모드, 일시정지, 다른 원인에 의한 정지, 도달한 세션 한도, 또는 [시작을 기다리는](user-guide.md#start-each-charge-yourself) 차량일 때요. Nova가 예약이나 태양광을 그저 기다리는 동안에는 켜진 상태로 남아요.
+**Charge enabled**는 사용자가 조치하기 전까지 충전이 멈춰 있을 때 꺼져요. 끔 모드, 일시정지, 다른 원인에 의한 정지, 도달한 세션 한도, 또는 [시작을 기다리는](user-guide.md#충전을-매번-직접-시작하기) 차량일 때요. Nova가 예약이나 태양광을 그저 기다리는 동안에는 켜진 상태로 남아요.
 
 **Current limit**은 사용자가 고른 값이에요. **Permitted current**는 Nova가 지금 허용하는 값이고, **Limited by**는 이유를 알려 줘요. **Current**는 차량이 실제로 끌어 쓰는 값이에요.
 
@@ -118,7 +118,7 @@ sequence:
 ## 좋은 습관
 
 - **명령은 소리 없이 사라질 수 있어요**. 예를 들어 **MQTT** 설정을 저장하는 동안에요. 중요한 명령 뒤에는 **Status**를 확인하세요. 네트워크가 나쁘면 명령이 최대 45초 늦게 도착할 수도 있어요.
-- **[언어를 추가](user-guide.md#choose-your-language)하면 MQTT가 최대 30초 멈춰요**. 그동안 충전기는 사용할 수 없음으로 보이고, 그 사이에 보낸 명령은 사라져요.
+- **[언어를 추가](user-guide.md#언어-고르기)하면 MQTT가 최대 30초 멈춰요**. 그동안 충전기는 사용할 수 없음으로 보이고, 그 사이에 보낸 명령은 사라져요.
 - **같은 세션 한도를 계속 다시 보내지 마세요**. 그럴 때마다 계산이 0부터 다시 시작해서 한도에 영영 도달하지 않을 수 있어요.
 - **모드나 전류 한도를 계속 바꾸지 마세요**(몇 초나 몇 분마다, 하루 종일). 바꿀 때마다 충전기 메모리에 기록될 수 있고, 메모리는 닳아요.
 - **멈춤이 거부되면**(**Command refused**가 `busy` 또는 `outcome_unknown`이라고 하면) **Status**를 확인하세요. 차량이 여전히 충전 중이면 다시 보내세요.

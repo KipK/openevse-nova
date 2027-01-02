@@ -523,7 +523,7 @@ mode: single
 - `mode: single` 在上一条消息仍在途中时，绝不会开始第二条消息；`timeout: 5` 会在 5 秒后放弃。
 - **若要发送另一个数值**，请以同样方式创建第二个命令和第二个自动化，使每个传感器各自进行检查。功率限值除外：它是每次变化时发送一次，而非每 30 秒发送一次。
 
-充电桩拒绝消息时，Home Assistant 不会显示错误：请在 Home Assistant 的 **设置**（Settings） > **系统**（System） > **日志**（Logs） 中查找 `Status code`，并参见[故障排除](troubleshooting.md#values-sent-over-http)。
+充电桩拒绝消息时，Home Assistant 不会显示错误：请在 Home Assistant 的 **设置**（Settings） > **系统**（System） > **日志**（Logs） 中查找 `Status code`，并参见[故障排除](troubleshooting.md#通过-http-发送的数值)。
 
 ## 数值延迟
 

@@ -22,9 +22,9 @@ Exemplo: à noite, Anna conecta o seu carro no modo **Programado** e aproxima o 
 - Depois de uma paragem, o carregador espera 30 segundos antes de voltar a arrancar. Não é preciso aproximar o cartão outra vez.
 - Se a casa consumir demasiada potência, a [limitação de consumo](load-shedding.md) faz o carro esperar. Depois, arranca sozinho.
 - Enquanto o carro de Anna carrega, o cartão de Marc não faz nada.
-- Se um [limite desta carga](user-guide.md#stop-this-charge-after-a-time-or-an-energy) tiver parado o carro, aproximar o cartão remove o limite e volta a carregar.
+- Se um [limite desta carga](user-guide.md#parar-esta-carga-após-um-tempo-ou-uma-energia) tiver parado o carro, aproximar o cartão remove o limite e volta a carregar.
 
-**Tem de aproximar o cartão outra vez** depois de o carro ser desconectado e depois de uma falha de energia, de uma atualização ou de um reinício do carregador. Assim, depois de uma falha de energia à noite, o carro espera pelo seu cartão. O [**Iniciar**](user-guide.md#start-each-charge-yourself) de uma carga é diferente: não volta a ser pedido depois de uma falha de energia.
+**Tem de aproximar o cartão outra vez** depois de o carro ser desconectado e depois de uma falha de energia, de uma atualização ou de um reinício do carregador. Assim, depois de uma falha de energia à noite, o carro espera pelo seu cartão. O [**Iniciar**](user-guide.md#iniciar-cada-carga-por-si) de uma carga é diferente: não volta a ser pedido depois de uma falha de energia.
 
 ## Adicionar um cartão
 
@@ -59,7 +59,7 @@ Sem esta opção, qualquer pessoa pode, ainda assim, pôr a carga em pausa a par
 
 Enquanto adiciona um cartão, o ecrã do carregador pode também mostrar `Cartao ja existe` (este cartão já está na lista) ou `Nao adicionado` (adicione-o outra vez).
 
-O ecrã do carregador só mostra estes textos se o [Nova escrever nele](user-guide.md#the-chargers-screen).
+O ecrã do carregador só mostra estes textos se o [Nova escrever nele](user-guide.md#o-ecrã-do-carregador).
 
 ## Se o leitor deixar de responder
 

@@ -523,7 +523,7 @@ mode: single
 - `mode: single` startet nie eine zweite Nachricht, solange eine noch unterwegs ist, und `timeout: 5` gibt nach 5 Sekunden auf.
 - **Für einen anderen Wert** erstellen Sie auf dieselbe Weise einen zweiten Befehl und eine zweite Automatisierung, damit jeder Sensor seine eigene Prüfung hat. Nicht für die Leistungsgrenze: Sie wird bei jeder Änderung gesendet, nicht alle 30 Sekunden.
 
-Home Assistant zeigt keinen Fehler, wenn die Wallbox eine Nachricht ablehnt: Sehen Sie unter **Einstellungen** > **System** > **Protokolle** nach `Status code` und lesen Sie [Fehlerbehebung](troubleshooting.md#values-sent-over-http).
+Home Assistant zeigt keinen Fehler, wenn die Wallbox eine Nachricht ablehnt: Sehen Sie unter **Einstellungen** > **System** > **Protokolle** nach `Status code` und lesen Sie [Fehlerbehebung](troubleshooting.md#werte-über-http-senden).
 
 ## Verspätete Werte
 

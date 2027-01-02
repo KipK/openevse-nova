@@ -207,7 +207,7 @@ Con MQTT 3.1.1, un messaggio di più di 512 byte interrompe la connessione, e il
 
 ## La ricarica non riprende
 
-Il terzo interruttore di quella pagina, **Avvio manuale**, è un’altra cosa: vedi [Avvia tu ogni ricarica](user-guide.md#start-each-charge-yourself).
+Il terzo interruttore di quella pagina, **Avvio manuale**, è un’altra cosa: vedi [Avvia tu ogni ricarica](user-guide.md#avviare-ogni-ricarica-da-solo).
 
 Se la ricarica riprende normalmente, lascia disattivate entrambe le opzioni. Altrimenti, controlla prima il timer e il limite di ricarica dell’auto. Se l’auto riparte solo quando la sblocchi o la ricolleghi, potrebbe essere andata in sospensione.
 

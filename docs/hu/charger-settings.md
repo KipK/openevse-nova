@@ -33,7 +33,7 @@ Ekkor a töltő beolvassa, mekkora áramot bír el a töltőkábel.
 - **Kapcsolja be** levehető kábeles aljzathoz.
 - **Hagyja kikapcsolva**, ha a kábel a töltőhöz van rögzítve: különben a töltő megtagadhatja a töltést, ezzel a hibával: **A kábel terhelhetősége nem ismerhető fel**. Ilyenkor húzza ki az autót, és kapcsolja ki.
 
-Ha a kábel kevesebbet bír el, mint a többi korlát, a Töltés képernyőn ez látszik: **A kábel erre korlátozza a töltést: …**. A legalacsonyabb korlát mindig érvényesül ([az üzenetek](troubleshooting.md#why-is-charging-limited-or-paused)).
+Ha a kábel kevesebbet bír el, mint a többi korlát, a Töltés képernyőn ez látszik: **A kábel erre korlátozza a töltést: …**. A legalacsonyabb korlát mindig érvényesül ([az üzenetek](troubleshooting.md#miért-korlátozott-vagy-szünetel-a-töltés)).
 
 ## Biztonság
 
@@ -57,7 +57,7 @@ Egy ellenőrzés kikapcsolásához olvassa el a megjelenő mondatot, majd nyomja
 - **Hőmérséklet és túláram**: egyes vezérlőkön ez a két ellenőrzés egyetlen beállítás. Ha az egyiket kikapcsolja vagy bekapcsolja, a másik is ugyanígy változik, és az oldal mindkettőt mutatja. Ha a túláram-ellenőrzés nem kapcsol vissza, előbb kapcsolja be a hőmérséklet-ellenőrzést.
 - Ha a töltő egy ellenőrzés kikapcsolása után is hibát jelez, az oldal kéri a vezérlő újraindítását.
 
-**Hibaszámlálók**: ha egy szám nő, az hibát jelez, hívjon villanyszerelőt ([mit számolnak](troubleshooting.md#the-charger-health)). A **Nullázás** a vezérlő saját energiaösszegét is törli; Nova összege megmarad.
+**Hibaszámlálók**: ha egy szám nő, az hibát jelez, hívjon villanyszerelőt ([mit számolnak](troubleshooting.md#töltődiagnosztika)). A **Nullázás** a vezérlő saját energiaösszegét is törli; Nova összege megmarad.
 
 ## Árammérés kalibrálása
 
@@ -93,4 +93,4 @@ Hasznos lehet sikertelen ÁVK-önteszt után, vagy egy ellenőrzés kikapcsolás
 | **Kapcsolja le az áramkört a kismegszakítóval, és ellenőriztesse a relét.** | Tegye ezt, és ne próbálja újra |
 | **Kapcsolja le és vissza a töltőt a kismegszakítóval.** | Tegye ezt. Ez törli a szünetet |
 | **A válasz elveszett.** | Lehet, hogy az újraindítás megtörtént. Próba előtt nézze meg a Töltés képernyőt |
-| **Hibát jelez: …** | A vezérlő újraindult, de hiba maradt: lásd a [hibaelhárítást](troubleshooting.md#if-something-is-wrong) |
+| **Hibát jelez: …** | A vezérlő újraindult, de hiba maradt: lásd a [hibaelhárítást](troubleshooting.md#ha-valami-nem-stimmel) |

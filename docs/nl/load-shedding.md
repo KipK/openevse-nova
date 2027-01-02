@@ -124,7 +124,7 @@ Om de meter goed te laten werken, moet hij met een vast interval een waarde stur
 
 ### Als er iets niet klopt
 
-Deze meldingen verschijnen op het scherm **Laden**. Voor de andere, zoals `Gepauzeerd. Druk op Hervatten om te laden.`, zie de [gebruikershandleiding](user-guide.md#if-something-is-wrong). Heb je **Laden op 6 A** gekozen, dan kunnen de meldingen beginnen met `Laden op 6 A:` of `Beperkt tot 6 A:`.
+Deze meldingen verschijnen op het scherm **Laden**. Voor de andere, zoals `Gepauzeerd. Druk op Hervatten om te laden.`, zie de [gebruikershandleiding](user-guide.md#als-er-iets-niet-klopt). Heb je **Laden op 6 A** gekozen, dan kunnen de meldingen beginnen met `Laden op 6 A:` of `Beperkt tot 6 A:`.
 
 | Wat je ziet | Waarom | Wat je moet doen |
 |---|---|---|

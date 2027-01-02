@@ -13,7 +13,7 @@
 - [차량의 배터리 보기와 80 %에서 멈추기](vehicle.md)
 - [집에서 전력을 더 쓸 때 충전이 느려지는 이유 알아보기](load-shedding.md)
 - [휴대폰에 Nova 추가하기](https-access.md)
-- [내 언어로 된 페이지 쓰기](user-guide.md#choose-your-language)
+- [내 언어로 된 페이지 쓰기](user-guide.md#언어-고르기)
 - **[차량이 충전되지 않거나 충전기를 찾을 수 없어요](troubleshooting.md)**
 
 Wi-Fi에 연결된 누구나 충전을 시작하거나 멈추고 예약을 바꿀 수 있어요. 시작을 제한하려면 [카드를 요구](badges.md)할 수 있어요. 나머지 설정은 설치자 비밀번호가 필요해요. 다만 [비밀번호 없이 열어 둔 페이지](installation.md#어떤-페이지가-비밀번호를-묻는지-고르기)는 예외예요.

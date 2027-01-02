@@ -22,9 +22,9 @@ Esempio: la sera Anna collega l’auto in modalità **Programmata** e avvicina i
 - Dopo un arresto, la wallbox attende 30 secondi prima di ripartire. Non devi avvicinare di nuovo il badge.
 - Se la casa consuma troppa potenza, il [limite casa](load-shedding.md) fa attendere l’auto. Poi riparte da sola.
 - Mentre l’auto di Anna carica, il badge di Marc non fa nulla.
-- Se un [limite per questa ricarica](user-guide.md#stop-this-charge-after-a-time-or-an-energy) ha fermato l’auto, avvicinare il badge toglie il limite e riavvia la ricarica.
+- Se un [limite per questa ricarica](user-guide.md#fermare-questa-ricarica-dopo-un-tempo-o-unenergia) ha fermato l’auto, avvicinare il badge toglie il limite e riavvia la ricarica.
 
-**Devi avvicinare di nuovo il badge** dopo che l’auto è stata scollegata, e dopo un’interruzione di corrente, un aggiornamento o un riavvio della wallbox. Quindi dopo un’interruzione di corrente di notte, l’auto attende il tuo badge. Il consenso dato con [**Avvia**](user-guide.md#start-each-charge-yourself) per una ricarica è diverso: dopo un’interruzione di corrente non viene richiesto di nuovo.
+**Devi avvicinare di nuovo il badge** dopo che l’auto è stata scollegata, e dopo un’interruzione di corrente, un aggiornamento o un riavvio della wallbox. Quindi dopo un’interruzione di corrente di notte, l’auto attende il tuo badge. Il consenso dato con [**Avvia**](user-guide.md#avviare-ogni-ricarica-da-solo) per una ricarica è diverso: dopo un’interruzione di corrente non viene richiesto di nuovo.
 
 ## Aggiungere un badge
 
@@ -59,7 +59,7 @@ Senza questa opzione, chiunque può comunque mettere in pausa dalla pagina, e ri
 
 Mentre aggiungi un badge, lo schermo della wallbox può anche mostrare `Badge gia noto` (questo badge è già nell’elenco) oppure `Non aggiunto` (aggiungilo di nuovo).
 
-Lo schermo della wallbox mostra questi testi solo se [Nova vi scrive](user-guide.md#the-chargers-screen).
+Lo schermo della wallbox mostra questi testi solo se [Nova vi scrive](user-guide.md#lo-schermo-della-wallbox).
 
 ## Se il lettore smette di rispondere
 

@@ -124,7 +124,7 @@ Damit der Zähler gut arbeitet, muss er in festem Abstand einen Wert senden, auc
 
 ### Wenn etwas nicht stimmt
 
-Diese Meldungen erscheinen auf dem Bildschirm **Laden**. Für die anderen, etwa `Pausiert. Drücken Sie „Fortsetzen“, um zu laden.`, lesen Sie die [Bedienungsanleitung](user-guide.md#if-something-is-wrong). Haben Sie **Mit 6 A laden** gewählt, können die Meldungen mit `Laden mit 6 A:` oder `Begrenzt auf 6 A:` beginnen.
+Diese Meldungen erscheinen auf dem Bildschirm **Laden**. Für die anderen, etwa `Pausiert. Drücken Sie „Fortsetzen“, um zu laden.`, lesen Sie die [Bedienungsanleitung](user-guide.md#wenn-etwas-nicht-stimmt). Haben Sie **Mit 6 A laden** gewählt, können die Meldungen mit `Laden mit 6 A:` oder `Begrenzt auf 6 A:` beginnen.
 
 | Was Sie sehen | Warum | Was zu tun ist |
 |---|---|---|

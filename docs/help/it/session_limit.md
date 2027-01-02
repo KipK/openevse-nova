@@ -8,4 +8,4 @@ Scollega l’auto o tocca **Togli il limite** per cancellarlo. Un nuovo limite s
 
 Una volta raggiunto, si cancella anche quando riprendi, premi brevemente il pulsante della wallbox, avvii **Boost** o esci da **Spento**.
 
-[Guida completa](../../it/user-guide.md#stop-this-charge-after-a-time-or-an-energy)
+[Guida completa](../../it/user-guide.md#fermare-questa-ricarica-dopo-un-tempo-o-unenergia)

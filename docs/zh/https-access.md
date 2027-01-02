@@ -2,7 +2,7 @@
 
 # 把 Nova 添加到手机
 
-为了快速访问，[打开 Nova](user-guide.md#find-your-charger-again)，并把该页面加入书签。
+为了快速访问，[打开 Nova](user-guide.md#再次找到充电桩)，并把该页面加入书签。
 
 要以独立图标安装应用，需要 **https://** 地址。如果地址以 **http://** 开头，请继续使用书签，或请负责网络的人[设置 HTTPS](#需要准备)。
 

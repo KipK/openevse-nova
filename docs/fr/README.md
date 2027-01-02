@@ -1,4 +1,4 @@
-[English](../en/README.md)
+[English](../en/README.md) · [Español](../es/README.md) · [Deutsch](../de/README.md) · [Čeština](../cs/README.md) · [Nederlands](../nl/README.md) · [Italiano](../it/README.md) · [Português](../pt/README.md) · [Magyar](../hu/README.md) · [简体中文](../zh/README.md) · [日本語](../ja/README.md) · [한국어](../ko/README.md)
 
 # OpenEVSE Nova
 

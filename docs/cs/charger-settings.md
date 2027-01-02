@@ -33,7 +33,7 @@ Nabíjecí stanice pak přečte, kolik proudu nabíjecí kabel unese.
 - **Zapněte ji** u zásuvky, do které se dá zapojit vyjímatelný kabel.
 - **Nechte ji vypnutou**, pokud je kabel pevně připojen k nabíjecí stanici: ta může odmítnout nabíjet se závadou **Nenalezena jmenovitá hodnota kabelu**. Pak auto odpojte a detekci vypněte.
 
-Pokud kabel unese méně než ostatní limity, obrazovka **Nabíjení** ukáže **Kabel omezuje nabíjení na …**. Vždy platí nejnižší limit ([hlášení](troubleshooting.md#why-is-charging-limited-or-paused)).
+Pokud kabel unese méně než ostatní limity, obrazovka **Nabíjení** ukáže **Kabel omezuje nabíjení na …**. Vždy platí nejnižší limit ([hlášení](troubleshooting.md#proč-je-nabíjení-omezeno-nebo-pozastaveno)).
 
 ## Bezpečnost
 
@@ -57,7 +57,7 @@ Chcete-li kontrolu vypnout, přečtěte si zobrazenou větu a potom stiskněte *
 - **Teplota a nadproud**: u některých řídicích jednotek jsou tyto dvě kontroly jedno nastavení. Vypnutí nebo zapnutí jedné pak udělá totéž s druhou a stránka ukáže obě. Pokud se kontrola nadproudu znovu nezapne, zapněte nejdřív kontrolu teploty.
 - Pokud nabíjecí stanice i po vypnutí kontroly hlásí závadu, stránka vás požádá, abyste řídicí jednotku restartovali.
 
-**Počítadla závad**: číslo, které roste, znamená problém, zavolejte elektrikáře ([co počítají](troubleshooting.md#the-charger-health)). **Vynulovat** vymaže i vlastní součet energie řídicí jednotky; součet Novy zůstane zachován.
+**Počítadla závad**: číslo, které roste, znamená problém, zavolejte elektrikáře ([co počítají](troubleshooting.md#diagnostika-nabíjecí-stanice)). **Vynulovat** vymaže i vlastní součet energie řídicí jednotky; součet Novy zůstane zachován.
 
 ## Kalibrace proudu
 
@@ -93,4 +93,4 @@ Hodí se po neúspěšném testu proudového chrániče nebo po vypnutí kontrol
 | **Vypněte okruh jističem a nechte relé zkontrolovat.** | Udělejte to, bez dalších pokusů |
 | **Vypněte a znovu zapněte nabíjecí stanici jističem.** | Udělejte to. Tím se zruší pozastavení |
 | **Odpověď se ztratila.** | Restart mohl proběhnout. Před dalším pokusem se podívejte na obrazovku Nabíjení |
-| **Hlásí závadu: …** | Řídicí jednotka se restartovala, ale závada trvá: viz [řešení potíží](troubleshooting.md#if-something-is-wrong) |
+| **Hlásí závadu: …** | Řídicí jednotka se restartovala, ale závada trvá: viz [řešení potíží](troubleshooting.md#když-něco-nefunguje) |

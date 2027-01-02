@@ -37,7 +37,7 @@ Every byte of the UI ships in the firmware image, and the size gate is hard. For
   `formatTime` of `lib/i18n.svelte.ts`. Create an `Intl` formatter only for another precision or style.
 - **Styles**: what two components share goes to `tokens.css` or `InstallerForm`, once. Write plain `<style>` blocks:
   the build packs, minifies and scopes them. Never go back to `css: 'injected'` or `?inline`.
-- **Texts**: short lines, English and French. Explanations go behind "?" (`docs/help/`), which costs the image nothing.
+- **Texts**: short lines, English first, then the other languages (`src/locales/`). Explanations go behind "?" (`docs/help/`), which costs the image nothing.
   Reuse an existing key when the words are the same.
 - **No new runtime dependency, font or picture.**
 - **Measure**: run `tools/ui-size.sh origin/main` after the build and give the signed difference in the task or commit.
@@ -83,6 +83,9 @@ One runtime dependency: `svelte`. Everything else is a dev dependency and never 
   To add one: add the name to `topics`, put `<Help topic="name" label={...} />` beside the label or heading (in a
   `div.with-help`), and write both files, at most 1,500 characters: a `# ` title, an empty line, paragraphs, `- ` lists
   and `**bold**` only, and last one link `[text](../../<guide>.md#<section>)`. `node scripts/help.mjs` checks them.
+- `scripts/guides.mjs`: the guides and help texts in the other languages, against the English ones: links, names of the page,
+  numbers, code. An English text that changed is listed as "to bring up to date" and does not fail. Translate it again, then
+  `node scripts/guides.mjs --done <code> <file>`.
 - `src/lib/prefs.ts`: the only module that uses browser storage: `nova.lang` and `nova.theme`, and in the storage of the tab `nova.session`, the installer token.
 - `src/tokens.pairs.json`: the text/background token pairs `npm run check` holds to WCAG AA (4.5:1 text, 3:1 large text and graphics).
 - `scripts/lint.mjs`: no literal text in templates, no `{@html}`, storage only through `prefs.ts`. Fixtures that break each lint are in `test/lint-fixtures/`.

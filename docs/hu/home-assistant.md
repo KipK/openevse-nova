@@ -45,7 +45,7 @@ Az elnevezések angolul vannak, a Home Assistant nyelvétől függetlenül. Ha a
 - **Ha [kártya szükséges](badges.md)**: Badge access, Start without badge allowed. A kártya nevét vagy számát soha nem adja meg.
 - **Ha az ütemterv be van kapcsolva**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Az idősávokat Novában kell módosítani, nem a Home Assistantben.
 
-A **Charge enabled** ki van kapcsolva, ha a töltés addig áll, amíg Ön nem lép közbe: **Ki** mód, szünet, más általi leállítás, elért töltési korlát, vagy olyan autó, amely [az Indításra vár](user-guide.md#start-each-charge-yourself). Bekapcsolva marad, amíg Nova csak várakozik, például az ütemtervre vagy a napsütésre.
+A **Charge enabled** ki van kapcsolva, ha a töltés addig áll, amíg Ön nem lép közbe: **Ki** mód, szünet, más általi leállítás, elért töltési korlát, vagy olyan autó, amely [az Indításra vár](user-guide.md#minden-töltést-ön-indítson-el). Bekapcsolva marad, amíg Nova csak várakozik, például az ütemtervre vagy a napsütésre.
 
 A **Current limit** az Ön által beállított érték. A **Permitted current** az, amit Nova most megenged, a **Limited by** pedig megmondja, miért. A **Current** az, amennyit az autó ténylegesen felvesz.
 
@@ -118,7 +118,7 @@ Futtatáskor a Home Assistant az áramerősséget és az időtartamot kéri.
 ## Jó szokások
 
 - **Egy parancs elveszhet**, üzenet nélkül, például az **MQTT** beállítások mentése közben. Fontos parancs után ellenőrizze a **Status** értékét. Rossz hálózaton a parancs akár 45 másodperccel később is megérkezhet.
-- A [nyelv hozzáadása](user-guide.md#choose-your-language) legfeljebb 30 másodpercre megállítja az MQTT-t. A töltő ekkor nem elérhetőnek látszik, és az ekkor küldött parancs elvész.
+- A [nyelv hozzáadása](user-guide.md#válassza-ki-a-nyelvet) legfeljebb 30 másodpercre megállítja az MQTT-t. A töltő ekkor nem elérhetőnek látszik, és az ekkor küldött parancs elvész.
 - **Ne küldje újra és újra ugyanazt a töltési korlátot.** Minden alkalommal nullától indul a számlálás, így előfordulhat, hogy a töltés soha nem éri el a korlátot.
 - **Ne módosítsa folyamatosan a módot vagy az áramkorlátot** (néhány másodpercenként vagy percenként, egész nap). Minden változtatás a töltő memóriájába íródhat, amely elhasználódik.
 - **Ha a leállítást elutasítják** (a **Command refused** `busy` vagy `outcome_unknown` üzenetet mutat), ellenőrizze a **Status** értékét. Ha az autó még tölt, küldje el újra.

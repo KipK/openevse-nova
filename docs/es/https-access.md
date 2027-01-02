@@ -2,7 +2,7 @@
 
 # Añadir Nova a tu teléfono
 
-Para acceder rápido, [abre Nova](user-guide.md#find-your-charger-again) y guarda la página en favoritos.
+Para acceder rápido, [abre Nova](user-guide.md#volver-a-encontrar-tu-cargador) y guarda la página en favoritos.
 
 Para instalar la app con su propio icono, necesitas una dirección **https://**. Si tu dirección empieza por **http://**, sigue usando tu favorito, o pide a quien gestione tu red que [configure HTTPS](#lo-que-necesitas).
 

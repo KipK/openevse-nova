@@ -2,7 +2,7 @@
 
 # Nova op je telefoon zetten
 
-Voor snelle toegang [open je Nova](user-guide.md#find-your-charger-again) en zet de pagina als bladwijzer.
+Voor snelle toegang [open je Nova](user-guide.md#je-laadpaal-opnieuw-vinden) en zet de pagina als bladwijzer.
 
 Om de app met een eigen pictogram te installeren, heb je een **https://**-adres nodig. Begint je adres met **http://**, blijf dan je bladwijzer gebruiken, of vraag aan wie je netwerk beheert om [HTTPS in te stellen](#wat-je-nodig-hebt).
 

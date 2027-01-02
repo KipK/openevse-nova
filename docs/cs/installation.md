@@ -20,7 +20,7 @@ Pokud starší nabíjecí stanice začne nabíjet sama s časovačem nastaveným
 
 Potřebujete nabíjecí stanici pod napětím, telefon nebo počítač a název a heslo domácí Wi-Fi.
 
-Nová nabíjecí stanice ukazuje nastavení anglicky. Jakmile je na vaší domácí Wi-Fi, první stránka, kterou tam otevřete, nabídne [váš jazyk](user-guide.md#choose-your-language).
+Nová nabíjecí stanice ukazuje nastavení anglicky. Jakmile je na vaší domácí Wi-Fi, první stránka, kterou tam otevřete, nabídne [váš jazyk](user-guide.md#volba-jazyka).
 
 1. V seznamu Wi-Fi sítí v telefonu vyberte síť nazvanou `nova-` a šest znaků, například `nova-a1b2c3`. Její heslo je `openevse`. Je to vlastní Wi-Fi nabíjecí stanice, nazývaná **access point** (přístupový bod).
 2. Stránka se často otevře sama. Stiskněte **Open in browser** (otevřít v prohlížeči), nebo **Continue here** (pokračovat tady). Pokud se nic neotevře, zadejte do prohlížeče `http://192.168.4.1`.
@@ -61,7 +61,7 @@ Elektroměr nebo domácí automatizace, která posílá hodnoty přes HTTP, nepo
 
 ## Aktualizace firmware
 
-Firmware je samotná Nova. Nejsnazší je nechat [nabíjecí stanici, aby si ho stáhla](user-guide.md#update-nova) (**Aktualizace online**). Chcete-li ho poslat sami (**Ruční aktualizace**), potřebujete **soubor aktualizace** pro Wi-Fi desku vaší nabíjecí stanice. Zveřejněné verze jsou na [stránce Releases](https://github.com/KipK/openevse-nova/releases) projektu: vezměte `nova-esp32-vX.Y.Z.bin`, kde `vX.Y.Z` je verze. Soubor končící na `-usb.bin` pro tuto stránku není. **Instalujte jen soubory Novy z důvěryhodného zdroje.** Nova soubor kontroluje, ale podpis vydavatele neověřuje. Jiný firmware může váš maximální proud ignorovat.
+Firmware je samotná Nova. Nejsnazší je nechat [nabíjecí stanici, aby si ho stáhla](user-guide.md#aktualizace-novy) (**Aktualizace online**). Chcete-li ho poslat sami (**Ruční aktualizace**), potřebujete **soubor aktualizace** pro Wi-Fi desku vaší nabíjecí stanice. Zveřejněné verze jsou na [stránce Releases](https://github.com/KipK/openevse-nova/releases) projektu: vezměte `nova-esp32-vX.Y.Z.bin`, kde `vX.Y.Z` je verze. Je to stejný soubor pro každou desku. Soubory s `usb` v názvu pro tuto stránku nejsou. **Instalujte jen soubory Novy z důvěryhodného zdroje.** Nova soubor kontroluje, ale podpis vydavatele neověřuje. Jiný firmware může váš maximální proud ignorovat.
 
 1. Pokud se auto nabíjí, stiskněte **Pozastavit**.
 2. Otevřete **Nastavení** > **Firmware**. Je-li stránka chráněná, odemkněte ji.
@@ -71,7 +71,7 @@ Firmware je samotná Nova. Nejsnazší je nechat [nabíjecí stanici, aby si ho 
 
 Vaše nastavení se zachovají. Pokud se nová verze nespustí správně, nabíjecí stanice se vrátí k předchozí a ukáže **Aktualizace selhala. Běží předchozí verze.**
 
-Chcete-li vrátit původní firmware nabíjecí stanice, podívejte se na [Návrat k původnímu firmware](switch-to-nova.md#go-back-to-the-original-firmware).
+Chcete-li vrátit původní firmware nabíjecí stanice, podívejte se na [Návrat k původnímu firmware](switch-to-nova.md#návrat-k-původnímu-firmware).
 
 ## Uložení a obnovení nastavení
 
@@ -94,13 +94,13 @@ V **Nastavení** > **Firmware**, **Soubor nastavení**, můžete uložit nastave
 
 ## Začít znovu
 
-Pokud znáte heslo, **Obnovit tovární nastavení** na stránce **Firmware** pod **Restart a obnovení** smaže každé nastavení, heslo, kartu, součet energie a [historii](user-guide.md#history). Budete vyzváni k heslu a k zadání `factory-reset`. Přidané jazyky zůstanou. Potom znovu proveďte [první nastavení](#první-nastavení). Pokud obrazovka **Nabíjení** potom ukáže pozastavení, klepněte na **Pokračovat**.
+Pokud znáte heslo, **Obnovit tovární nastavení** na stránce **Firmware** pod **Restart a obnovení** smaže každé nastavení, heslo, kartu, součet energie a [historii](user-guide.md#historie). Budete vyzváni k heslu a k zadání `factory-reset`. Přidané jazyky zůstanou. Potom znovu proveďte [první nastavení](#první-nastavení). Pokud obrazovka **Nabíjení** potom ukáže pozastavení, klepněte na **Pokračovat**.
 
 ## Ztracené instalatérské heslo
 
 Ze stránky ho nelze přečíst ani změnit a otevřené stránky nepomohou: **Přístup** stále žádá heslo. Musíte nabíjecí stanici smazat [tlačítkem na její Wi-Fi desce](#tlačítko-wi-fi-desky) a potom znovu provést [první nastavení](#první-nastavení). Všechna nastavení se ztratí.
 
-Stejné tlačítko pomůže, když Nova hlásí, že přihlašovací údaje instalatéra nelze přečíst. Pokud ale Nova ukazuje také **Úložiště je jen pro čtení**, kvůli tomu nabíjecí stanici neotevírejte: tlačítko nic nesmaže. V tom případě, nebo když tlačítko nefunguje, se Wi-Fi deska musí připojit k počítači přes USB, vymazat a [Nova znovu nainstalovat](switch-to-nova.md#install-nova-by-usb).
+Stejné tlačítko pomůže, když Nova hlásí, že přihlašovací údaje instalatéra nelze přečíst. Pokud ale Nova ukazuje také **Úložiště je jen pro čtení**, kvůli tomu nabíjecí stanici neotevírejte: tlačítko nic nesmaže. V tom případě, nebo když tlačítko nefunguje, se Wi-Fi deska musí připojit k počítači přes USB, vymazat a [Nova znovu nainstalovat](switch-to-nova.md#instalace-novy-přes-usb).
 
 ## Tlačítko Wi-Fi desky
 
@@ -108,7 +108,7 @@ Wi-Fi deska má vlastní malé tlačítko, často označené `BOOT` nebo `GPIO0`
 
 > **Nebezpečí: síťové napětí.** Toto tlačítko je uvnitř nabíjecí stanice, kterou je třeba otevřít: nechte to kvalifikovanému elektrikáři. Funguje jen s nabíjecí stanicí pod napětím, takže živé části jsou na dosah.
 
-Barevná kontrolka desky bliká, aby vás provedla. Pokud [Nova píše na displej nabíjecí stanice](user-guide.md#the-chargers-screen), řekne také, co dělat.
+Barevná kontrolka desky bliká, aby vás provedla. Pokud [Nova píše na displej nabíjecí stanice](user-guide.md#displej-nabíjecí-stanice), řekne také, co dělat.
 
 ### Zapnutí vlastní Wi-Fi nabíjecí stanice
 
@@ -150,8 +150,8 @@ Pro každodenní potíže viz [průvodce řešením potíží](troubleshooting.m
 
 | Na obrazovce Nastavení | Co tam najdete | Ptá se na heslo |
 |---|---|---|
-| **Stav nabíjecí stanice** | celková energie, teplota, [stav nabíjecí stanice](troubleshooting.md#the-charger-health), síť, verze, varování | ne |
-| **Předvolby** (na samotné obrazovce) | **Jazyk** ([přidat nebo odebrat](user-guide.md#choose-your-language)) a **Motiv**: **Automaticky**, **Světlý** nebo **Tmavý** | ne |
+| **Stav nabíjecí stanice** | celková energie, teplota, [stav nabíjecí stanice](troubleshooting.md#diagnostika-nabíjecí-stanice), síť, verze, varování | ne |
+| **Předvolby** (na samotné obrazovce) | **Jazyk** ([přidat nebo odebrat](user-guide.md#volba-jazyka)) a **Motiv**: **Automaticky**, **Světlý** nebo **Tmavý** | ne |
 | **Nabíjení** > **Plán** | [nabíjení v hodiny, které si zvolíte](scheduled-charging.md) | ne, zpočátku |
 | **Nabíjení** > **Solár** | [nabíjení z přebytku solárních panelů](solar-charging.md) | ano, zpočátku |
 | **Nabíjení** > **Omezení odběru** | [ochrana hlavního jističe](load-shedding.md) | ano, zpočátku |
@@ -161,7 +161,7 @@ Pro každodenní potíže viz [průvodce řešením potíží](troubleshooting.m
 | **Nabíjecí stanice** > **Elektroinstalace** | [tři maximální proudy, úroveň napětí, detekce kabelu](charger-settings.md), **Počet fází**, **Napětí na fázi** (230 V v Evropě, 240 V v USA) | vždy |
 | **Nabíjecí stanice** > **Bezpečnost** | [bezpečnostní kontroly a počítadla závad nabíjecí stanice](charger-settings.md#bezpečnost) | vždy |
 | **Nabíjecí stanice** > **Počítadlo energie** | celková energie; **Importovat celkový stav řídicí jednotky** převezme, co nabíjecí stanice počítala dřív; **Vynulovat počítadlo** ho natrvalo nastaví na nulu; [kalibrace proudu](charger-settings.md#kalibrace-proudu) | ano, zpočátku |
-| **Nabíjecí stanice** > **Kontrolka a displej** | [jas kontrolky nabíjecí stanice](user-guide.md#the-light-on-the-charger) a jeho nastavení v klidu, [text na displeji](user-guide.md#the-chargers-screen) a [jeho typ](charger-settings.md#typ-displeje) | ano, zpočátku |
+| **Nabíjecí stanice** > **Kontrolka a displej** | [jas kontrolky nabíjecí stanice](user-guide.md#kontrolka-na-nabíjecí-stanici) a jeho nastavení v klidu, [text na displeji](user-guide.md#displej-nabíjecí-stanice) a [jeho typ](charger-settings.md#typ-displeje) | ano, zpočátku |
 | **Nabíjecí stanice** > **Firmware** | verze, [aktualizace](#aktualizace-firmware), [restart řídicí jednotky](charger-settings.md#restart-řídicí-jednotky), **Restartovat Novu**, **Obnovit tovární nastavení**, [soubor nastavení](#uložení-a-obnovení-nastavení) (vždy se ptá na heslo) | ano, zpočátku |
 | **Nabíjecí stanice** > **Přístup** | instalatérské heslo, [které stránky se na něj ptají](#které-stránky-se-ptají-na-heslo) | vždy |
 

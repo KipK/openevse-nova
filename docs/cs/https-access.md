@@ -2,7 +2,7 @@
 
 # Přidání Novy do telefonu
 
-Pro rychlý přístup [otevřete Novu](user-guide.md#find-your-charger-again) a přidejte stránku do záložek.
+Pro rychlý přístup [otevřete Novu](user-guide.md#jak-znovu-najít-nabíjecí-stanici) a přidejte stránku do záložek.
 
 Pro instalaci aplikace s vlastní ikonou potřebujete adresu **https://**. Pokud vaše adresa začíná na **http://**, používejte dál záložku, nebo požádejte správce sítě, aby [nastavil HTTPS](#co-potřebujete).
 

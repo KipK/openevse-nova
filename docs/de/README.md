@@ -13,7 +13,7 @@ Verfolgen Sie den Ladefortschritt Ihres Autos und wählen Sie per Handy oder Com
 - [Den Akkustand meines Autos sehen und bei 80 % stoppen](vehicle.md)
 - [Herausfinden, warum das Laden langsamer wird, wenn mein Haus mehr Strom verbraucht](load-shedding.md)
 - [Nova auf meinem Handy hinzufügen](https-access.md)
-- [Die Seite in meiner Sprache verwenden](user-guide.md#choose-your-language)
+- [Die Seite in meiner Sprache verwenden](user-guide.md#sprache-wählen)
 - **[Mein Auto lädt nicht oder ich finde meine Wallbox nicht](troubleshooting.md)**
 
 Jede Person in Ihrem WLAN kann das Laden starten oder stoppen und den Zeitplan ändern. Um den Start zu schützen, können Sie [ein Badge verlangen](badges.md). Für die anderen Einstellungen brauchen Sie das Installateur-Passwort, außer Sie [öffnen eine Seite](installation.md#wählen-sie-welche-seiten-nach-dem-passwort-fragen).

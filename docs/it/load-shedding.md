@@ -124,7 +124,7 @@ Perché il contatore funzioni bene, deve inviare un valore a intervalli fissi, a
 
 ### Quando qualcosa non va
 
-Questi messaggi compaiono nella schermata **Ricarica**. Per gli altri, come `In pausa. Premi Riprendi per ricaricare.`, vedi la [guida utente](user-guide.md#if-something-is-wrong). Se hai scelto **Ricarica a 6 A**, possono iniziare con `Ricarica a 6 A:` o `Limitata a 6 A:`.
+Questi messaggi compaiono nella schermata **Ricarica**. Per gli altri, come `In pausa. Premi Riprendi per ricaricare.`, vedi la [guida utente](user-guide.md#se-qualcosa-non-va). Se hai scelto **Ricarica a 6 A**, possono iniziare con `Ricarica a 6 A:` o `Limitata a 6 A:`.
 
 | Cosa vedi | Perché | Cosa fare |
 |---|---|---|

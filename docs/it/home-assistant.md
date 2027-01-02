@@ -45,7 +45,7 @@ I nomi sono in inglese, qualunque sia la lingua di Home Assistant. Quando la wal
 - **Quando è richiesto un [badge](badges.md)**: Badge access, Start without badge allowed. Mai il nome o il numero di un badge.
 - **Con la programmazione attiva**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Le fasce si modificano in Nova, non in Home Assistant.
 
-**Charge enabled** è disattivata quando la ricarica è ferma finché non intervieni: modalità Spento, una pausa, un arresto da parte di altro, un limite di questa ricarica già raggiunto, oppure un’auto che [attende Avvia](user-guide.md#start-each-charge-yourself). Resta attiva mentre Nova attende soltanto, per esempio la programmazione o il sole.
+**Charge enabled** è disattivata quando la ricarica è ferma finché non intervieni: modalità Spento, una pausa, un arresto da parte di altro, un limite di questa ricarica già raggiunto, oppure un’auto che [attende Avvia](user-guide.md#avviare-ogni-ricarica-da-solo). Resta attiva mentre Nova attende soltanto, per esempio la programmazione o il sole.
 
 **Current limit** è ciò che hai scelto. **Permitted current** è ciò che Nova consente ora, e **Limited by** dice il motivo. **Current** è ciò che l’auto prende davvero.
 
@@ -118,7 +118,7 @@ Quando lo avvii, Home Assistant chiede la corrente e la durata.
 ## Buone abitudini
 
 - **Un comando può andare perso**, senza alcun messaggio, per esempio mentre le impostazioni **MQTT** vengono salvate. Controlla **Status** dopo un comando importante. Su una rete scadente, un comando può arrivare anche fino a 45 secondi dopo.
-- **[Aggiungere una lingua](user-guide.md#choose-your-language) ferma MQTT** per 30 secondi al massimo. La wallbox risulta non disponibile, e un comando inviato in quel momento va perso.
+- **[Aggiungere una lingua](user-guide.md#scegli-la-tua-lingua) ferma MQTT** per 30 secondi al massimo. La wallbox risulta non disponibile, e un comando inviato in quel momento va perso.
 - **Non inviare lo stesso limite per questa ricarica di continuo.** Ogni volta il conteggio riparte da zero, quindi il limite potrebbe non essere mai raggiunto.
 - **Non cambiare la modalità o il limite di corrente di continuo** (ogni pochi secondi o minuti, tutto il giorno). Ogni modifica può essere scritta nella memoria della wallbox, che si logora.
 - **Se un arresto viene rifiutato** (**Command refused** dice `busy` o `outcome_unknown`), controlla **Status**. Se l’auto continua a caricare, invialo di nuovo.

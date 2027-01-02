@@ -33,7 +33,7 @@ De laadpaal leest dan hoeveel stroom de laadkabel aankan.
 - **Zet dit aan** voor een stopcontact dat een losse kabel accepteert.
 - **Laat dit uit** als de kabel aan de laadpaal vastzit: hij kan weigeren te laden, met de storing **Kabelcapaciteit niet gevonden**. Maak dan de auto los en zet het uit.
 
-Wanneer de kabel minder aankan dan de andere limieten, toont het scherm **Laden** **De kabel beperkt tot …**. De laagste limiet wint altijd ([de meldingen](troubleshooting.md#why-is-charging-limited-or-paused)).
+Wanneer de kabel minder aankan dan de andere limieten, toont het scherm **Laden** **De kabel beperkt tot …**. De laagste limiet wint altijd ([de meldingen](troubleshooting.md#waarom-wordt-het-laden-beperkt-of-gepauzeerd)).
 
 ## Beveiliging
 
@@ -57,7 +57,7 @@ Om een controle uit te zetten, lees je de zin die wordt getoond en tik je daarna
 - **Temperatuur en overstroom**: op sommige controllers is dit één instelling. Als je er één uitzet of aanzet, gebeurt hetzelfde met de andere, en de pagina toont beide. Gaat de overstroomcontrole niet weer aan, zet dan eerst de temperatuurcontrole aan.
 - Blijft de laadpaal een storing melden nadat een controle is uitgezet, dan vraagt de pagina je om de controller te herstarten.
 
-**Storingstellers**: een getal dat omhooggaat, betekent een probleem: bel een elektricien ([wat ze tellen](troubleshooting.md#the-charger-health)). **Op nul zetten** wist ook het eigen energietotaal van de controller; dat van Nova blijft bewaard.
+**Storingstellers**: een getal dat omhooggaat, betekent een probleem: bel een elektricien ([wat ze tellen](troubleshooting.md#staat-van-de-laadpaal)). **Op nul zetten** wist ook het eigen energietotaal van de controller; dat van Nova blijft bewaard.
 
 ## Kalibratie van de stroom
 
@@ -93,4 +93,4 @@ Dit is nuttig na een mislukte GFCI-zelftest, of nadat een controle is uitgezet. 
 | **Zet het circuit uit bij de automaat en laat het relais controleren.** | Doe dat, en probeer niet opnieuw |
 | **Zet de laadpaal uit en weer aan bij de automaat.** | Doe dat. Dit heft een pauze op |
 | **Het antwoord is verloren gegaan.** | De herstart kan wel zijn gebeurd. Kijk op het scherm Laden voordat je opnieuw probeert |
-| **Hij meldt een storing: …** | De controller is herstart, maar er blijft een storing: zie [probleemoplossing](troubleshooting.md#if-something-is-wrong) |
+| **Hij meldt een storing: …** | De controller is herstart, maar er blijft een storing: zie [probleemoplossing](troubleshooting.md#als-er-iets-niet-klopt) |

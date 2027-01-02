@@ -45,7 +45,7 @@ Los nombres están en inglés, sea cual sea el idioma de Home Assistant. Cuando 
 - **Cuando [se exige una tarjeta](badges.md)**: Badge access, Start without badge allowed. Nunca el nombre ni el número de una tarjeta.
 - **Con la programación activada**: In a schedule slot, Schedule goal reached, Schedule goal, Next schedule change, Schedule slots. Las franjas se cambian en Nova, no en Home Assistant.
 
-**Charge enabled** está desactivado cuando la carga está parada hasta que actúes: modo Apagado, una pausa, una parada por otra causa, un límite de esta carga ya alcanzado, o un coche [que espera Iniciar](user-guide.md#start-each-charge-yourself). Sigue activado mientras Nova solo espera, por ejemplo la programación o el sol.
+**Charge enabled** está desactivado cuando la carga está parada hasta que actúes: modo Apagado, una pausa, una parada por otra causa, un límite de esta carga ya alcanzado, o un coche [que espera Iniciar](user-guide.md#iniciar-cada-carga-tú-mismo). Sigue activado mientras Nova solo espera, por ejemplo la programación o el sol.
 
 **Current limit** es lo que elegiste. **Permitted current** es lo que Nova permite ahora, y **Limited by** indica el motivo. **Current** es lo que toma realmente el coche.
 
@@ -118,7 +118,7 @@ Al ejecutarlo, Home Assistant pide la intensidad y la duración.
 ## Buenas costumbres
 
 - **Un comando puede perderse**, sin ningún mensaje, por ejemplo mientras se guardan los ajustes de **MQTT**. Comprueba **Status** tras un comando importante. Con una red mala, un comando también puede llegar hasta 45 segundos tarde.
-- **[Añadir un idioma](user-guide.md#choose-your-language) detiene MQTT** 30 segundos como mucho. El cargador aparece como no disponible, y un comando enviado entonces se pierde.
+- **[Añadir un idioma](user-guide.md#elegir-tu-idioma) detiene MQTT** 30 segundos como mucho. El cargador aparece como no disponible, y un comando enviado entonces se pierde.
 - **No envíes el mismo límite de carga una y otra vez.** Cada vez, el recuento empieza de cero, así que el límite puede no alcanzarse nunca.
 - **No cambies el modo ni el límite de intensidad todo el tiempo** (cada pocos segundos o minutos, todo el día). Cada cambio puede escribirse en la memoria del cargador, que se desgasta.
 - **Si una parada se rechaza** (**Command refused** dice `busy` o `outcome_unknown`), comprueba **Status**. Si el coche sigue cargando, envíala de nuevo.

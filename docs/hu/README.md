@@ -13,7 +13,7 @@ Kövesse nyomon autója töltésének állapotát, és válassza ki, mikor tölt
 - [Autóm akkumulátorának megtekintése, és leállítás 80 %-nál](vehicle.md)
 - [Kideríteni, miért lassul a töltés, amikor otthon többet fogyasztanak](load-shedding.md)
 - [Nova hozzáadása a telefonomhoz](https-access.md)
-- [Az oldal használata az ön nyelvén](user-guide.md#choose-your-language)
+- [Az oldal használata az ön nyelvén](user-guide.md#válassza-ki-a-nyelvet)
 - **[Nem tölt az autóm, vagy nem találom a töltőt](troubleshooting.md)**
 
 Bárki a Wi-Fi-hálózatán elindíthatja vagy leállíthatja a töltést, és megváltoztathatja az ütemezést. Az indításhoz [kártyát is megkövetelhet](badges.md). A többi beállításhoz a telepítői jelszó kell, kivéve, ha [egy oldalt jelszó nélkül elérhetővé tesz](installation.md#melyik-oldal-kérjen-jelszót).

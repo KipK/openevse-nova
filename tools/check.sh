@@ -55,7 +55,7 @@ echo "areas:$(for a in $all_areas; do want "$a" && printf ' %s' "$a"; done)"
 logs="$root/target/check"; mkdir -p "$logs"; rm -f "$logs"/*.log "$logs"/*.rc
 
 do_soak() { tests/l2/check-no-soak.sh; }
-do_help() { node web-ui/scripts/help.mjs; } # the job of docs.yml
+do_help() { node web-ui/scripts/help.mjs && node web-ui/scripts/guides.mjs; } # the job of docs.yml
 do_host() {
   tools/release-test.sh && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings \
     && tools/ui-size.sh "$since" --workspace && RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps

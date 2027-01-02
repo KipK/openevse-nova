@@ -101,7 +101,7 @@ Az **Elfogadott hálózati vételezés (W vagy VA)** az a mennyiség, amelyet ha
 
 **1380 W elfogadása esetén** (háromfázison 4140 W), az autó napfény nélkül is 6 A-rel tölt, **éjjel is**.
 
-16 A-es töltéshez napsütéssel és hálózattal együtt használja a **Normál** módot, 16 A-es [töltési korláttal](user-guide.md#set-a-charging-limit). A rendelkezésre álló napenergia továbbra is felhasználódik, a maradékot a hálózat adja. A házi akkumulátor is táplálhatja az autót, és lemerülhet.
+16 A-es töltéshez napsütéssel és hálózattal együtt használja a **Normál** módot, 16 A-es [töltési korláttal](user-guide.md#töltési-korlát-beállítása). A rendelkezésre álló napenergia továbbra is felhasználódik, a maradékot a hálózat adja. A házi akkumulátor is táplálhatja az autót, és lemerülhet.
 
 Ezt a beállítást az **Előbb az akkumulátor** módban nem használja.
 
@@ -113,7 +113,7 @@ Ha a mérőértékek elmaradnak, Nova az alábbi ideig tartja a 6 A-t, majd szü
 
 ### Szünet, folytatás és leállítás
 
-A **Napelem** módra váltás töltés közben azonnal csökkentheti az áramot. A töltő saját időzítője is leállíthatja a töltést úgy, hogy Nova nem veszi észre. [Szünet és folytatás](user-guide.md#pause-and-resume)
+A **Napelem** módra váltás töltés közben azonnal csökkentheti az áramot. A töltő saját időzítője is leállíthatja a töltést úgy, hogy Nova nem veszi észre. [Szünet és folytatás](user-guide.md#szünet-és-folytatás)
 
 Miután kikapcsolta a napelemes töltést, ellenőrizze a **Töltés** képernyőn, hogy az autó még tölt-e, vagy nyomja meg a **Folytatás** gombot: az épp induló töltés szünetelve maradhat.
 

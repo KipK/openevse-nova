@@ -124,7 +124,7 @@ Ahhoz, hogy a mérő jól működjön, rögzített időközönként kell érték
 
 ### Ha valami nem stimmel
 
-Ezek az üzenetek a **Töltés** képernyőn jelennek meg. A többiekhez, például a `Szünetel. A töltéshez nyomja meg a Folytatás gombot.` üzenethez lásd a [felhasználói útmutatót](user-guide.md#if-something-is-wrong). Ha a **Töltés 6 A-rel** lehetőséget választotta, az üzenet `Töltőáram: 6 A. Ok: …` vagy `Korlátozva: 6 A. Ok: …` kezdetű is lehet.
+Ezek az üzenetek a **Töltés** képernyőn jelennek meg. A többiekhez, például a `Szünetel. A töltéshez nyomja meg a Folytatás gombot.` üzenethez lásd a [felhasználói útmutatót](user-guide.md#ha-valami-nem-stimmel). Ha a **Töltés 6 A-rel** lehetőséget választotta, az üzenet `Töltőáram: 6 A. Ok: …` vagy `Korlátozva: 6 A. Ok: …` kezdetű is lehet.
 
 | Mit lát | Az ok | Mit tegyen |
 |---|---|---|

@@ -117,7 +117,7 @@
   "charge.binding.cable": "El cable limita la carga a {current}.",
   "charge.binding.installer": "Límite de la instalación: {current}.",
   "charge.binding.controller_max": "Límite del controlador: {current}.",
-  "charge.binding.user": "Tu ajuste fija el máximo.",
+  "charge.binding.user": "Tu límite fija el máximo.",
   "charge.binding.comms_loss": "Límite por la comunicación con el controlador: {current}.",
   "charge.limit.reached": "Detenida tras {value}, como pediste. Desenchufar quita el límite.",
   "charge.limit.unplugged": "El límite cuenta desde que se enchufa.",

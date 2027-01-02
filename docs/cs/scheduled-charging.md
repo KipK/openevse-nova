@@ -33,7 +33,7 @@ Je-li zapnuté [solární nabíjení](solar-charging.md), zaškrtněte **Nabíje
 
 Cíl zůstává nastavený i pro další nabíjení. Solární nabíjení a Boost se počítají do celkového množství. Za cílem mohou pokračovat solární nabíjení, režim **Normální** i **Boost**.
 
-Chcete-li omezit jen toto nabíjení, použijte [**Toto nabíjení**](user-guide.md#stop-this-charge-after-a-time-or-an-energy).
+Chcete-li omezit jen toto nabíjení, použijte [**Toto nabíjení**](user-guide.md#ukončení-tohoto-nabíjení-po-čase-nebo-energii).
 
 ## Potřebuji auto hned
 
@@ -45,4 +45,4 @@ Boost respektuje proudový limit i omezení odběru. Může zrušit pozastavení
 
 Po výpadku napájení počká plánované nabíjení, až se hodiny synchronizují přes internet nebo s místním časovým serverem nastaveným na stránce **Síť**. Solární nabíjení a Boost fungují dál. Pokud je zobrazený čas špatný, opravte časové pásmo a uložte.
 
-[Po výpadku napájení](troubleshooting.md#scheduling-after-a-power-cut)
+[Po výpadku napájení](troubleshooting.md#plánování-po-výpadku-napájení)

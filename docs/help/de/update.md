@@ -12,4 +12,4 @@ Betaversion und Entwicklungsversion sind Testversionen, die an einer echten Wall
 
 Bevor Sie eine ältere Version installieren, laden Sie unten die **Einstellungsdatei** herunter. Prüfen Sie danach Ihre Grenzen und Schutzfunktionen. Bleibt Nova auf **Aus** oder lehnt das Passwort ab, schalten Sie die Wallbox aus und wieder ein: Dann kommt die neuere Version zurück. Falls nicht, installieren Sie sie erneut. Verwenden Sie dafür nie den Reset-Knopf der WLAN-Platine.
 
-[Vollständige Anleitung](../../de/user-guide.md#update-nova)
+[Vollständige Anleitung](../../de/user-guide.md#nova-aktualisieren)
