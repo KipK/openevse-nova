@@ -44,7 +44,9 @@ If you use the original firmware, you will feel at home:
 [weekly schedules](docs/en/scheduled-charging.md), [Boost](docs/en/scheduled-charging.md#i-need-the-car-now),
 [limits](docs/en/user-guide.md#stop-this-charge-after-a-time-or-an-energy) in time, energy, battery or range,
 [your car's battery](docs/en/vehicle.md), [badges](docs/en/badges.md), [history](docs/en/user-guide.md#history), values
-over [MQTT or HTTP](docs/en/home-meter.md), updates from the browser. No account and no cloud, as before.
+over [MQTT](docs/en/home-meter.md), [encrypted](docs/en/home-meter.md#encrypt-the-connection) if you wish, or HTTP,
+[updates](docs/en/user-guide.md#update-nova) that the charger downloads from GitHub or that you send from the browser.
+No account and no cloud, as before.
 
 [What each feature is called in Nova](docs/en/switch-to-nova.md#what-changes)
 
@@ -112,7 +114,7 @@ happen.**
 Keep the original firmware if you need one of these:
 
 - OCPP, Emoncms, a Tesla account, current sharing between several chargers;
-- encrypted connections (HTTPS, MQTT over TLS), updates straight from GitHub;
+- HTTPS for the charger's own page (a [reverse proxy](docs/en/https-access.md) at home can add it);
 - wired Ethernet, a TFT screen, a badge reader other than the PN532;
 - daily, monthly and yearly energy charts, or the history as a CSV file;
 - your present automations as they are: the former API, MQTT topics and Home Assistant integration do not work with Nova.
@@ -158,8 +160,7 @@ firmware, runs on the Wi-Fi board only.** The controller keeps its own firmware,
 
 ## What comes next
 
-- Encrypted connections (TLS), for the web page and MQTT
-- Updates straight from GitHub
+- HTTPS for the charger's own page, if its memory allows it
 - OCPP 1.6J
 - TFT displays
 - Ethernet
@@ -186,7 +187,10 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   every task as `async` Rust;
 - **embassy-net** (smoltcp) is the TCP/IP stack, **picoserve** the HTTP server, and **edge-dhcp**
   the access point's DHCP server. All of these are Rust crates from crates.io. Nova answers mDNS
-  with its own code (`crates/api/src/mdns.rs`).
+  with its own code (`crates/api/src/mdns.rs`);
+- **embedded-tls** opens the encrypted connections, TLS 1.3 only, for MQTT, updates and languages. Nova uses
+  [its own copy](https://github.com/KipK/embedded-tls) until
+  [one correction](https://github.com/embassy-rs/embedded-tls/pull/245) is published.
 
 ### What `no_std` gives
 
@@ -198,9 +202,9 @@ Nova takes another route. It is one `no_std` Rust program running directly on th
   time. The RAM budget is part of the design, and the build checks it:
   - the linker refuses a main stack under 32 KB;
   - the build refuses an image over its size gate.
-- **Small and reproducible images.** The release image is about 1.4 MB today. That covers Wi-Fi
-  with access-point fallback, DHCP, mDNS, SNTP, MQTT, power-cut-safe storage, the HTTP and
-  WebSocket API, the web UI, over-the-air updates, load shedding, solar and
+- **Small and reproducible images.** The release image is about 1.6 MB today. That covers Wi-Fi
+  with access-point fallback, DHCP, mDNS, SNTP, MQTT, TLS 1.3, power-cut-safe storage, the HTTP and
+  WebSocket API, the web UI, updates from GitHub or from a file, load shedding, solar and
   scheduled charging, session limits, access by badge, and the history of the last charges.
   Two builds of the same commit from the same path are byte-identical.
 - **The same code on a PC and on the chip.** The domain crates are plain `no_std` libraries:
