@@ -265,6 +265,8 @@ Measured on 2027-01-01: `main` 1,562,912 B; the branch with the page and the scr
 
 **With 3.2 to 3.4, same day: 1,582,112 B, 9,248 B over the limit of that time** (1,581,584 B with the stack corrected, D7, and the remarks of the reviews). The firmware of the group takes 26,928 B with the probe, not 6,000 to 9,000. No part stands out: the route with its download 9,800 B, the connection shared with the update about what it was, the place and the read at the start 2,900 B, the admission and the checks 2,400 B, the rest in small pieces. **Owner, 2027-01-01: the limit goes up**, and the charger downloads the languages itself. It becomes 1,671,168 B, 85 % of the 1,966,080 B slot: 89,584 B left for `m6-mqtt-tls` and what follows. The limit is ours, the slot is the hard one. The browser as the way in stays for a charger without Internet, after the first beta (D10). The price is the time of an update, about 1 % longer.
 
+**Merged tree, 2027-01-02: 1,581,984 B, 89,184 B left** under 1,671,168 B (`tools/check.sh`, every job passes).
+
 So the French texts were to pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
 ### D13. What the firmware owes (group 3)

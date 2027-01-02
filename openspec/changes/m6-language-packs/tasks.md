@@ -71,7 +71,7 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 
 - [x] 7.1 Both guides: add a language, what the charger needs (Internet and the time), languages kept after an update. The French guide: first setup with the English labels beside each step. The screen: its eight languages, and why not the three others. `README.md` names the languages. `firmware/esp32/README.md`: complete the ten files before a version. Check: links and help tests. Done 2027-01-01: help and link checks pass
 - [x] 7.2 Texts of 1.7 done
-- [ ] 7.3 `tools/check.sh` on the merged tree. Check: every job passes; `release esp32` against 1,671,168 B, with the room left noted in D12, for `m6-mqtt-tls`
+- [x] 7.3 `tools/check.sh` on the merged tree. Check: every job passes; `release esp32` against 1,671,168 B, with the room left noted in D12, for `m6-mqtt-tls`
 
 ## 8. Hardware, owner
 
