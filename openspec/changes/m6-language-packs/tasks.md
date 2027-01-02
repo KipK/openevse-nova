@@ -59,7 +59,7 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 ## 5. Publication
 
 - [x] 5.1 [L1] `tools/release.sh site` makes `lang/` from every version tag and from `main` (D9); `site.yml` with the whole history; `--complete` in `release.yml` before the toolchain. Check in `tools/release-test.sh`: two tags with other texts, a tag without language files, a withdrawn release whose tag stays, a broken file, `latest.json` byte for byte as before; `actionlint` Done 2027-01-01: release-test.sh and actionlint pass (but its SC1090 on the `export-esp.sh` line of release.yml, older); `lang/main` is 193,296 B for ten packs
-- [ ] 5.2 After the merge, on our own site: one pack of `main` read by ranges. Check: `application/gzip`, no `Content-Encoding`, 206 (L8)
+- [x] 5.2 After the merge, on our own site: one pack of `main` read by ranges. Check: `application/gzip`, no `Content-Encoding`, 206 (L8). Seen on 2027-01-02: 206 with the exact ranges, the two parts are the whole file; the ten packs are there, 19,176 to 21,134 B
 
 ## 6. Emulator
 

@@ -267,6 +267,8 @@ Measured on 2027-01-01: `main` 1,562,912 B; the branch with the page and the scr
 
 **Merged tree, 2027-01-02: 1,581,984 B, 89,184 B left** under 1,671,168 B (`tools/check.sh`, every job passes).
 
+On the 4 MB dev board, 2027-01-02, by commands, without a controller, MQTT or a browser: `43f4423` installed from the site (95.6 s), then French, Spanish and Japanese downloaded in 1.9, 2.0 and 2.1 s, served byte for byte as on the site in 0.15 s, a fourth one refused (`languages_full`), all three removed. 8.1 and 8.2 stay with the owner.
+
 So the French texts were to pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
 ### D13. What the firmware owes (group 3)
