@@ -181,8 +181,6 @@ De pagina is in het Engels. Je kunt Frans, Spaans, Duits, Tsjechisch, Nederlands
 - **Als MQTT aan staat**, voeg je een taal toe tussen twee laadbeurten, niet tijdens een laadbeurt. MQTT stopt hoogstens 30 seconden en komt vanzelf terug.
 - Je talen blijven bewaard na een update. De eerste pagina die in een taal wordt geopend, werkt die bij, als er geen laadbeurt loopt. Tot dan staan nieuwe teksten in het Engels.
 
-**Stond je pagina in het Frans en is die nu in het Engels?** Een eerdere ontwikkelversie had Frans ingebouwd. Druk één keer bovenaan op **Frans**.
-
 De hulpvensters met "?" en deze handleidingen bestaan in al deze talen. De afbeeldingen tonen de pagina in het Engels. Een probleem? Zie [Een taal komt niet aan](troubleshooting.md#een-taal-komt-niet-aan).
 
 ## Nova bijwerken

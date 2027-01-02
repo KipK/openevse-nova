@@ -181,8 +181,6 @@ La page parle anglais. Vous pouvez ajouter le français, l’espagnol, l’allem
 - **Avec MQTT activé**, ajoutez une langue entre deux charges, pas pendant. MQTT s’interrompt 30 secondes au plus et revient tout seul.
 - Vos langues sont gardées après une mise à jour. La première page ouverte dans une langue la met à jour, quand aucune charge n’est en cours. D’ici là, les nouveaux textes sont en anglais.
 
-**Votre page était en français et elle est maintenant en anglais ?** Une version de développement plus ancienne avait le français intégré. Appuyez une fois sur **Français**, en haut.
-
 Les aides « ? » et ces guides existent dans toutes ces langues. Un problème ? Voyez [Une langue n’arrive pas](troubleshooting.md#une-langue-narrive-pas).
 
 ## Mettre Nova à jour

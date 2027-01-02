@@ -181,8 +181,6 @@ The page speaks English. You can add French, Spanish, German, Czech, Dutch, Ital
 - **With MQTT on**, add a language between two charges, not during one. MQTT stops for 30 seconds at most and comes back by itself.
 - Your languages are kept after an update. The first page opened in a language brings it up to date, when no charge is running. Until then, new texts are in English.
 
-**Was your page in French and now it is in English?** An earlier development version had French built in. Press **Français** at the top, once.
-
 The "?" help windows and these guides exist in all these languages. The pictures show the page in English. Problem? See [A language does not arrive](troubleshooting.md#a-language-does-not-arrive).
 
 ## Update Nova

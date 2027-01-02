@@ -181,8 +181,6 @@ Az oldal angol nyelvű. Hozzáadhat franciát, spanyolt, németet, csehet, holla
 - **Ha az MQTT be van kapcsolva**, két töltés között adjon hozzá nyelvet, ne töltés közben. Az MQTT legfeljebb 30 másodpercig áll le, és magától visszatér.
 - A nyelvei frissítés után is megmaradnak. Az első oldal, amelyet az adott nyelven megnyit, frissíti azt, ha nem fut töltés. Addig az új szövegek angolul jelennek meg.
 
-**Franciául volt az oldala, és most angolul van?** Egy korábbi fejlesztői verzió tartalmazta a franciát. Nyomja meg egyszer felül a **Français** gombot.
-
 A „?” súgóablakok és ezek az útmutatók minden ilyen nyelven elérhetők. A képek az oldalt angolul mutatják. Probléma van? Lásd: [Nem érkezik meg a nyelv](troubleshooting.md#nem-érkezik-meg-a-nyelv).
 
 ## A Nova frissítése

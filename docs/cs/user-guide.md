@@ -181,8 +181,6 @@ Stránka je v angličtině. Můžete přidat francouzštinu, španělštinu, ně
 - **Když je zapnuté MQTT**, přidejte jazyk mezi dvěma nabíjeními, ne během nabíjení. MQTT se zastaví nejvýše na 30 sekund a potom se samo vrátí.
 - Vaše jazyky se po aktualizaci zachovají. První stránka otevřená v daném jazyce ho aktualizuje, když neběží nabíjení. Do té doby jsou nové texty v angličtině.
 
-**Byla vaše stránka ve francouzštině a teď je v angličtině?** Dřívější vývojová verze měla francouzštinu zabudovanou. Stiskněte jednou **Français** nahoře.
-
 Okna nápovědy pod „?“ a tyto návody existují ve všech těchto jazycích. Obrázky ukazují stránku v angličtině. Potíže? Viz [Jazyk nedorazil](troubleshooting.md#jazyk-nedorazil).
 
 ## Aktualizace Novy

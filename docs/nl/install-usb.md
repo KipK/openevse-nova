@@ -31,11 +31,11 @@ Vindt de computer geen antwoord, doe dan stap 2 opnieuw. Misschien moet je dat v
 
 De makkelijkste manier, zonder iets te installeren: open de **[Nova-installatiepagina](https://kipk.github.io/openevse-nova/install/)** in Chrome, Edge of Opera op een computer. Ze herkent het geheugen van het board, kiest de juiste bestanden en biedt beide manieren aan.
 
-1. Vink het veiligheidsvakje aan, druk dan op **Kies de poort en verbind** en kies de poort van uw adapter.
+1. Vink het veiligheidsvakje aan, druk dan op **Kies de poort en verbind** en kies de poort van je adapter.
 2. Kies **Update, mijn instellingen behouden** of **Nieuwe installatie**.
 3. Wacht op **Klaar** zonder iets los te koppelen: hooguit ongeveer vier minuten.
 
-Wilt u opnieuw verbinden, zet het board dan eerst weer in de installatiemodus.
+Wil je opnieuw verbinden, zet het board dan eerst weer in de installatiemodus.
 
 ## Met commando's
 

@@ -181,8 +181,6 @@ La pagina è in inglese. Puoi aggiungere francese, spagnolo, tedesco, ceco, olan
 - **Con MQTT attivo**, aggiungi una lingua tra una ricarica e l’altra, non durante una. MQTT si ferma per 30 secondi al massimo e torna da solo.
 - Le tue lingue restano dopo un aggiornamento. La prima pagina aperta in una lingua aggiorna quella lingua, quando nessuna ricarica è in corso. Fino ad allora i nuovi testi sono in inglese.
 
-**La tua pagina era in francese e ora è in inglese?** Una versione di sviluppo precedente aveva il francese integrato. Premi **Français** in alto, una volta.
-
 Le finestre di aiuto «?» e queste guide esistono in tutte queste lingue. Le immagini mostrano la pagina in inglese. Problemi? Vedi [Una lingua non arriva](troubleshooting.md#una-lingua-non-arriva).
 
 ## Aggiorna Nova

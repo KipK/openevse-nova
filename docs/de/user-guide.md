@@ -181,8 +181,6 @@ Die Seite spricht Englisch. Sie können Französisch, Spanisch, Deutsch, Tschech
 - **Mit MQTT eingeschaltet**: Fügen Sie eine Sprache zwischen zwei Ladungen hinzu, nicht während einer Ladung. MQTT hält höchstens 30 Sekunden an und kommt dann von selbst zurück.
 - Ihre Sprachen bleiben nach einem Update erhalten. Die erste Seite, die in einer Sprache geöffnet wird, aktualisiert sie, wenn keine Ladung läuft. Bis dahin sind neue Texte auf Englisch.
 
-**War Ihre Seite auf Französisch und ist jetzt auf Englisch?** Eine frühere Entwicklungsversion hatte Französisch fest eingebaut. Tippen Sie einmal oben auf **Français**.
-
 Die Hilfefenster mit „?“ und diese Anleitungen gibt es in all diesen Sprachen. Die Bilder zeigen die Seite auf Englisch. Problem? Siehe [Eine Sprache kommt nicht an](troubleshooting.md#eine-sprache-kommt-nicht-an).
 
 ## Nova aktualisieren

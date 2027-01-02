@@ -10,7 +10,7 @@
 
 Heeft je laadpaal nog de originele firmware? Volg dan [Overstappen naar Nova](switch-to-nova.md).
 
-Een nieuw board, of een laadpaal die niet meer antwoordt? Volg [Nova installeren via USB](install-usb.md): een pagina van de Nova-site installeert het vanuit uw browser, zonder bestand te downloaden.
+Een nieuw board, of een laadpaal die niet meer antwoordt? Volg [Nova installeren via USB](install-usb.md): een pagina van de Nova-site installeert het vanuit je browser, zonder bestand te downloaden.
 
 Je laadpaal bevat twee programma’s: Nova, en dat van de **controller**, de printplaat die de elektrische veiligheid regelt. Nova heeft een controller van **versie 8.2.3 of nieuwer** nodig. Is die van jou ouder, laat hem dan eerst bijwerken: Nova kan dat niet. Zodra Nova draait, staat de versie onder **Firmware controller** in **Instellingen** > **Status laadpaal**, met een waarschuwing als hij te oud is.
 

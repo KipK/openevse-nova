@@ -181,8 +181,6 @@ A página está em inglês. Pode acrescentar francês, espanhol, alemão, checo,
 - **Com o MQTT ativo**, acrescente um idioma entre duas cargas, não durante uma. O MQTT é interrompido durante 30 segundos, no máximo, e volta sozinho.
 - Os seus idiomas são mantidos após uma atualização. A primeira página aberta num idioma atualiza-o, quando nenhuma carga está em curso. Até lá, os textos novos ficam em inglês.
 
-**A sua página estava em francês e agora está em inglês?** Uma versão de desenvolvimento anterior tinha o francês incorporado. Toque uma vez em **Français** no topo.
-
 As janelas de ajuda «?» e estes guias existem em todos estes idiomas. As imagens mostram a página em inglês. Problema? Veja [Um idioma não chega](troubleshooting.md#um-idioma-não-chega).
 
 ## Atualizar o Nova
