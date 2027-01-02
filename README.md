@@ -160,7 +160,6 @@ firmware, runs on the Wi-Fi board only.** The controller keeps its own firmware,
 
 ## What comes next
 
-- HTTPS for the charger's own page, if its memory allows it
 - OCPP 1.6J
 - TFT displays
 - Ethernet
