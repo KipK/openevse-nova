@@ -10,9 +10,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
-const codes = ['fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko'];
+const codes = ['fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko', 'hu'];
 const maxBytes = 28_608;
-const screenLanguages = ['fr', 'es', 'de', 'cs', 'nl', 'it', 'pt'];
+const screenLanguages = ['fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'hu'];
 const screenColumns = 16;
 // A figure follows these words on the same line.
 const screenLimits = { 'lcd.ready': 11, 'lcd.pluggedIn': 11, 'lcd.charging': 9, 'lcd.hot': 11, 'lcd.energy': 7, 'lcd.starts': 10, 'lcd.ends': 10 };
