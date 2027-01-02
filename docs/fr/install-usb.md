@@ -20,7 +20,7 @@ Dans le doute, essayez d’abord la mise à jour : elle n’efface aucun réglag
 
 ## Brancher la carte
 
-Il faut un ordinateur et un adaptateur USB-série avec des **signaux en 3,3 V**. Des signaux en 5 V peuvent détruire la carte.
+Il faut un ordinateur et un adaptateur USB-série. **Réglez l’adaptateur sur 3,3 V.** La broche d’alimentation de la carte accepte aussi le 5 V, si votre adaptateur ne fournit que cela.
 
 1. Reliez l’adaptateur à la carte : TX vers RX, RX vers TX, masse (GND) vers masse, et l’alimentation.
 2. Mettez la carte en mode installation : **maintenez le bouton `GPIO0`**, appuyez sur `RESET` et relâchez-le, puis relâchez `GPIO0`.

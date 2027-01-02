@@ -20,7 +20,7 @@ If you are not sure, try the update first: it erases no settings. If Nova still 
 
 ## Connect the board
 
-You need a computer and a USB-to-serial adapter with **3.3 V signals**. 5 V signals can destroy the board.
+You need a computer and a USB-to-serial adapter. **Set the adapter to 3.3 V.** The power pin of the board also accepts 5 V, if your adapter gives only that.
 
 1. Connect the adapter to the board: TX to RX, RX to TX, ground (GND) to ground, and the power.
 2. Put the board in installation mode: **hold the `GPIO0` button**, press and release `RESET`, then release `GPIO0`.
