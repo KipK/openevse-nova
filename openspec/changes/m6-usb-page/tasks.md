@@ -29,3 +29,4 @@
   16 MB, update from Nova and from the original firmware, a 16 MB board running from `app1`, settings present after an
   update, a retry after Cancel and after a failed download, a cable pulled out while writing. Check the wiring and the
   power sentences of the page against the board
+  - 2027-01-02, owner: update of a 4 MB board from the published page works (`454234f`).

@@ -60,8 +60,8 @@ async function connect(page: Page, words = { tick: /out of the charger/, action:
 }
 
 for (const lang of [
-  { locale: 'en-GB', title: 'Install Nova by USB', tick: /out of the charger/, action: 'Choose the port and connect', update: 'Update, keep my settings', full: 'Install from zero', yes: 'Erase and install', done: 'Done' },
-  { locale: 'fr-FR', title: 'Installer Nova par USB', tick: /sortie de la borne/, action: 'Choisir le port et se connecter', update: 'Mettre à jour en gardant mes réglages', full: 'Installation complète', yes: 'Effacer et installer', done: 'Terminé' },
+  { locale: 'en-GB', title: 'Install Nova by USB', tick: /out of the charger/, action: 'Choose the port and connect', update: 'Update, keep my settings', full: 'New installation', yes: 'Erase and install', done: 'Done' },
+  { locale: 'fr-FR', title: 'Installer Nova par USB', tick: /sortie de la borne/, action: 'Choisir le port et se connecter', update: 'Mettre à jour en gardant mes réglages', full: 'Nouvelle installation', yes: 'Effacer et installer', done: 'Terminé' },
 ]) {
   for (const colorScheme of ['light', 'dark'] as const) {
     for (const width of [360, 1280]) {
@@ -103,7 +103,7 @@ test('updates a Nova board, with the channels that exist', async ({ page }) => {
 test('keeps the board after a download that failed, and after a cancelled confirmation', async ({ page }) => {
   await open(page, { setup: nova() });
   await connect(page);
-  await page.getByRole('button', { name: 'Install from zero' }).click();
+  await page.getByRole('button', { name: 'New installation' }).click();
   await page.getByRole('button', { name: 'Cancel' }).click();
   await page.route('**/nova-esp32.bin', (route) => route.fulfill({ body: 'damaged' }), { times: 1 });
   await page.getByRole('button', { name: 'Update, keep my settings' }).click();
@@ -112,7 +112,7 @@ test('keeps the board after a download that failed, and after a cancelled confir
   await page.getByRole('button', { name: 'Back to the choices' }).click();
   await page.getByRole('button', { name: 'Update, keep my settings' }).click();
   await expect(page.getByText('Your Nova settings were kept.')).toBeVisible();
-  await expect(page.getByText('If it does not start, install from zero.')).toBeVisible();
+  await expect(page.getByText('If it does not start, do a new installation.')).toBeVisible();
 });
 
 test('says which warning fits what the board holds', async ({ page }) => {
@@ -145,7 +145,7 @@ test('offers an old version without heads only as an update', async ({ page }) =
   await open(page, { setup: nova(), heads: false });
   await connect(page);
   await expect(page.getByRole('button', { name: 'Update, keep my settings' })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Install from zero' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'New installation' })).toBeDisabled();
 });
 
 test('refuses another flash size', async ({ page }) => {
