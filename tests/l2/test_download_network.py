@@ -69,9 +69,11 @@ def _outage(unit, site, size: int, mark: int) -> tuple[int, int]:
     opened = times(text, OPENS)
     print(f"without an address from {lost} to {back} ms, connections ended: {ends}, opened at {opened}")
     assert len([ms for ms, _, _ in ends if lost <= ms < back]) == 1
-    assert not [ms for ms in opened if lost <= ms < back]
+    # The unit looks at its address once a second (`net::sta_watch_task`): it may have it that long before it says so.
+    had_it = back - 1000
+    assert not [ms for ms in opened if lost <= ms < had_it]
     # None that the unit did not finish opening either, and one more opening than connections lost.
-    assert len(opened) == len(site.connections) == len(ends) + 1 and opened[-1] >= back
+    assert len(opened) == len(site.connections) == len(ends) + 1 and opened[-1] >= had_it
     return back - lost, next((ms - lost for ms in times(text, re.escape(AP_UP)) if ms > lost), 0)
 
 
