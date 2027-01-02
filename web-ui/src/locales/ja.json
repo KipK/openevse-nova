@@ -619,7 +619,7 @@
   "shedding.saved_value": "ブローカーが保持していた古い値です。新しい値が届くまで、電流を下げることしかできません。",
   "shedding.stop.no_source": "設定が完了するまで、充電は一時停止したままです。",
   "shedding.stop.input_missing": "設定が完了するまで、充電は一時停止したままです。",
-  "shedding.stop.input_stale": "測定器から値が再び届くまで充電は一時停止し、その後自動で再開します。",
+  "shedding.stop.input_stale": "メーターから値が再び届くまで充電は一時停止し、その後自動で再開します。",
   "shedding.stop.input_error": "読み取れる値が届くまで充電は一時停止し、その後自動で再開します。",
   "shedding.stop.waiting_readings": "2回目の測定値が届くと、充電は自動的に再開します。",
   "shedding.stop.settings_unreadable": "設定が保存し直されるまで、充電は一時停止したままです。",
