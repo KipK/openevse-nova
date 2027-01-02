@@ -10,4 +10,6 @@
 
 ## 2. On a board
 
-- [ ] 2.1 [L3] Owner: erase a dev board without controller with its button
+- [x] 2.1 [L3] Owner: erase a dev board without controller with its button
+  - 2027-01-02, owner: works, with a local image built at 15:00, before the correction of 1.4 (any received line counts as
+    a controller). On a silent line both rules decide the same; to see once more with the published image
