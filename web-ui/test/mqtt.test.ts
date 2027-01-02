@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { locales, setLang } from '../src/lib/i18n.svelte';
+import { parse } from 'yaml';
+import openapi from '../../api/openapi.yaml?raw';
 import { apiError, infoFixture, installFakeApi, json, stateFixture, type FakeApi, type Json } from './fake';
 
 const login = '/api/v1/auth/login';
@@ -16,7 +18,7 @@ const status = {
   dropped: { retained: 0, unknown_topic: 0, oversized: 0 },
 };
 const document_ = (extra: Record<string, Json> = {}, over: Record<string, Json> = {}): Json =>
-  ({ ...settings, password_set: true, status: { ...status, ...extra }, ...over });
+  ({ ...settings, password_set: true, tls: false, certificate_set: false, status: { ...status, ...extra }, ...over });
 let fake: FakeApi;
 
 beforeEach(() => {
@@ -40,7 +42,14 @@ afterEach(async () => {
 });
 
 const field = (label: string | RegExp) => screen.getByLabelText<HTMLInputElement>(label);
-const body = (index = 0) => JSON.parse(fake.http.sent('PUT', path)[index]!.body!);
+const { InstallerMqtt: read, InstallerMqttUpdate: write } = parse(openapi).components.schemas;
+/** A document sent. Nova refuses the whole of it for one field that it does not know. */
+function body(index = 0) {
+  const sent = JSON.parse(fake.http.sent('PUT', path)[index]!.body!);
+  expect(Object.keys(write.properties)).toEqual(expect.arrayContaining(Object.keys(sent)));
+  expect(Object.keys(sent)).toEqual(expect.arrayContaining(write.required));
+  return sent;
+}
 
 async function start(...reads: ReturnType<typeof json>[]) {
   const snapshot = stateFixture('charging');
@@ -60,6 +69,10 @@ async function start(...reads: ReturnType<typeof json>[]) {
   await fireEvent.submit(pin.form!);
   await advance(0);
 }
+
+it('reads the whole document of the contract', () => {
+  expect(Object.keys(document_() as object).sort()).toEqual([...read.required].sort());
+});
 
 it('scenario_open_mqtt', async () => {
   await start();
