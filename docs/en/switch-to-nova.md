@@ -35,7 +35,7 @@ You find the main things again, sometimes under another name:
 | RFID badges | [Badges](badges.md), to be added again |
 | OpenEVSE integration of Home Assistant | [Discovery over MQTT](home-assistant.md), with a card of its own |
 
-**Nova does not offer** OCPP, Emoncms, the direct link to a Tesla account, current sharing between several chargers, or built-in encryption (HTTPS and MQTT). If you cannot do without one of them, keep the original firmware.
+**Nova does not offer** OCPP, Emoncms, the direct link to a Tesla account, current sharing between several chargers, or built-in HTTPS. If you cannot do without one of them, keep the original firmware.
 
 **Your automations have to be made again.** The former Home Assistant integration, MQTT topics and API do not work with Nova.
 

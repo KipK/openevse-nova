@@ -4,6 +4,8 @@ Le **broker** transmet les mesures du compteur à Nova. Activez MQTT et saisisse
 
 Avec Mosquitto installé dans Home Assistant, utilisez l’adresse IP de Home Assistant.
 
+La **Connexion chiffrée (TLS)** cache votre mot de passe et vos mesures aux autres appareils du réseau. Activez-la si votre broker la propose, en général sur le port **8883**. Avec un certificat fait par vous, choisissez celui de votre autorité (le fichier **ca.crt** du guide). Ne choisissez jamais un fichier qui contient une clé. L’hôte du broker doit être le nom ou l’adresse écrits dans son certificat.
+
 Appuyez sur **Enregistrer**. Quand **Connexion** indique **Connecté**, ouvrez **Mesures**.
 
 [Guide complet](../../fr/home-meter.md#se-connecter-au-broker)

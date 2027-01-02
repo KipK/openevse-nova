@@ -8,8 +8,8 @@
   import { pageAccess } from './lib/access';
   import { createEditor } from './lib/editor.svelte';
   import { t } from './lib/i18n.svelte';
-  import { hasNoSource, toForm, toUpdate, type MeasurementsDocument, type MqttDocument } from './lib/mqtt';
-  import { installerWriteError } from './lib/system.svelte';
+  import { hasNoSource, readCertificate, toForm, toUpdate, type MeasurementsDocument, type MqttDocument } from './lib/mqtt';
+  import { installerError, installerWriteError } from './lib/system.svelte';
   import type { createConnection } from './lib/connection.svelte';
 
   let { connection, now }: { connection: ReturnType<typeof createConnection>; now: number } = $props();
@@ -44,12 +44,56 @@
     void editor.submit();
   }
 
-  // Nova sends a stored password to no other address: it has to be typed again.
-  const moved = $derived(!!doc?.password_set && !!form?.user && (form.host !== doc.host || form.port !== doc.port));
+  // Nova sends a stored password to no other address, nor in clear after encrypted: it has to be typed again.
+  const retype = $derived.by(() => {
+    if (!doc?.password_set || !form?.user) return;
+    if (form.was.tls && !form.tls) return 'mqtt.tls_off_password';
+    if (form.host !== doc.host || form.port !== doc.port) return 'mqtt.new_address';
+  });
+
+  /** The usual port follows the switch; another one is the user's. */
+  function turnTls(on: boolean) {
+    form!.tls = on;
+    if (form!.port === (on ? 1883 : 8883)) form!.port = on ? 8883 : 1883;
+  }
+
+  // The broker's certificate has its own route: it is stored as soon as it is chosen, without Save.
+  let sending = $state(false);
+  let certificateMessage = $state('');
+  let certificateInput = $state<HTMLInputElement>();
+  // The controls are not disabled meanwhile: the focus would be lost.
+  async function sendCertificate(method: 'PUT' | 'DELETE', certificate?: Uint8Array) {
+    if (sending) return;
+    sending = true;
+    certificateMessage = 'auth.busy';
+    try {
+      const { certificate_set } = await connection.api.installer<MqttDocument>(method, '/api/v1/installer/mqtt/certificate', certificate);
+      editor.view.doc = { ...editor.view.doc!, certificate_set };
+      certificateMessage = 'shedding.saved';
+      // The button that removed it goes away.
+      if (method === 'DELETE') certificateInput?.focus();
+    } catch (reason) {
+      const error = installerError(reason);
+      certificateMessage = error.status === 413 || error.status === 422 ? 'mqtt.certificate_refused' : installerWriteError(error);
+    }
+    sending = false;
+  }
+
+  async function chooseCertificate(event: Event & { currentTarget: HTMLInputElement }) {
+    const input = event.currentTarget;
+    const [file] = input.files!;
+    // The same file can be chosen again.
+    input.value = '';
+    const certificate = readCertificate(new Uint8Array(await file!.arrayBuffer().catch(() => new ArrayBuffer(0))));
+    if (typeof certificate === 'string') certificateMessage = certificate;
+    // 2048 B at most: a larger body would only be cut off.
+    else if (certificate.length > 2048) certificateMessage = 'mqtt.certificate_refused';
+    else await sendCertificate('PUT', certificate);
+  }
 
   function reason(field: string) {
     if (field === 'host') return 'mqtt.invalid_host';
-    if (field === 'password') return moved && !form?.password ? 'mqtt.new_address' : 'mqtt.invalid_password';
+    if (field === 'password') return retype && !form?.password ? retype : 'mqtt.invalid_password';
     return field === 'base_topic' ? 'mqtt.invalid_base_topic' : 'mqtt.invalid_field';
   }
 </script>
@@ -77,6 +121,27 @@
       <Help topic="mqtt" label={t('mqtt.enabled')} />
     </div>
     {@render text('host')}
+    <label class="check"><input type="checkbox" checked={form.tls} {disabled}
+      onchange={event => turnTls(event.currentTarget.checked)} />{t('mqtt.tls')}</label>
+    {#if form.tls}
+      <p>{t(doc.certificate_set ? 'mqtt.certificate_stored' : 'mqtt.certificate_none')}</p>
+      <!-- A session, even on an open page: with another certificate, someone else could receive the password. -->
+      {#if connection.installer.unlocked}
+        <label for="mqtt-certificate">{t('mqtt.certificate_file')}</label>
+        <input id="mqtt-certificate" type="file" accept=".pem,.crt,.cer,.der" disabled={!editor.online} onchange={chooseCertificate}
+          bind:this={certificateInput} aria-describedby={certificateMessage ? 'mqtt-certificate-message' : undefined} />
+        {#if doc.certificate_set}
+          <button type="button" disabled={!editor.online} onclick={() => sendCertificate('DELETE')}>{t('mqtt.certificate_remove')}</button>
+        {/if}
+        {#if certificateMessage}
+          <p id="mqtt-certificate-message" data-error={!['auth.busy', 'shedding.saved'].includes(certificateMessage) || undefined}
+            role="status">{t(certificateMessage === 'shedding.saved' && !doc.tls && doc.certificate_set
+              ? 'mqtt.certificate_unsaved' : certificateMessage)}</p>
+        {/if}
+      {:else}
+        <p>{t('mqtt.certificate_login')} <PageLink to="access" dirty={editor.dirty} /></p>
+      {/if}
+    {/if}
     <label for="mqtt-port">{t('mqtt.port')}</label>
     <input id="mqtt-port" type="number" min="1" max="65535" step="1" inputmode="numeric" bind:value={form.port} {disabled}
       aria-invalid={invalid === 'port'} aria-describedby={invalid === 'port' ? 'mqtt-port-error' : undefined} />
@@ -93,12 +158,12 @@
     <label for="mqtt-password">{t('mqtt.password')}</label>
     <input id="mqtt-password" type="password" bind:value={form.password} disabled={disabled || !form.user} autocomplete="new-password"
       autocapitalize="none" spellcheck="false" aria-invalid={invalid === 'password'}
-      aria-describedby={['mqtt-password-state', moved && 'mqtt-password-moved', invalid === 'password' && 'mqtt-password-error'].filter(Boolean).join(' ')} />
+      aria-describedby={['mqtt-password-state', retype && 'mqtt-password-moved', invalid === 'password' && 'mqtt-password-error'].filter(Boolean).join(' ')} />
     <small id="mqtt-password-state">{t(!form.user ? 'mqtt.password_needs_user' : doc.password_set ? 'mqtt.password_set' : 'mqtt.password_unset')}</small>
     {#if doc.password_set && form.user}
       <label class="check"><input type="checkbox" bind:checked={form.clear_password} disabled={disabled || !!form.password} />{t('mqtt.password_clear')}</label>
     {/if}
-    {#if moved && invalid !== 'password'}<p id="mqtt-password-moved" data-notice role="status">{t('mqtt.new_address')}</p>{/if}
+    {#if retype && invalid !== 'password'}<p id="mqtt-password-moved" data-notice role="status">{t(retype)}</p>{/if}
     {@render fault('password')}
     {@render text('base_topic', 'mqtt.base_topic_hint')}
     <div class="with-help">

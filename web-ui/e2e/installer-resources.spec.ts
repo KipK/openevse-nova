@@ -227,3 +227,24 @@ test('the installer maximum: saved, then changed on the unit', async ({ page }) 
   await expect(page.getByText('Changed on the charger: 24 A')).toBeVisible();
   await expect(current).toHaveValue('14');
 });
+
+test('the encrypted connection of the MQTT page fits 320 px in French', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 640 }, locale: 'fr-FR', bypassCSP: true });
+  try {
+    await serve(page);
+    // The longest state: a certificate stored and refused.
+    await page.route('/api/v1/installer/mqtt', route => route.fulfill({ json: {
+      enabled: true, host: 'homeassistant.maison', port: 8883, tls: true, certificate_set: true, protocol: '5', client_id: '', user: 'nova',
+      password_set: true, base_topic: 'nova/garage', home_assistant: true, accept_commands: false,
+      status: { state: 'backoff', last_error: 'tls_certificate', last_error_age_ms: 4000, connected_for_ms: null, commands_refused: false,
+        dropped: { retained: 0, unknown_topic: 0, oversized: 0 } },
+    } }));
+    await page.goto('/#mqtt');
+    await unlock(page, true);
+    await expect(page.getByLabel('Fichier du certificat (PEM ou DER)')).toBeVisible();
+    await expect(page.getByText(/Vérifiez le certificat et le nom du broker/)).toBeVisible();
+    await check(page, 'mqtt-tls-fr-320', 320);
+  } finally {
+    await page.close();
+  }
+});

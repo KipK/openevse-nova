@@ -15,7 +15,8 @@ export type Reading = { value_milli?: number; error?: 'too_long' | 'not_a_number
 export type MqttState = 'disabled' | 'waiting_network' | 'connecting' | 'connected' | 'backoff' | 'yielded';
 export type MqttStatus = {
   state: MqttState;
-  last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory' | null;
+  last_error: 'dns' | 'tcp' | 'timeout' | 'refused_auth' | 'refused' | 'protocol' | 'no_memory'
+    | 'tls_certificate' | 'tls_handshake' | 'clock_not_set' | null;
   last_error_age_ms: number | null;
   connected_for_ms: number | null;
   commands_refused: boolean;
@@ -26,6 +27,8 @@ export type MqttSettings = {
   enabled: boolean;
   host: string;
   port: number;
+  /** Encrypted connection. */
+  tls: boolean;
   protocol: '5' | '3.1.1';
   client_id: string;
   user: string;
@@ -33,8 +36,8 @@ export type MqttSettings = {
   home_assistant: boolean;
   accept_commands: boolean;
 };
-/** `tls` and `certificate_set`: not on this page yet. Nova keeps what it has of an absent `tls`, and refuses `certificate_set`. */
-export type MqttDocument = MqttSettings & { password_set: boolean; tls: boolean; certificate_set: boolean; status: MqttStatus };
+/** `certificate_set`: a broker certificate is stored. It has its own route, and Nova refuses it in a document. */
+export type MqttDocument = MqttSettings & { password_set: boolean; certificate_set: boolean; status: MqttStatus };
 
 export type MeasurementSettings = Record<`${Quantity}_topic`, string> & { use_retained: boolean; http_inputs: Quantity[]; grid_overrun_delay_s: number };
 export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState; readings: Record<Quantity, Reading | null> };
@@ -42,25 +45,48 @@ export type MeasurementsDocument = MeasurementSettings & { mqtt_state: MqttState
 /** A number input binds a number, or null when it is emptied; an empty port is sent as 0 and refused by the device. */
 export type MqttForm = Omit<MqttSettings, 'port'> & {
   port: number | null; password: string; clear_password: boolean;
-  /** `home_assistant` and `accept_commands` as they were when the form was filled. */
-  was: Pick<MqttSettings, 'home_assistant' | 'accept_commands'>;
+  /** The switches that are sent only when changed here, as they were when the form was filled. */
+  was: Pick<MqttSettings, 'tls' | 'home_assistant' | 'accept_commands'>;
 };
 
-export function toForm({ password_set: _, tls: __, certificate_set: ___, status: ____, ...settings }: MqttDocument): MqttForm {
-  return { ...settings, password: '', clear_password: false, was: { home_assistant: settings.home_assistant, accept_commands: settings.accept_commands } };
+export function toForm({ password_set: _, certificate_set: __, status: ___, ...settings }: MqttDocument): MqttForm {
+  return { ...settings, password: '', clear_password: false, was: { tls: settings.tls, home_assistant: settings.home_assistant, accept_commands: settings.accept_commands } };
 }
 
 /**
  * The whole document; `password` only when the installer typed one or chose to clear it. Without a user the password goes too.
- * `home_assistant` and `accept_commands` only when changed here: a page left open must not turn commands on again.
+ * `tls`, `home_assistant` and `accept_commands` only when changed here: a page left open must not undo them.
  */
-export function toUpdate({ password, clear_password, port, home_assistant, accept_commands, was, ...settings }: MqttForm): Record<string, unknown> {
+export function toUpdate({ password, clear_password, port, tls, home_assistant, accept_commands, was, ...settings }: MqttForm): Record<string, unknown> {
   const update: Record<string, unknown> = { ...settings, port: Number.isInteger(port) ? port : 0 };
+  if (tls !== was.tls) update.tls = tls;
   if (home_assistant !== was.home_assistant) update.home_assistant = home_assistant;
   if (accept_commands !== was.accept_commands) update.accept_commands = accept_commands;
   if (!settings.user || (!password && clear_password)) update.password = '';
   else if (password) update.password = password;
   return update;
+}
+
+/**
+ * The DER of a PEM or DER certificate file, or the message that refuses it before anything is sent. Nova checks the rest.
+ */
+export function readCertificate(bytes: Uint8Array): Uint8Array | 'mqtt.certificate_key' | 'mqtt.certificate_one' {
+  const text = new TextDecoder().decode(bytes);
+  // DER: a private key starts with a number, its version, or encrypted with a sequence that names the cipher (an object
+  // identifier). A certificate starts with a sequence that holds its own version or serial number.
+  const content = (at: number) => at + 2 + (bytes[at + 1]! & 0x80 ? bytes[at + 1]! & 0x7f : 0);
+  const first = content(0);
+  const key = bytes[first] === 0x02 || (bytes[first] === 0x30 && bytes[content(first)] === 0x06);
+  if (text.includes('PRIVATE KEY') || (bytes[0] === 0x30 && key)) return 'mqtt.certificate_key';
+  // Only what starts as DER goes out: a key in a text of another encoding must not.
+  if (!text.includes('-----BEGIN')) return bytes[0] === 0x30 ? bytes : 'mqtt.certificate_one';
+  const blocks = [...text.matchAll(/-----BEGIN (?:X509 )?CERTIFICATE-----([^-]*)-----END/g)];
+  try {
+    if (blocks.length === 1) return Uint8Array.from(atob(blocks[0]![1]!), character => character.charCodeAt(0));
+  } catch {
+    // Not base64: no certificate.
+  }
+  return 'mqtt.certificate_one';
 }
 
 /** The PUT document. It always carries `use_retained`: an absent one would mean false. */
