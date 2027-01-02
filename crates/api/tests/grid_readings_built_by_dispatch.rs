@@ -13,7 +13,7 @@
 //! An inline `#[cfg(test)]` module in a scanned file is scanned too, to keep the rule simple: the
 //! selector's own tests live in `crates/evse-core/tests/`, which is not scanned.
 //!
-//! Not scanned: `build.rs` files, `tools/`, `spikes/`, files pulled in by `include!` or `#[path]`
+//! Not scanned: `build.rs` files, `tools/`, files pulled in by `include!` or `#[path]`
 //! from outside the scope, and paths built by macros. None builds a reading today; a consumer
 //! added there is a review matter.
 

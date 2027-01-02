@@ -8,8 +8,7 @@ switches it to the foreign image.
 After every refusal `otadata` is read back through esp-emu's `read-region` and compared byte for byte with what it was
 before; the refusals that must come before any erase also compare the partition erase counters of `/api/v1/info`. For
 each refusal, what `curl` reports (status or reset, the time of the first answer byte) is printed (architecture re-pass
-A6). The foreign image is the `spikes/fw-nostd` esp32s3 build (NOVA_L2_FOREIGN, default
-`spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin`; its `project_name` is not Nova's).
+A6). The foreign image is image B under a `project_name` that is not Nova's, made here.
 
 L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_CONTROL=1, NOVA_L2_AUGMENT=1. Logs in `artifacts/ota-refusals/`.
 """
@@ -21,13 +20,13 @@ import time
 
 import pytest
 
-from ota_chain import (ARTIFACTS, REPO, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, banners, chain_ota_unit,
-                       control_frames, last_note, login_token, optional_image, ota_images, otadata_now, park_vehicle, post_json,
+from ota_chain import (ARTIFACTS, ChainEmu, HOLD_PROVEN, NOTE_BOOT, NOTE_CHANGE, NOTE_WORDS, banners, chain_ota_unit,
+                       control_frames, last_note, login_token, ota_images, otadata_now, park_vehicle, post_json,
                        relay_state,
                        run_upload, sim_state, start_charge, state_doc, wait_charging, wait_confirmed, wait_confirmed_boot, wake_controller,
                        build_suffix, _log)
 from test_http import STATION, http_request, wait_until
-from test_ota import (BANNER, OTA_0, OTA_1, _erases, _otadata, _raw_upload,
+from test_ota import (BANNER, OTA_0, OTA_1, _erases, _image, _otadata, _raw_upload,
                       _read_answer, _seal, _segments, curl_upload)
 from test_reset import _sim, _state, chain_unit
 from test_scenarios import _wait_state
@@ -40,6 +39,7 @@ pytestmark = [
 ]
 WORKDIR = ARTIFACTS / "ota-refusals"
 CONFIRM = "?confirm=foreign-image"
+PROJECT_AT, PROJECT_LEN = 80, 32  # the `project_name` field of `esp_app_desc_t`, in the file
 
 
 @pytest.fixture(scope="module")
@@ -49,7 +49,13 @@ def images():
 
 @pytest.fixture(scope="module")
 def foreign():
-    return optional_image("NOVA_L2_FOREIGN", REPO / "spikes" / "fw-nostd" / "dist" / "fw-nostd-esp32s3-tls.bin")
+    """Image B under another project name: what makes an image foreign. It runs as image B does."""
+    body = bytearray(_image("NOVA_L2_OTA_B", "nova-test-esp32s3-b.bin").read_bytes())
+    body[PROJECT_AT:PROJECT_AT + PROJECT_LEN] = b"another-firmware".ljust(PROJECT_LEN, b"\0")
+    WORKDIR.mkdir(parents=True, exist_ok=True)
+    path = WORKDIR / "foreign.bin"
+    path.write_bytes(_seal(body))
+    return path
 
 
 @pytest.fixture(scope="module")
@@ -332,11 +338,10 @@ def test_scenario_upstream_image_with_confirmation(unit, foreign):
     before_otadata = _otadata(unit, WORKDIR)
     slot = OTA_1 if build_suffix(unit) == "a" else OTA_0
     count = banners(unit)
-    start = len(_log(unit))
     r = curl_upload(unit, foreign, WORKDIR, token=login_token(unit), query=CONFIRM)
     assert r["status"] == 202 and r["doc"]["foreign"] is True, r
     print(f"3.4 foreign switch: {r['doc']}, curl total {r['total_s']:.1f} s")
-    wait_until(lambda: "fw-nostd" in _log(unit)[start:], timeout_s=180, what="the foreign image's banner")
+    wait_until(lambda: banners(unit) > count, timeout_s=180, what="the foreign image's banner")
     image = foreign.read_bytes()
     flash = unit.read_region(slot, len(image), WORKDIR / "slot.bin")
     assert flash == image, "the target slot does not hold the foreign image"

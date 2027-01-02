@@ -134,7 +134,7 @@ def test_scenario_open_page_foreign_image_accepted(unit, foreign):  # noqa: F811
     202 `foreign: true`, and the foreign image boots."""
     _set_pages(unit, login_token(unit), ["schedule", "firmware"])
     _unplug_and_save(unit)
-    start = len(_log(unit))
+    count = banners(unit)
     r = _upload(unit, foreign, query=CONFIRM)
     assert r["status"] == 202 and r["doc"]["foreign"] is True, r
-    wait_until(lambda: "fw-nostd" in _log(unit)[start:], timeout_s=180, what="the foreign image's banner")
+    wait_until(lambda: banners(unit) > count, timeout_s=180, what="the foreign image's banner")

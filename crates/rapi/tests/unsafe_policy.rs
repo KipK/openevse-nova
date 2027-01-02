@@ -11,7 +11,7 @@
 //!   per member, because Cargo `[lints]` do not reach doctests. **Any other mention of the lint
 //!   name fails**, including prose in a comment; the lists are compared with their multiplicity;
 //! - no Cargo config, CI workflow, build script or shell script lowers the lint;
-//! - no crate outside the workspace that depends on `rapi` or `api` (spikes, a future
+//! - no crate outside the workspace that depends on `rapi` or `api` (a future
 //!   `firmware/`) names `InstallerGrant`;
 //! - scenario "Grant created elsewhere": `unsafe { InstallerGrant::new(0) }` fails to build
 //!   in a rapi example, a rapi integration test and an `api` module outside `auth`.
@@ -389,7 +389,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Cargo configs, CI workflows, build scripts and shell scripts anywhere in the repository
-/// (spikes included) never name the lint or `--cap-lints`, so none lowers it through
+/// never name the lint or `--cap-lints`, so none lowers it through
 /// `RUSTFLAGS`, `rustflags` or a flag.
 #[test]
 fn no_config_or_script_lowers_the_lint() {
@@ -459,7 +459,7 @@ fn dependency_detection() {
     ));
 }
 
-/// Crates outside the host workspace may use `unsafe` (HAL, spikes): they are reviewed by
+/// Crates outside the host workspace may use `unsafe` (HAL): they are reviewed by
 /// hand, and must never name `InstallerGrant`. Each one found is scanned (at least one `.rs`
 /// file), and so is every file of `firmware/` when it exists, so the test cannot pass
 /// vacuously.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The pinned Xtensa toolchain, espflash and ldproxy, for the workflows that build the firmware. The versions come
-# from the workflow's `env` (spikes/TOOLCHAIN.md); GITHUB_TOKEN spares espup the anonymous rate limit.
+# from the workflow's `env` (firmware/esp32/TOOLCHAIN.md); GITHUB_TOKEN spares espup the anonymous rate limit.
 # Run it outside the repository: its rust-toolchain.toml would pull stable for cargo install.
 set -euo pipefail
 : "${ESPUP_VERSION:?}" "${XTENSA_RUST_VERSION:?}" "${XTENSA_GCC_VERSION:?}" "${ESPFLASH_VERSION:?}" "${LDPROXY_VERSION:?}"

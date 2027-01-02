@@ -3,7 +3,7 @@
 # commit never becomes a version: tools/release.sh asks for a successful run of nightly.yml.
 # Built without a cache. The shallow checkout has no tag, so the image is named after the commit: tools/release.sh
 # refuses another name, and a commit time later than now.
-# The pins mirror nightly.yml, firmware.yml and spikes/TOOLCHAIN.md: change them together.
+# The pins mirror nightly.yml, firmware.yml and firmware/esp32/TOOLCHAIN.md: change them together.
 name: development # site.yml and tools/release.sh know it by this name and by its file
 on:
   workflow_call:

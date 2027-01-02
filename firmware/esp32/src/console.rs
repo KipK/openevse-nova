@@ -2,7 +2,7 @@
 //!
 //! esp-emu 1.5.0 never completes the async UART0 TX of the classic ESP32, so the `emu` image writes
 //! its log through the ROM's blocking `uart_tx_one_char` (the same function esp-println uses).
-//! Every `$` becomes `~` on the way out: the spike logs raw RAPI frames, and a line starting with
+//! Every `$` becomes `~` on the way out: the firmware logs raw RAPI frames, and a line starting with
 //! `$` must never parse as a RAPI command if the console ever reaches a controller line.
 //! esp-println is `no-op` on esp32 (see `Cargo.toml`), so this writer is the only console output
 //! of an emu image, panic text included (there is none).

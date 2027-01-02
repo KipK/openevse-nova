@@ -294,7 +294,6 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |
 | `tests/golden/` | Reference RAPI frames derived from the controller source (v8.2 and v9.0), replayed by the codec tests |
 | `tests/l2/` | Emulated end-to-end suite: firmware in `esp-emu` ↔ relay ↔ [OpenEVSE_Emulator](https://github.com/jeremypoulter/OpenEVSE_Emulator) |
-| `spikes/` | The original prototype (`fw-nostd`: esp-hal + Embassy), which the tests still use, and the Xtensa toolchain pins |
 | `partitions/` | Upstream partition tables, unchanged |
 | `openspec/` | Specifications and change proposals ([OpenSpec](https://github.com/Fission-AI/OpenSpec)): the source of truth for what is built |
 
@@ -309,7 +308,7 @@ cargo test --workspace
 ```
 
 The firmware needs the Xtensa Rust toolchain from [espup](https://github.com/esp-rs/espup). Versions
-and install commands are in [`spikes/TOOLCHAIN.md`](spikes/TOOLCHAIN.md). Image kinds and size gates
+and install commands are in [`firmware/esp32/TOOLCHAIN.md`](firmware/esp32/TOOLCHAIN.md). Image kinds and size gates
 are described in [`firmware/esp32/README.md`](firmware/esp32/README.md).
 
 ```sh

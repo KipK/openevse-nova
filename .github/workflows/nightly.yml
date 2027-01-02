@@ -9,13 +9,13 @@
 # shard (or balance shard.py) rather than raise the timeout.
 # Builds the extra esp32s3 images the suite needs (single-core, hook-gated, release, fail-boot; images A, B, M (the
 # downgrade image of test_ota_handover.py, `--features no-handover-note`) and the fail-boot variants f, g, e of the
-# test_ota*.py files; the foreign fw-nostd spike image) by calling
+# test_ota*.py files) by calling
 # `ci-run.sh nova build`, the single place that lists them. Runs on the default branch only (schedule) or by manual dispatch.
 # The long soaks (NOVA_L2_SOAK: test_isolation, test_pause_flood, the 600 s churn and the erase storm;
 # NOVA_L2_WEAR) are NOT run here, nor in any workflow (owner decision 2026-12-11); they skip as the flags are unset.
 # tests/l2/check-no-soak.sh, run by ci.yml, fails if this file ever sets them.
-# L2 evidence only, never hardware (tests/l2/README.md). The spike smokes are in l2.yml (manual dispatch).
-# The pins and the tool and build cache keys mirror firmware.yml and spikes/TOOLCHAIN.md: change them together.
+# L2 evidence only, never hardware (tests/l2/README.md).
+# The pins and the tool and build cache keys mirror firmware.yml and firmware/esp32/TOOLCHAIN.md: change them together.
 name: nightly # site.yml and tools/release.sh know it by this name and by its file
 on:
   schedule:
@@ -79,7 +79,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             firmware/esp32/target
-          key: fw-${{ runner.os }}-release-esp32-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'spikes/TOOLCHAIN.md') }}
+          key: fw-${{ runner.os }}-release-esp32-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'firmware/esp32/TOOLCHAIN.md') }}
           restore-keys: fw-${{ runner.os }}-release-esp32-
 
       - name: Format and lint (clippy -D warnings, each image kind)
@@ -149,20 +149,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             firmware/esp32/target
-          key: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'spikes/TOOLCHAIN.md') }}
+          key: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-${{ hashFiles('firmware/esp32/Cargo.lock', 'firmware/esp32/Cargo.toml', 'firmware/esp32/build.sh', 'firmware/esp32/.cargo/*', 'firmware/esp32/rust-toolchain.toml', 'firmware/esp32/TOOLCHAIN.md') }}
           restore-keys: fw-${{ runner.os }}-${{ matrix.kind }}-${{ matrix.chip }}-
-
-      # The foreign image of test_ota_refusals.py is the frozen spikes/fw-nostd esp32s3 build (`ci-run.sh nova build`
-      # makes it, test image only). Same key as l2.yml, so the two share a build dir.
-      - name: Cache the fw-nostd spike build dir (foreign OTA image)
-        if: matrix.kind == 'test'
-        uses: actions/cache@v5
-        with:
-          path: |
-            spikes/fw-nostd/target
-            spikes/fw-nostd/.embuild
-          key: l2-build-${{ runner.os }}-fw-nostd-${{ hashFiles('spikes/fw-nostd/Cargo.lock', 'spikes/fw-nostd/Cargo.toml', 'spikes/fw-nostd/build.sh', 'spikes/fw-nostd/sdkconfig.defaults*', 'spikes/rust-toolchain.toml', 'spikes/TOOLCHAIN.md', 'partitions/min_spiffs.csv') }}
-          restore-keys: l2-build-${{ runner.os }}-fw-nostd-
 
       # `ci-run.sh nova build`: the image under test (test esp32s3, or emu esp32) built last, after the images the hook,
       # auth, image-validity and OTA tests boot or upload (esp32s3 test only). Same size gate in every build.sh call.
@@ -198,7 +186,6 @@ jobs:
           name: nightly-images-${{ matrix.kind }}-${{ matrix.chip }}
           path: |
             firmware/esp32/dist/*.bin
-            spikes/fw-nostd/dist/*.bin
           if-no-files-found: error
           retention-days: 1
 

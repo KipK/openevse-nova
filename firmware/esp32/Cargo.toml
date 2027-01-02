@@ -1,6 +1,5 @@
 # Nova firmware, ESP32 (classic, openevse_wifi_v1) and ESP32-S3 (L2 emulation): no_std esp-hal +
-# esp-rtos/Embassy + esp-radio. Promoted from the M0 spike `spikes/fw-nostd` (change
-# `m1-firmware-integration`, design D1). Own workspace on purpose: the host workspace never
+# esp-rtos/Embassy + esp-radio. Own workspace on purpose: the host workspace never
 # needs the Xtensa toolchain (the host `Cargo.toml` excludes `firmware`).
 [workspace]
 

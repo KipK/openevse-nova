@@ -24,7 +24,7 @@ concurrency:
 
 permissions: {}
 
-# The Xtensa pins mirror spikes/TOOLCHAIN.md, firmware.yml, l2.yml and nightly.yml: change them together.
+# The Xtensa pins mirror firmware/esp32/TOOLCHAIN.md, firmware.yml and nightly.yml: change them together.
 env:
   ESPUP_VERSION: "0.19.0"
   XTENSA_RUST_VERSION: "1.100.0.0"

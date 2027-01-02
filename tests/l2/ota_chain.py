@@ -10,9 +10,7 @@ Images (built by `firmware/esp32/build.sh test esp32s3 ...`, see tests/l2/README
   NOVA_L2_OTA_A   merged image A (`--version-suffix a`), the unit boots it from `ota_0`
   NOVA_L2_OTA_B   app image B (`--version-suffix b`), the other Nova image
   NOVA_L2_OTA_FAIL_10, _FAIL_0_5, _FAIL_EARLY   app images that panic 10 s, 0.5 s and 0.5 s before the self-mark
-  NOVA_L2_FOREIGN the `spikes/fw-nostd` esp32s3 app image (its `project_name` is not Nova's)
-Defaults are `firmware/esp32/dist/nova-test-esp32s3-{a.merged,b,fail-boot-f,fail-boot-g,fail-boot-e}.bin` and
-`spikes/fw-nostd/dist/fw-nostd-esp32s3-tls.bin` (the last one is not built by this repository's CI).
+Defaults are `firmware/esp32/dist/nova-test-esp32s3-{a.merged,b,fail-boot-f,fail-boot-g,fail-boot-e}.bin`.
 """
 import json
 import os

@@ -1,3 +1,0 @@
-# Xtensa toolchain installed by espup; pins in spikes/TOOLCHAIN.md.
-[toolchain]
-channel = "esp"

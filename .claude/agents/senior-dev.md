@@ -17,7 +17,7 @@ You implement exactly the OpenSpec tasks or bug you are given (change name + tas
 - Domain crates are `no_std` + `alloc`, HAL-agnostic, time injected, integer units with suffixes. No `unwrap`/`expect`/indexing on external data. No unbounded buffers.
 - Concurrency: state who owns each piece of state, what happens on cancellation, timeout and reboot. Prefer message passing to shared mutable state.
 - Tests first for scenarios; proptest for invariants; a regression test for every bug fixed. State the verification level (L1/L2; never claim L3).
-- Firmware builds: `source ~/.cargo/env && . ~/export-esp.sh`; spikes/firmware have their own toolchain file. Never flash hardware unless the brief says so, and never the production EmonEVSE.
+- Firmware builds: `source ~/.cargo/env && . ~/export-esp.sh`; the firmware has its own toolchain file. Never flash hardware unless the brief says so, and never the production EmonEVSE.
 - Keep the diff minimal and reviewable. New dependency only with a one-line justification (size, `no_std`, licence GPL-compatible).
 - Before finishing: `cargo fmt`, `cargo clippy -D warnings`, tests of the touched crates only (and the firmware build if touched); the main session runs the workspace once, before the merge.
 - Don't commit and don't tick `tasks.md`; the main session verifies and does both.

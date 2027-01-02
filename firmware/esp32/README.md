@@ -2,7 +2,7 @@
 
 Nova firmware for the classic ESP32 (`openevse_wifi_v1`, default) and the ESP32-S3 (L2 emulation):
 `no_std` esp-hal + esp-rtos (Embassy) + esp-radio. The firmware has its own Cargo workspace.
-See the [toolchain versions](../../spikes/TOOLCHAIN.md) and the [original prototype](../../spikes/fw-nostd/README.md).
+See the [toolchain versions](TOOLCHAIN.md).
 
 The dual-core layout has been checked on the host (L1) and in emulation (L2).
 Core 1 runs the control loop (`src/control.rs`):

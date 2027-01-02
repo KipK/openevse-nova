@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "tools/nova-nvs"]
-# Spikes and the firmware need the Xtensa toolchain and must never be built by `cargo test --workspace`.
-exclude = ["spikes", "firmware"]
+# The firmware needs the Xtensa toolchain and must never be built by `cargo test --workspace`.
+exclude = ["firmware"]
 
 # In place of a crate that embedded-tls links to sign, which Nova never does (`crates/rsa-stub`). The
 # tests of tls-verify keep the real one, in version 0.9.
