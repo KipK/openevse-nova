@@ -20,7 +20,7 @@
   `esptool write-flash --erase-all 0x0 <usb file of the size>`; update `esptool write-flash 0x10000 <update file>`, then
   `esptool erase-region 0xe000 0x2000`; how to read the size (`esptool flash-id`); GPIO0 and RESET; where to get
   esptool. README line
-- [ ] 2.5 Translations of the page: es de cs nl it pt hu zh ja ko (one file each in `usb-page/src/locales`)
+- [x] 2.5 Translations of the page: es de cs nl it pt hu zh ja ko (one file each in `usb-page/src/locales`)
 
 ## 3. Checks
 
