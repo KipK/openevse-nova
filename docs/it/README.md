@@ -21,6 +21,7 @@ Chiunque sia sulla tua rete Wi-Fi può avviare o fermare la ricarica e cambiare 
 ## Installare e configurare Nova
 
 - **[Passa a Nova dal firmware originale](switch-to-nova.md)**
+- [Installa Nova via USB](install-usb.md): scheda nuova, o wallbox che non risponde più
 - [Prima configurazione, Wi-Fi e aggiornamenti](installation.md)
 - [Correnti massime, controlli di sicurezza e taratura](charger-settings.md) (installatore)
 - [Collega il tuo contatore elettrico e la domotica](home-meter.md)

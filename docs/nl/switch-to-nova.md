@@ -99,34 +99,4 @@ De originele firmware heeft eigen beveiligingen en limieten: controleer de maxim
 
 ## Nova installeren via USB
 
-Alleen nuttig voor een nieuw board, of als de laadpaal niet meer reageert.
-
-> **Gevaar: netspanning.** Het Wi-Fi-board zit binnen in de laadpaal. Een gekwalificeerde elektricien moet de automaat uitzetten en daarna het board eruit halen **voordat** het op een computer wordt aangesloten.
-
-Je hebt een **3,3 V** USB-naar-serieel-adapter nodig en het programma [esptool](https://github.com/espressif/esptool).
-
-**1. Zoek uit welk board je hebt.** Het heeft 4 MB of 16 MB geheugen:
-
-```bash
-esptool flash_id
-```
-
-Kijk naar de regel **Detected flash size**.
-
-**2. Neem het bijpassende bestand** van de [Releases-pagina](https://github.com/KipK/openevse-nova/releases) van Nova:
-
-| Gedetecteerde flashgrootte | Bestand waarvan de naam eindigt op |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Installeer het.** Vervang de bestandsnaam door die van jouw bestand:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**Alles op het board wordt gewist**, ook de instellingen. Plaats het board terug, zet de stroom aan, en doe daarna de [eerste installatie](installation.md#eerste-installatie).
-
-**Heb je het 4 MB-bestand op een 16 MB-board gezet?** Nova werkt, maar bewaart dan drie extra talen in plaats van alle. Alleen een nieuwe installatie via USB verandert dat: een update vanaf de pagina verandert nooit hoe het geheugen is verdeeld. Het 16 MB-bestand past niet op een 4 MB-board: esptool weigert het.
+Alleen nuttig voor een nieuw board, of als de laadpaal niet meer reageert: zie **[Nova installeren via USB](install-usb.md)**, vanuit je browser of met commando's.

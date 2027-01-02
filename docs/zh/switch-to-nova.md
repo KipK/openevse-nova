@@ -99,34 +99,4 @@ Nova 的设置将会丢失：若您以后可能换回 Nova，请[将设置保存
 
 ## 通过 USB 安装 Nova
 
-仅适用于全新的板，或充电桩已无法响应的情况。
-
-> **危险：市电电压。** Wi-Fi 板位于充电桩内部。必须由合格的电工先切断断路器，再取出该板，**之后**才能连接电脑。
-
-您需要一个 **3.3 V** 的 USB 转串口适配器，以及 [esptool](https://github.com/espressif/esptool) 程序。
-
-**1. 确定您的板型。** 板上的内存为 4 MB 或 16 MB：
-
-```bash
-esptool flash_id
-```
-
-查看 **Detected flash size**（检测到的闪存大小）这一行。
-
-**2. 选择对应的文件**，下载自 [Nova 的 Releases 页面](https://github.com/KipK/openevse-nova/releases)：
-
-| 检测到的闪存大小 | 文件名以此结尾 |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. 安装。** 将文件名替换为您的文件：
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**板上的全部内容都会被擦除**，包括设置。请将板装回，接通电源，然后进行[首次设置](installation.md#首次设置)。
-
-**是否把 4 MB 的文件装到了 16 MB 的板上？** Nova 可以运行，但只能保留三种附加语言，而非全部。只有通过 USB 重新安装才能改变这一点：从网页进行的更新从不改变内存的划分方式。16 MB 的文件无法装入 4 MB 的板：esptool 会拒绝它。
+仅适用于全新的板，或充电桩不再响应的情况：请参阅 **[通过 USB 安装 Nova](install-usb.md)**，可使用浏览器，也可使用命令。

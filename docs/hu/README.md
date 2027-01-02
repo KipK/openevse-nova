@@ -21,6 +21,7 @@ Bárki a Wi-Fi-hálózatán elindíthatja vagy leállíthatja a töltést, és m
 ## Telepítés és beállítás
 
 - **[Váltás Novára az eredeti firmware-ből](switch-to-nova.md)**
+- [A Nova telepítése USB-n](install-usb.md): új panel, vagy olyan töltő, amely már nem válaszol
 - [Első beállítás, Wi-Fi és frissítések](installation.md)
 - [Maximális áramok, biztonsági ellenőrzések és kalibrálás](charger-settings.md) (telepítő)
 - [Villanyóra és otthoni automatizálás csatlakoztatása](home-meter.md)

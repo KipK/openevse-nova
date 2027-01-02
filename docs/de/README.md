@@ -21,6 +21,7 @@ Jede Person in Ihrem WLAN kann das Laden starten oder stoppen und den Zeitplan �
 ## Nova installieren und einrichten
 
 - **[Von der originalen Firmware zu Nova wechseln](switch-to-nova.md)**
+- [Nova per USB installieren](install-usb.md): neue Platine, oder eine Wallbox, die nicht mehr antwortet
 - [Erste Einrichtung, WLAN und Updates](installation.md)
 - [Maximale Ströme, Sicherheitsprüfungen und Kalibrierung](charger-settings.md) (Installateur)
 - [Ihren Stromzähler und Ihre Hausautomatisierung verbinden](home-meter.md)

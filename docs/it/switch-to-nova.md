@@ -99,34 +99,4 @@ Il firmware originale ha proprie protezioni e limiti: controlla la corrente mass
 
 ## Installa Nova via USB
 
-Utile solo per una scheda nuova, oppure se la wallbox non risponde più.
-
-> **Pericolo: tensione di rete.** La scheda Wi-Fi è dentro la wallbox. Un elettricista qualificato deve spegnere l’interruttore e poi estrarre la scheda **prima** che venga collegata a un computer.
-
-Ti servono un adattatore USB-seriale a **3,3 V** e il programma [esptool](https://github.com/espressif/esptool).
-
-**1. Scopri quale scheda hai.** Ha 4 MB oppure 16 MB di memoria:
-
-```bash
-esptool flash_id
-```
-
-Guarda la riga **Detected flash size**.
-
-**2. Prendi il file corrispondente** nella [pagina delle release di Nova](https://github.com/KipK/openevse-nova/releases):
-
-| Detected flash size | File il cui nome finisce con |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Installalo.** Sostituisci il nome del file con il tuo:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**Tutto ciò che è sulla scheda viene cancellato**, impostazioni comprese. Rimetti la scheda al suo posto, riaccendi l’alimentazione, poi fai la [prima configurazione](installation.md#prima-configurazione).
-
-**Hai messo il file da 4 MB su una scheda da 16 MB?** Nova funziona, ma tiene tre lingue aggiunte invece di tutte. Solo una nuova installazione via USB lo cambia: un aggiornamento dalla pagina non cambia mai come viene divisa la memoria. Il file da 16 MB non entra su una scheda da 4 MB: esptool lo rifiuta.
+Utile solo per una scheda nuova, oppure se la wallbox non risponde più: consulta **[Installa Nova via USB](install-usb.md)**, dal browser o con i comandi.

@@ -21,6 +21,7 @@ Wi-Fi에 연결된 누구나 충전을 시작하거나 멈추고 예약을 바�
 ## Nova 설치와 설정
 
 - **[원래 펌웨어에서 Nova로 전환하기](switch-to-nova.md)**
+- [USB로 Nova 설치하기](install-usb.md): 새 보드, 또는 응답하지 않는 충전기
 - [첫 설정, Wi-Fi와 업데이트](installation.md)
 - [최대 전류, 안전 검사와 보정](charger-settings.md) (설치자용)
 - [전기 계량기와 홈 자동화 연결하기](home-meter.md)

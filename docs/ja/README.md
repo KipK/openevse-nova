@@ -21,6 +21,7 @@ Wi-Fi に接続している人は誰でも、充電の開始や停止、スケ�
 ## Nova のインストールと設定
 
 - **[オリジナルのファームウェアから Nova に切り替える](switch-to-nova.md)**
+- [USB で Nova をインストールする](install-usb.md)：新しい基板、または応答しなくなった充電器
 - [初回設定、Wi-Fi、アップデート](installation.md)
 - [最大電流、安全確認、電流の校正](charger-settings.md)（設置者向け）
 - [電力メーターとホームオートメーションを接続する](home-meter.md)

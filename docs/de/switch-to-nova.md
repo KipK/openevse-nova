@@ -99,34 +99,4 @@ Die ursprüngliche Firmware hat eigene Schutzfunktionen und Grenzen: Prüfen Sie
 
 ## Nova per USB installieren
 
-Nur nötig bei einer neuen Platine oder wenn die Wallbox nicht mehr antwortet.
-
-> **Gefahr: Netzspannung.** Die WLAN-Platine sitzt im Inneren der Wallbox. Eine Elektrofachkraft muss den Sicherungsautomaten ausschalten und dann die Platine herausnehmen, **bevor** sie an einen Computer angeschlossen wird.
-
-Sie brauchen einen USB-zu-Seriell-Adapter mit **3,3 V** und das Programm [esptool](https://github.com/espressif/esptool).
-
-**1. Finden Sie heraus, welche Platine Sie haben.** Sie hat 4 MB oder 16 MB Speicher:
-
-```bash
-esptool flash_id
-```
-
-Sehen Sie in die Zeile **Detected flash size** (erkannte Flash-Größe).
-
-**2. Nehmen Sie die passende Datei** von der [Releases-Seite von Nova](https://github.com/KipK/openevse-nova/releases):
-
-| Erkannte Flash-Größe | Datei, deren Name endet mit |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Installieren Sie die Datei.** Ersetzen Sie den Dateinamen durch Ihren:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**Alles auf der Platine wird gelöscht**, auch die Einstellungen. Setzen Sie die Platine wieder ein, schalten Sie den Strom ein und führen Sie dann die [Erste Einrichtung](installation.md#erste-einrichtung) durch.
-
-**Haben Sie die 4-MB-Datei auf einer 16-MB-Platine installiert?** Nova funktioniert, behält aber drei zusätzliche Sprachen statt aller. Nur eine neue Installation per USB ändert das: Ein Update über die Seite ändert nie die Aufteilung des Speichers. Die 16-MB-Datei passt nicht auf eine 4-MB-Platine: esptool lehnt sie ab.
+Nur nötig für eine neue Platine oder wenn die Wallbox nicht mehr antwortet: siehe **[Nova per USB installieren](install-usb.md)**, über den Browser oder mit Befehlen.

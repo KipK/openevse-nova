@@ -21,6 +21,7 @@ Kdokoli na vaší Wi-Fi může nabíjení spustit nebo zastavit a změnit plán.
 ## Instalace a nastavení Novy
 
 - **[Přechod na Novu z původního firmware](switch-to-nova.md)**
+- [Instalace Novy přes USB](install-usb.md): nová deska, nebo nabíjecí stanice, která už neodpovídá
 - [První nastavení, Wi-Fi a aktualizace](installation.md)
 - [Maximální proudy, bezpečnostní kontroly a kalibrace](charger-settings.md) (instalatér)
 - [Připojte elektroměr a domácí automatizaci](home-meter.md)

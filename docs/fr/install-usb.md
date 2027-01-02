@@ -14,7 +14,7 @@ Cette page concerne la carte **OpenEVSE WiFi V1** : sans écran couleur ni prise
 |---|---|---|
 | Pour | Une carte neuve, un autre firmware, une carte qui ne démarre pas | Une carte qui a déjà Nova |
 | Vos réglages | **Tous effacés**, Wi-Fi compris | Gardés |
-| Fichier à prendre | Finit par `usb-4mb.bin` ou `usb-16mb.bin` | **Sans** `usb` dans son nom |
+| Fichier à prendre | Finit par `usb-4mb.bin` ou `usb-16mb.bin` | Celui sans `usb` dans son nom |
 
 Dans le doute, essayez d’abord la mise à jour : elle n’efface aucun réglage. Si Nova ne démarre toujours pas, faites une nouvelle installation.
 

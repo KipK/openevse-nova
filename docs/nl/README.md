@@ -21,6 +21,7 @@ Iedereen op je Wi-Fi kan het laden starten of stoppen en de planning wijzigen. V
 ## Nova installeren en instellen
 
 - **[Overstappen naar Nova vanaf de originele firmware](switch-to-nova.md)**
+- [Nova installeren via USB](install-usb.md): nieuw board, of een laadpaal die niet meer reageert
 - [Eerste installatie, Wi-Fi en updates](installation.md)
 - [Maximale stromen, veiligheidscontroles en kalibratie](charger-settings.md) (installateur)
 - [Je elektriciteitsmeter en domotica aansluiten](home-meter.md)

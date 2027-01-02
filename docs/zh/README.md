@@ -21,6 +21,7 @@
 ## 安装和设置 Nova
 
 - **[从原始固件切换到 Nova](switch-to-nova.md)**
+- [通过 USB 安装 Nova](install-usb.md)：全新的板，或不再响应的充电桩
 - [首次设置、Wi-Fi 和更新](installation.md)
 - [最大电流、安全检查和校准](charger-settings.md)（安装人员）
 - [连接电表和家庭自动化](home-meter.md)

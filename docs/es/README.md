@@ -21,6 +21,7 @@ Cualquiera de tu Wi-Fi puede iniciar o parar la carga y cambiar la programación
 ## Instalar y configurar Nova
 
 - **[Cambiar a Nova desde el firmware original](switch-to-nova.md)**
+- [Instalar Nova por USB](install-usb.md): placa nueva, o cargador que ya no responde
 - [Primera configuración, Wi-Fi y actualizaciones](installation.md)
 - [Intensidades máximas, comprobaciones de seguridad y calibrado](charger-settings.md) (instalador)
 - [Conectar tu contador de electricidad y tu domótica](home-meter.md)

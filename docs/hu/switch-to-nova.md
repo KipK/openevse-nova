@@ -99,34 +99,4 @@ Az eredeti firmware-nek saját védelmei és korlátai vannak: töltés előtt e
 
 ## A Nova telepítése USB-n
 
-Csak új panelnél hasznos, vagy ha a töltő már nem válaszol.
-
-> **Veszély: hálózati feszültség.** A Wi-Fi-panel a töltőn belül van. Egy képzett villanyszerelőnek ki kell kapcsolnia a megszakítót, majd ki kell vennie a panelt, **mielőtt** azt számítógéphez csatlakoztatnák.
-
-Szükséges egy **3,3 V**-os USB–soros adapter és az [esptool](https://github.com/espressif/esptool) program.
-
-**1. Állapítsa meg, milyen panelje van.** 4 MB vagy 16 MB memóriája van:
-
-```bash
-esptool flash_id
-```
-
-Nézze meg a **Detected flash size** sort.
-
-**2. Vegye a megfelelő fájlt** a [Nova kiadási oldalán](https://github.com/KipK/openevse-nova/releases):
-
-| Detected flash size | Fájl, amelynek neve ezzel végződik |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Telepítse.** A fájlnevet cserélje le a sajátjára:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**A panelen minden törlődik**, a beállításokkal együtt. Tegye vissza a panelt, kapcsolja be az áramot, majd végezze el az [első beállítást](installation.md#első-beállítás).
-
-**4 MB-os fájlt tett 16 MB-os panelre?** A Nova működik, de három hozzáadott nyelvet tart meg az összes helyett. Ezen csak egy új USB-s telepítés változtat: az oldalról végzett frissítés soha nem változtatja meg a memória felosztását. A 16 MB-os fájl nem fér el 4 MB-os panelen: az esptool visszautasítja.
+Csak új panel esetén hasznos, vagy ha a töltő már nem válaszol: lásd **[A Nova telepítése USB-n](install-usb.md)**, böngészőből vagy parancsokkal.

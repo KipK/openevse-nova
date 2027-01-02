@@ -99,34 +99,4 @@ El firmware original tiene sus propias protecciones y límites: comprueba la int
 
 ## Instalar Nova por USB
 
-Solo es útil para una placa nueva, o si el cargador ya no responde.
-
-> **Peligro: tensión de red.** La placa Wi-Fi está dentro del cargador. Un electricista cualificado debe apagar primero el interruptor automático y después sacar la placa, **antes** de que se conecte a un ordenador.
-
-Necesitas un adaptador USB a serie de **3,3 V** y el programa [esptool](https://github.com/espressif/esptool).
-
-**1. Averigua qué placa tienes.** Tiene 4 MB o 16 MB de memoria:
-
-```bash
-esptool flash_id
-```
-
-Mira la línea **Detected flash size**.
-
-**2. Toma el archivo correspondiente** en la [página de versiones de Nova](https://github.com/KipK/openevse-nova/releases):
-
-| Detected flash size (memoria detectada) | Archivo cuyo nombre termina en |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Instálalo.** Sustituye el nombre del archivo por el tuyo:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**Se borra todo lo que hay en la placa**, incluidos los ajustes. Vuelve a colocar la placa, enciende la corriente y haz la [primera configuración](installation.md#primera-configuración).
-
-**¿Pusiste el archivo de 4 MB en una placa de 16 MB?** Nova funciona, pero conserva tres idiomas añadidos en lugar de todos. Solo una instalación nueva por USB cambia eso: una actualización desde la página nunca cambia cómo se reparte la memoria. El archivo de 16 MB no cabe en una placa de 4 MB: esptool lo rechaza.
+Solo es útil para una placa nueva, o si el cargador ya no responde: consulta **[Instalar Nova por USB](install-usb.md)**, desde tu navegador o con comandos.

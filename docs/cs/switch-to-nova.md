@@ -99,34 +99,4 @@ Původní firmware má vlastní ochrany a limity: před nabíjením zkontrolujte
 
 ## Instalace Novy přes USB
 
-Hodí se jen pro novou desku, nebo když nabíjecí stanice přestane odpovídat.
-
-> **Nebezpečí: síťové napětí.** Wi-Fi deska je uvnitř nabíjecí stanice. Kvalifikovaný elektrikář musí vypnout jistič a potom desku vyjmout, a to **dříve**, než se připojí k počítači.
-
-Potřebujete převodník USB na sériový port **3,3 V** a program [esptool](https://github.com/espressif/esptool).
-
-**1. Zjistěte, jakou desku máte.** Má 4 MB nebo 16 MB paměti:
-
-```bash
-esptool flash_id
-```
-
-Podívejte se na řádek **Detected flash size**.
-
-**2. Vezměte odpovídající soubor** na [stránce Releases Novy](https://github.com/KipK/openevse-nova/releases):
-
-| Detected flash size | Soubor, jehož název končí na |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Nainstalujte ho.** Název souboru nahraďte vaším:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**Na desce se smaže všechno**, včetně nastavení. Desku vraťte zpět, zapněte napájení a potom proveďte [první nastavení](installation.md#první-nastavení).
-
-**Nahráli jste soubor pro 4 MB na desku se 16 MB?** Nova funguje, ale drží tři přidané jazyky místo všech. Změnit to může jen nová instalace přes USB: aktualizace přes stránku nabíjecí stanice rozdělení paměti nikdy nemění. Soubor pro 16 MB se na desku se 4 MB nevejde: esptool ho odmítne.
+Hodí se jen pro novou desku, nebo když nabíjecí stanice přestane odpovídat: viz **[Instalace Novy přes USB](install-usb.md)**, z prohlížeče, nebo s příkazy.

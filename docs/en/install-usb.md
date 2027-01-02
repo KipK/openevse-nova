@@ -14,7 +14,7 @@ This page is for the **OpenEVSE WiFi V1** board: no colour screen and no network
 |---|---|---|
 | For | A new board, another firmware, a board that is not starting | A board that already has Nova |
 | Your settings | **All erased**, Wi-Fi included | Kept |
-| File to take | Ends with `usb-4mb.bin` or `usb-16mb.bin` | **No** `usb` in its name |
+| File to take | Ends with `usb-4mb.bin` or `usb-16mb.bin` | The one without `usb` in its name |
 
 If you are not sure, try the update first: it erases no settings. If Nova still doesn't start, do a new installation.
 
