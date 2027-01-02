@@ -332,6 +332,29 @@ def test_scenario_french_then_the_controllers_text_across_restarts_of_nova(unit)
     assert _kinds(_sent(unit, offset)) == ["F0 1"], _sent(unit, offset)
 
 
+def test_scenario_german_and_spanish_without_a_pack(unit):
+    """`controller-display` "No Internet" (change `m6-language-packs`, task 9.4): no language is kept, and the display is
+    in the one chosen within 3000 ms: a charge and a pause, in German then in Spanish."""
+    assert api(unit, "GET", "/api/v1/info")[1]["languages"] == []
+    offset = len(emu_log(unit))
+    stored = _choose(unit, "de")
+    _shown(unit, offset, r"Laedt +\d+,\d A", TEAL)
+    assert _written_ms(unit, offset, r"Laedt +\d+,\d A") - stored <= SHOWN_MS
+    offset = len(emu_log(unit))
+    _command(unit, PAUSE, {})
+    german = _shown(unit, offset, "Pausiert", VIOLET)["lines"]
+    offset = len(emu_log(unit))
+    stored = _choose(unit, "es")
+    spanish = _shown(unit, offset, "En pausa", VIOLET)["lines"]
+    assert _written_ms(unit, offset, "En pausa") - stored <= SHOWN_MS
+    offset = _resume(unit)
+    wait_kind(unit, "charging", CHARGE_WAIT_S, "the resumed charge")
+    print(f"German: {german}; Spanish: {spanish}, then {_shown(unit, offset, r'Cargando +\d+,\d A', TEAL)['lines']}")
+    offset = len(emu_log(unit))
+    _choose(unit, "controller")  # as the next test expects it
+    _shown(unit, offset, writer="controller")
+
+
 def test_scenario_a_refused_text_is_tried_every_ten_seconds(unit):
     """Design D3: a relay that refuses `$FP`. A retry every 10 s, the link stays up and the charge is driven as before;
     once accepted, both lines appear."""

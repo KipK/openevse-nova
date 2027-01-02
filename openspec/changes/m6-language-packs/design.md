@@ -106,6 +106,8 @@ With the access point up it does not fit (L17): 503 `busy`. That is why nothing 
 
 **Time.** 30 s from the token, looked at before each range and before each flash call, until the description of the new pack is written (the few calls left then go to their end, D2): a flash call under way ends. So MQTT is away 30 s at most plus its reconnection, which starts within 2000 ms. An update is refused for 10 s more at worst, the time of the name.
 
+**Measured in the emulator, 2027-01-02** (6.2; esp32s3, L2 only, chain with a vehicle). Overrun signal and Off over MQTT while a language is asked for in a loop during a charge (about 90 refusals): 6 A after 10.3 s for a delay of 10 s, `$FS` after 185 ms, no session ended. A charge that starts during a download: MQTT connects within 11 ms of the refusal. A silent site ends after 10.7 s with `timeout`, the limit of the connection's step, well inside the 30 s. A name that is not found: `dns`, the session stays.
+
 *Rejected*: a 13th slot, so that a clear session stays: 352 B of static RAM that the unit no longer has (L14), and nothing gained with an encrypted session.
 
 ### D5. After an update
@@ -179,6 +181,27 @@ The probe takes 16 B of static RAM. `MAIN_BYTES` is unchanged: the screen words 
 | Main stack, 32,768 B at least, `MAIN_BYTES` unchanged | 32,912 | 32,832 | 85,208 |
 | Read in the emulator, site under RSA (two signatures, not three) | | | language 18,960, 24,272 before; update 20,632, 23,056 before; 21,296 at most with event streams and an Off |
 
+**Off and memory, 2027-01-02** (6.2; esp32s3 emulator, without MQTT, during a charge; `test_languages_off.py`).
+
+| Off, from before the command to the stored record | Two cores | One core |
+|---|---:|---:|
+| By the store that collects, at the first range | 708 ms | 681 ms |
+| At the middle range, at the last one | 71, 86 ms | 84 ms (last) |
+| Four slow readers, two event streams and a download at once | at most 966 ms (stamped up to 1 s early) | not run |
+| RAPI gap, worst | 1,035 ms | 1,025 ms |
+
+All under the 2000 ms of the spec, which is kept: the board's collecting store alone is 852 to 884 ms (8.2). The seven connections of the station are all taken in the last case: an Off over HTTP is refused at connect until one is free, 5.2 s here, as for any request; the 2000 ms count from when the charger receives it.
+
+| Heap of that case, in bytes | |
+|---|---:|
+| esp32s3: free with two event streams, at rest | 74,868 |
+| esp32s3: lowest, everything at once (two runs) | 36,188 to 38,236 |
+| Taken, at most | 38,680 |
+| **Classic board, calculated**: 93,180 (L15) less that | **54,500** |
+| Main stack, of 85,144 | 20,632 |
+
+The calculated figure is 3,000 B under `HEAP_RESERVE_BYTES`: the reserve is counted when a download is admitted, and readers that come later are not refused. It is 21,700 B over the HTTP floor. No store collected at that low point. To be looked at on the board (8.2). On the emulated esp32s3, which has less free heap than the classic board, two event streams alone leave 74,868 to 80,352 B for 73,624 B needed plus the request: a language asked for then is at times refused `busy`, MQTT staying.
+
 ### D8. Translations
 
 The files are translated from the English and the French texts, then read again by a second pass that sees the screen. Corrections by users come as GitHub issues. `web-ui/scripts/locales.mjs` checks each file: known keys only, the same `{placeholders}`, every plural form of the language, no HTML, and for `lcd.*` plain ASCII within the columns.
@@ -243,6 +266,10 @@ The choice stays apart from the page's: the screen is one for the house, the pag
 Measured on 2027-01-01: `main` 1,562,912 B; the branch with the page and the screen words 1,556,672 B, 1,555,184 B with one text per language (D11); with the probe of 3.1 (4,448 B: routes, refusals, one flash call) **1,559,632 B, 13,232 B left**.
 
 **With 3.2 to 3.4, same day: 1,582,112 B, 9,248 B over the limit of that time** (1,581,584 B with the stack corrected, D7, and the remarks of the reviews). The firmware of the group takes 26,928 B with the probe, not 6,000 to 9,000. No part stands out: the route with its download 9,800 B, the connection shared with the update about what it was, the place and the read at the start 2,900 B, the admission and the checks 2,400 B, the rest in small pieces. **Owner, 2027-01-01: the limit goes up**, and the charger downloads the languages itself. It becomes 1,671,168 B, 85 % of the 1,966,080 B slot: 89,584 B left for `m6-mqtt-tls` and what follows. The limit is ours, the slot is the hard one. The browser as the way in stays for a charger without Internet, after the first beta (D10). The price is the time of an update, about 1 % longer.
+
+**Merged tree, 2027-01-02: 1,581,984 B, 89,184 B left** under 1,671,168 B (`tools/check.sh`, every job passes).
+
+On the 4 MB dev board, 2027-01-02, by commands, without a controller, MQTT or a browser: `43f4423` installed from the site (95.6 s), then French, Spanish and Japanese downloaded in 1.9, 2.0 and 2.1 s, served byte for byte as on the site in 0.15 s, a fourth one refused (`languages_full`), all three removed. 8.1 and 8.2 stay with the owner.
 
 So the French texts were to pay for the whole change, and no more: the room stays what it was. `m6-mqtt-tls` takes its page texts (1,575 B) and its code from there.
 
