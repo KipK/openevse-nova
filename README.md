@@ -128,7 +128,7 @@ to the original firmware from your browser.
 
 Your charger needs the standard OpenEVSE Wi-Fi board and a controller in version 8.2.3 or later.
 
-**[Switch to Nova](docs/en/switch-to-nova.md)** shows how to check your charger, install Nova and go back.
+**[Switch to Nova](docs/en/switch-to-nova.md)** shows how to check your charger, install Nova and go back. For a new board, or a charger that no longer answers, [install it by USB](docs/en/install-usb.md).
 Only install files from a trusted source: Nova checks that a file is sound, not who published it.
 
 <details>

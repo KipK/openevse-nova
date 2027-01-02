@@ -21,6 +21,7 @@ Anyone on your Wi-Fi can start or stop charging and change the schedule. To star
 ## Install and set up Nova
 
 - **[Switch to Nova from the original firmware](switch-to-nova.md)**
+- [Install Nova by USB](install-usb.md): new board, or a charger that no longer answers
 - [First setup, Wi-Fi and updates](installation.md)
 - [Maximum currents, safety checks and calibration](charger-settings.md) (installer)
 - [Connect your electricity meter and home automation](home-meter.md)

@@ -99,34 +99,4 @@ The original firmware has its own protections and limits: check the maximum curr
 
 ## Install Nova by USB
 
-Only useful for a new board, or if the charger no longer answers.
-
-> **Danger: mains voltage.** The Wi-Fi board is inside the charger. A qualified electrician must switch off the breaker, then take the board out **before** it is connected to a computer.
-
-You need a **3.3 V** USB-to-serial adapter and the [esptool](https://github.com/espressif/esptool) program.
-
-**1. Find out which board you have.** It has 4 MB or 16 MB of memory:
-
-```bash
-esptool flash_id
-```
-
-Look at the line **Detected flash size**.
-
-**2. Take the matching file** on the [Nova releases page](https://github.com/KipK/openevse-nova/releases):
-
-| Detected flash size | File whose name ends with |
-|---|---|
-| **4MB** | `usb-4mb.bin` |
-| **16MB** | `usb-16mb.bin` |
-
-**3. Install it.** Replace the file name with yours:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
-```
-
-**Everything on the board is erased**, settings included. Put the board back, switch the power on, then do the [first setup](installation.md#first-setup).
-
-**Did you put the 4 MB file on a 16 MB board?** Nova works, but keeps three added languages instead of all of them. Only a new installation by USB changes that: an update from the page never changes how the memory is divided. The 16 MB file does not fit on a 4 MB board: esptool refuses it.
+Only useful for a new board, or if the charger no longer answers: see **[Install Nova by USB](install-usb.md)**, from your browser or with commands.
