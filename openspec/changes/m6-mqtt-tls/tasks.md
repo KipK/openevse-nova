@@ -41,11 +41,11 @@ After `m6-ap-memory` and `m6-tls-client`. Same branch. Until 3.2 is done, `tls` 
 - [x] 5.1 [L1] From the prototype on the branch `m6-ui-proto` (`19d40c68`), made smaller: no fingerprint, no warning of its own, no reading of DER lengths. Switch, port, certificate file, errors, in English and French. Check: `npm run check`, `npm test`, Chromium at 320 px, `tools/ui-size.sh origin/main`, and room left for the help of 5.2 Note 2027-01-01: written (switch, port, password asked, certificate file, errors; the other nine languages lack 13 texts). +941 B gzip against the page of `m6-language-packs`, 10,548 B left; Chromium at 320 px in French passes. The help of 5.2 costs the image nothing. Note 2027-01-02: two reviews closed and `origin/main` (676bea61) merged; the nine other languages completed; 124,312 B in all, 10,344 B left.
 - [x] 5.2 Help and guides in both languages: where to find the certificate, the authority rather than the broker's own, P-256, P-384 or RSA, the name of the broker, short chains, what an open MQTT page allows. Check: help tests; the commands of the guide make a certificate that Nova accepts Note 2027-01-01: help and guides written in English and French. The two openssl commands of `home-meter.md` were run (OpenSSL 3.5) and their authority, and their broker certificate as an exact match, accepted by `tls-client` against `openssl s_server`, by address and by name (throwaway test). The Mosquitto add-on steps come from its documentation, not tried.
 - [x] 5.3 `api/mqtt.md` and `firmware/esp32/README.md`. Check: read again. Done 2027-01-02
-- [ ] 5.4 `tools/check.sh` on the merged tree. Check: every job passes
+- [x] 5.4 `tools/check.sh` on the merged tree. Check: every job passes. Done 2027-01-02: every job passes, `release esp32` 1,589,120 B, 82,048 B under the limit
 
 ## 6. Hardware, owner
 
-- [ ] 6.1 [L3] Dev board on a TLS broker for 24 h, with load shedding readings. Check: no session lost without a cause, free heap at least 73,728 B, main stack at most 24,576 B, result noted here
+- [ ] 6.1 [L3] Dev board on a TLS broker for 24 h, with load shedding readings. Check: no session lost without a cause, free heap at least 73,728 B, main stack at most 24,576 B, result noted here. First readings, 2027-01-02, 4 MB dev board, by an agent (`test esp32`, `06b4d1b4`): 84,452 B free with two event streams, main stack 20,616 B, no session lost in 10 minutes with a reading a second; the rest in D7. Left: the 24 h, and load shedding with the readings
 - [ ] 6.2 [L3] Test charger on the owner's Home Assistant, if its broker offers TLS; nothing is changed there without their agreement. Check: result noted here
 
 ## 7. End

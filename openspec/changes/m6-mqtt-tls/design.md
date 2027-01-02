@@ -160,6 +160,20 @@ Stack, with today's frames of the MQTT task (144 + 240 + 3,344) and those of `m6
 
 `test esp32`: 19,920 and 21,664 B. The deepest path of an open session is about 12,800 B. Interrupt frames are not counted.
 
+**On the 4 MB dev board, by an agent** (2027-01-02, `test esp32` of `06b4d1b4`, one core, Mosquitto on the local network, chains of three signatures, simulated controller):
+
+| | P-256 | P-384 | Bound |
+|---|---:|---:|---:|
+| `connecting` to `connected`, 12 and 5 times | 774 to 821 ms | 1,512 to 1,560 ms | |
+| Core 0 in one go, at worst | 314 ms | 887 ms, 908 with the Offs | 1,200 |
+| RAPI gap, at worst | 1,059 ms | 1,057 ms | 2,000 |
+| Main stack used | 20,496 B | 20,616 B with the Offs | 24,576 |
+
+- Free heap: 107,952 B with MQTT off. Encrypted session connected: 91,376 B with one event stream, **84,452 B with two** (73,728 at least), 77,528 B with three, 6,924 B each. While the unit waits for the broker's answer in the handshake, 2,100 B less. More than calculated above (78,044 B with two).
+- Ten minutes with a reading a second: 600 sent, none missing in the 60 looks, no session lost, RAPI gap 1,062 ms.
+- A language (French, 19,785 B) in 2.2 s: session ended at once, pack kept, session back 1.7 s after the download. RAPI gap 1,056 ms, stack unchanged. From a fresh start the lowest heap noted, 82,964 B, did not move; it is only noted at some points, so this is no proof of the lowest.
+- The Offs are in `m6-tls-client` 4.1.
+
 **Small records are asked for** (C9; coordinator, 2027-01-01): in 3.2, the MQTT connection asks the broker for records of 4,096 B at most, through the library's setting. No burst can then pass the 6,144 B buffer. The price: a broker that obeys splits a certificate message above about 4,080 B, which is refused, instead of 6,100 B. Two certificates with RSA keys take about 3,000 B, and the guide says to keep the chain short (5.2).
 
 ## Failure modes
