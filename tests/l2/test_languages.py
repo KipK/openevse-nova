@@ -5,8 +5,11 @@ reset, a charge. The site is that of `download_support`, the unit that of `test_
 with MQTT connected; the charge has a unit of its own on the chain of `test_reset.chain_unit`.
 
 The tests run in order on one unit, and each leaves what the next one starts from: 10 additions at most are admitted
-between two restarts. L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_MQTT=1 and NOVA_L2_SNTP=1; the charge needs
-NOVA_L2_CONTROL=1 and NOVA_L2_AUGMENT=1 too. Logs in `artifacts/languages/`.
+between two restarts. One update, to image B of test_ota.py. The last three are on a unit of their own, on the chain
+with a vehicle. What a host test proves (`api::languages`, `nvs-map` packs) is not tried again here.
+
+L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_MQTT=1 and NOVA_L2_SNTP=1; the charge needs NOVA_L2_CONTROL=1
+and NOVA_L2_AUGMENT=1 too. Logs in `artifacts/languages/`.
 """
 import contextlib
 import gzip
@@ -23,20 +26,23 @@ import pytest
 
 from download_support import (OPENS, RANGE, RUNS, SNTP_PORT, UpdateSite, after_mqtt, download_unit, failed, free_heap,
                               given_back, times, use_site)
-from mqtt_support import STACK_BOUND, Broker, main_stack_high_water, nvs_args, wait_state
+from mqtt_support import (BASE, CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, readings_of, settings,
+                          wait_state)
 from nvs_support import SECTOR
 from ota_chain import (ARTIFACTS, BANNER, ChainEmu, after_last_banner, banners, post_json, sim_post, state_doc, stats, uptime_ms,
-                       wait_confirmed, wait_log, wait_status)
+                       wait_confirmed, wait_confirmed_boot, wait_log, wait_status)
+from shedding_support import SIGNAL, Pace, Plant, Pub, Relay, put_shedding
 from sntp_server import SntpServer
 from test_http import STATION, http_request, wait_until
 from test_network import CUSTOM_AP_PSK
-from test_ota import _auth, _image, _log
+from test_ota import _auth, _image, _log, _login, curl_upload
 from test_reset import CONFIRMED, FRESH, RESET, chain_unit
 from tls_support import GATEWAY
 
 pytestmark = RUNS
 WORKDIR = ARTIFACTS / "languages"
 PATH = "/api/v1/languages/"
+DATA, DATA_LEN = 0x3D0000, 0x20000  # the data partition of `partitions/min_spiffs.csv`
 
 
 def pack(seed: int, size: int) -> bytes:
@@ -62,7 +68,15 @@ def image_a():
 def unit():
     # With this password the station of the emulator does not join the unit's own access point.
     with download_unit(image_a(), WORKDIR, secrets={"ap_psk": CUSTOM_AP_PSK}) as emu:
+        emu.beside_packs = beside_packs(emu)  # the history and the certificate, before any language
         yield emu
+
+
+def beside_packs(emu) -> bytes:
+    """The data partition but for the sectors of the packs, 2 to 29: the history in 0 and 1, the broker's certificate
+    in 30."""
+    data = emu.read_region(DATA, DATA_LEN, WORKDIR / "data.bin")
+    return data[:2 * SECTOR] + data[30 * SECTOR:]
 
 
 @contextlib.contextmanager
@@ -335,39 +349,267 @@ def test_scenario_restart_during_a_download(unit, site):
     has(unit, "es")
 
 
+def _erases_of_others(emu) -> int:
+    return info(emu)["flash_erases"]["other"]
+
+
+def test_scenario_answers_that_end_a_download(unit, site):
+    """A pack that is not published, one of 28,609 B, one that is not gzip, a site that stops answering: 502 with the
+    reason, nothing erased, nothing changed, and the heap and MQTT are back. The silent one ends within the 30 s."""
+    def silent(tls, first, last, image):
+        time.sleep(35)
+        return False
+
+    good = site.answer
+    for reason, images, answer in (("not_published", {}, good),
+                                   ("http", {"de": b"\x1f\x8b" + bytes(28_607)}, good),
+                                   ("http", {"de": b"{}" * 5000}, good),
+                                   ("timeout", PACKS, silent)):
+        free, erases, mark = free_heap(unit), _erases_of_others(unit), len(_log(unit))
+        site.images, site.answer = images, answer
+        failed(ask(unit, "PUT", "de"), 502, "download_failed", reason)
+        assert kept(unit) == ["es", "fr"] and _erases_of_others(unit) == erases
+        given_back(unit, free)
+        if reason == "timeout":
+            text = _log(unit)[mark:]
+            took = times(text, r"language refused \(502")[0] - times(text, "mqtt: yielded$")[0]
+            print(f"silent site: refused {took} ms after the end of MQTT's session")
+            assert took <= 31_000
+
+
+def test_scenario_client_gone_and_an_update_asked_meanwhile(unit, site):
+    """The browser is closed during the download: it goes on and the language is listed. An update asked meanwhile is
+    refused `busy`."""
+    free, site.range_s, mark = free_heap(unit), 1, len(_log(unit))
+    with socket.create_connection(("127.0.0.1", unit.port), timeout=60) as client:
+        client.sendall(f"PUT {PATH}de HTTP/1.1\r\nHost: {STATION}\r\nContent-Length: 0\r\n\r\n".encode())
+        wait_until(lambda: site.ranges, timeout_s=30, step_s=0.05, what="the first range")
+        status, _, doc = post_json(unit, "/api/v1/installer/firmware/download", {"version": "v1.2.0"},
+                                   headers=_auth(unit))
+        assert (status, doc["error"]["code"]) == (503, "busy"), doc
+    wait_log(unit, re.compile("language: de stored"), mark, timeout_s=40)
+    assert kept(unit) == ["de", "es", "fr"]
+    has(unit, "de")
+    given_back(unit, free)
+
+
+def test_scenario_fourth_language_and_ten_in_an_hour(unit, site):
+    """A fourth language is refused without a connection, and does not count. Failed downloads do: after five of them
+    here, ten since the start, the next one is `too_soon`, with nothing opened and MQTT left connected."""
+    failed(ask(unit, "PUT", "it"), 409, "languages_full")
+    assert not site.connections and kept(unit) == ["de", "es", "fr"]
+    site.images = {}
+    for _ in range(5):  # after 4 answers above and the client that left
+        wait_state({"port": unit.port, "auth": {}}, "connected", 90)
+        failed(ask(unit, "PUT", "es"), 502, "download_failed", "not_published")
+    free, erases, opened, mark = free_heap(unit), _erases_of_others(unit), len(site.connections), len(_log(unit))
+    result = ask(unit, "PUT", "es")
+    failed(result, 409, "too_soon")
+    assert 3000 <= result["doc"]["error"]["retry_after_s"] <= 3600, result
+    assert len(site.connections) == opened == 5 and not times(_log(unit)[mark:], "mqtt: yielded$")
+    assert _erases_of_others(unit) == erases and kept(unit) == ["de", "es", "fr"]
+    given_back(unit, free)
+
+
+def test_scenario_update_keeps_the_languages(unit):
+    """An update from one image to the next, with three languages kept. A language asked for during it is refused. The
+    new image serves the packs with the version of the old one; the page's `PUT` fails without the site and changes
+    nothing, and with it brings the language to the new version, three being kept. The history and the certificate are
+    as they were before the first language."""
+    old, boots = info(unit)["build"], banners(unit)
+    etag = has(unit, "de")["ETag"]
+    result: dict = {}
+    body = _image("NOVA_L2_OTA_B", "nova-test-esp32s3-b.bin")
+    token = _login(unit)
+    upload = threading.Thread(target=lambda: result.update(
+        curl_upload(unit, body, WORKDIR, token=token, extra=("--limit-rate", "100k"))), daemon=True)
+    upload.start()
+    wait_until(lambda: (state_doc(unit)["firmware_update"] or {}).get("received_bytes"), timeout_s=60,
+               what="the update receiving")
+    failed(ask(unit, "PUT", "de"), 409, "update_in_progress")
+    upload.join(timeout=200)
+    assert result["status"] == 202, result
+    wait_confirmed_boot(unit, boots, "b")
+    build = info(unit)["build"]
+    wait_until(lambda: "languages" in info(unit), timeout_s=60, step_s=0.2, what="the packs read")
+    former = [{"code": code, "version": old} for code in ("de", "es", "fr")]
+    assert build != old and sorted(info(unit)["languages"], key=lambda one: one["code"]) == former
+    assert has(unit, "de")["ETag"] == etag
+    newer = pack(4, 22_000)
+    with packs_of(unit) as site, socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        real, site.port = site.port, closed.getsockname()[1]  # nothing listens there
+        use_site(unit, site)
+        failed(ask(unit, "PUT", "de"), 502, "download_failed", "tcp")
+        assert has(unit, "de")["ETag"] == etag
+        site.port, site.images = real, {"de": newer}
+        use_site(unit, site)
+        added(ask(unit, "PUT", "de"))
+    status, headers, got = read(unit, "de", known=etag)
+    assert (status, got) == (200, newer) and headers["ETag"] != etag
+    versions = {one["code"]: one["version"] for one in info(unit)["languages"]}
+    assert versions == {"de": build, "es": old, "fr": old}
+    assert ask(unit, "DELETE", "de")["status"] == 204
+    assert beside_packs(unit) == unit.beside_packs
+
+
 def test_scenario_factory_reset_during_a_download(unit, site):
     """The same; the settings are erased and the languages stay. The unit has no network after it: the console."""
     _stops(unit, site, RESET, CONFIRMED)
     assert FRESH in after_last_banner(unit)
 
 
-@pytest.mark.skipif(os.environ.get("NOVA_L2_CONTROL") != "1" or os.environ.get("NOVA_L2_AUGMENT") != "1",
-                    reason="NOVA_L2_CONTROL or NOVA_L2_AUGMENT not set")
-def test_scenario_charge_during_a_download():
-    """A charge that starts during the download ends it, and MQTT tries to connect within 2000 ms. While the charge
-    runs, a language is refused without a cut of MQTT."""
+def test_scenario_name_not_found_keeps_mqtt():
+    """The name of the site is not found: 502 `dns`, and MQTT never left. A unit of its own, whose resolver does not
+    answer (as in test_download_site.py)."""
+    if os.environ.get("NOVA_L2_TLS_STALL") != "1":
+        pytest.skip("NOVA_L2_TLS_STALL not set: needs unprivileged user namespaces, which CI's runners refuse")
+    workdir = WORKDIR / "no-name"
+    workdir.mkdir(parents=True, exist_ok=True)
+    resolvers = workdir / "resolv.conf"
+    resolvers.write_text("nameserver 192.0.2.1\n")
+    there = ("unshare", "-Urm", "sh", "-c", 'mount --bind "$0" /etc/resolv.conf && exec "$@"', str(resolvers))
+    with download_unit(image_a(), workdir, prefix=there) as unit:
+        wait_until(lambda: state_doc(unit)["clock"]["state"] == "synced", timeout_s=90, what="the time known")
+        wait_confirmed(unit)
+        wait_until(lambda: "languages" in info(unit), timeout_s=30, what="the packs read")
+        free, sessions, mark = free_heap(unit), len(unit.broker.connections()), len(_log(unit))
+        failed(ask(unit, "PUT", "fr"), 502, "download_failed", "dns")
+        assert not times(_log(unit)[mark:], "mqtt: yielded$") and len(unit.broker.connections()) == sessions
+        given_back(unit, free)
+
+
+vehicle = pytest.mark.skipif(any(os.environ.get(name) != "1" for name in ("NOVA_L2_CONTROL", "NOVA_L2_AUGMENT")),
+                             reason="NOVA_L2_CONTROL or NOVA_L2_AUGMENT not set")
+
+
+@pytest.fixture(scope="module")
+def charger():
+    """One unit on the full chain with MQTT, its commands accepted: the three tests below, in order."""
     WORKDIR.mkdir(parents=True, exist_ok=True)
-    with Broker() as broker, SntpServer(SNTP_PORT, ["good"]):
+    with Broker(config_extra="log_type subscribe") as broker, SntpServer(SNTP_PORT, ["good"]):
         mqtt, secrets = nvs_args(broker)
         with chain_unit(image_a(), WORKDIR / "charge", emu_timeout="900s", secrets=secrets or None,
-                        nvs_args=("--sntp-server", GATEWAY, *mqtt)) as raw:
-            emu = ChainEmu(raw)
-            with packs_of(emu) as site:
-                sim_post(emu, "/api/ev/stop_charge")
-                wait_status(emu, ("connected",), "the vehicle connected, not charging")
-                wait_state(raw, "connected", 90)
-                mark, site.range_s = len(_log(emu)), 2
-                thread, results = in_thread(lambda: ask(emu, "PUT", "fr"))
-                wait_until(lambda: site.ranges, timeout_s=30, step_s=0.05, what="the first range")
-                sim_post(emu, "/api/ev/request_charge")
-                thread.join(timeout=40)
-                failed(results[0], 409, "charge_in_progress")
-                assert state_doc(emu)["status"]["kind"] == "charging" and kept(emu) == []
-                wait_state(raw, "connected", 30)
-                text = _log(emu)[mark:]
-                back = times(text, "mqtt: connecting$")[0] - times(text, r"language refused \(409")[0]
-                print(f"MQTT connects {back} ms after the refusal, {len(site.ranges)} ranges asked")
-                assert 0 <= back <= 2000
-                mark = len(_log(emu))
-                failed(ask(emu, "PUT", "fr"), 409, "charge_in_progress")
-                assert not times(_log(emu)[mark:], "mqtt: yielded$")
+                        nvs_args=("--sntp-server", GATEWAY, *mqtt, "--mqtt-accept-commands")) as raw:
+            pub = Pub(broker)
+            try:
+                yield ChainEmu(raw), broker, pub
+            finally:
+                pub.close()
+
+
+def _subscriptions(broker) -> int:
+    return len(broker.log_lines(f" {BASE}/set/+"))
+
+
+def _sessions(broker) -> int:
+    """Those of the charger: the test's publishers are clients too."""
+    return len(broker.log_lines(f" as {CLIENT_ID} "))
+
+
+def _subscribed(raw, broker, before: int) -> None:
+    """MQTT is connected again and takes commands."""
+    wait_until(lambda: _subscriptions(broker) > before, timeout_s=60, what="the command subscription")
+    wait_state(raw, "connected", 60)
+
+
+@vehicle
+def test_scenario_charge_during_a_download(charger):
+    """A charge that starts during the download ends it, and MQTT tries to connect within 2000 ms. While the charge
+    runs, a language is refused without a cut of MQTT."""
+    emu, _, _ = charger
+    raw = emu.unit
+    with packs_of(emu) as site:
+        sim_post(emu, "/api/ev/stop_charge")
+        wait_status(emu, ("connected",), "the vehicle connected, not charging")
+        wait_state(raw, "connected", 90)
+        mark, site.range_s = len(_log(emu)), 2
+        thread, results = in_thread(lambda: ask(emu, "PUT", "fr"))
+        wait_until(lambda: site.ranges, timeout_s=30, step_s=0.05, what="the first range")
+        sim_post(emu, "/api/ev/request_charge")
+        thread.join(timeout=40)
+        failed(results[0], 409, "charge_in_progress")
+        assert state_doc(emu)["status"]["kind"] == "charging" and kept(emu) == []
+        wait_state(raw, "connected", 30)
+        text = _log(emu)[mark:]
+        back = times(text, "mqtt: connecting$")[0] - times(text, r"language refused \(409")[0]
+        print(f"MQTT connects {back} ms after the refusal, {len(site.ranges)} ranges asked")
+        assert 0 <= back <= 2000
+
+
+@vehicle
+def test_scenario_asked_in_a_loop_during_a_charge(charger):
+    """A language is asked for again and again during a charge: each is refused, the MQTT session stays, and the
+    overrun signal and an Off sent over MQTT act in their usual time."""
+    emu, broker, pub = charger
+    raw = emu.unit
+    before = _subscriptions(broker)
+    put(raw, settings(broker, accept_commands=True, grid_overrun_topic=SIGNAL, grid_overrun_delay_s=10))
+    _subscribed(raw, broker, before)
+    plant = Plant(raw, pub)
+    plant.house_w, plant.running = 1000, True
+    relay = Relay(raw)
+    try:
+        put_shedding(raw, {"enabled": True, "power_limit_w": 9000, "current_limit_ma": None, "refresh_delay_s": 10,
+                           "fallback": "min", "rise_filter_s": 0})
+        wait_until(lambda: (now := state_doc(emu))["shedding"]["state"] == "active"
+                   and now["status"]["kind"] == "charging" and now["limits"]["permitted_ma"] == 16_000,
+                   timeout_s=120, what="a charge at 16 A under load shedding")
+        sessions, mark, answers, halt = _sessions(broker), len(_log(emu)), [], threading.Event()
+
+        def loop() -> None:
+            while not halt.wait(0.1):
+                answers.append(ask(emu, "PUT", "fr"))
+
+        asking = threading.Thread(target=loop, daemon=True)
+        asking.start()
+        try:
+            pace, on = Pace(raw), relay.ms(time.monotonic())
+            pub.send(SIGNAL, "ON")
+            cut_s = (relay.wait("SC 6 V", on, 30) - on) * pace.ratio() / 1000
+            off = relay.ms(time.monotonic())
+            pub.send(f"{BASE}/set/mode", "off")
+            stop_ms = relay.wait("FS", off, 10) - off
+        finally:
+            halt.set()
+            asking.join(timeout=30)
+        print(f"overrun signal: 6 A after {cut_s:.1f} s (delay 10 s); Off over MQTT: `$FS` after {stop_ms:.0f} ms; "
+              f"{len(answers)} requests refused meanwhile")
+        assert abs(cut_s - 10) <= 2 and stop_ms <= 2000
+        assert len(answers) > 20
+        for answer in answers:
+            failed(answer, 409, "charge_in_progress")
+        assert _sessions(broker) == sessions > 0 and not times(_log(emu)[mark:], "mqtt: yielded$")
+    finally:
+        plant.close()
+
+
+@vehicle
+def test_scenario_commands_during_a_cut_without_a_charge(charger):
+    """No charge runs: an Off and the overrun signal sent while MQTT is away are lost, and those sent once it is back
+    act."""
+    emu, broker, pub = charger
+    raw = emu.unit
+    sim_post(emu, "/api/ev/stop_charge")
+    pub.send(SIGNAL, "OFF")
+    pub.send(f"{BASE}/set/mode", "normal")
+    wait_until(lambda: state_doc(emu)["mode"] == "normal", timeout_s=10, what="mode Normal")
+    wait_status(emu, ("connected", "paused"), "no charge")
+    with packs_of(emu) as site:
+        site.range_s, mark, before = 2, len(_log(emu)), _subscriptions(broker)
+        thread, results = in_thread(lambda: ask(emu, "PUT", "de"))
+        wait_log(emu, re.compile("mqtt: yielded"), mark, timeout_s=30)
+        time.sleep(1)
+        pub.send(f"{BASE}/set/mode", "off")
+        pub.send(SIGNAL, "ON")
+        thread.join(timeout=40)
+        added(results[0])
+        _subscribed(raw, broker, before)
+        time.sleep(3)
+        signal = readings_of(raw)["grid_overrun"]  # still the OFF sent before the download
+        assert state_doc(emu)["mode"] == "normal" and signal["value_milli"] == 0, signal
+        pub.send(f"{BASE}/set/mode", "off")
+        pub.send(SIGNAL, "ON")
+        wait_until(lambda: state_doc(emu)["mode"] == "off"
+                   and (readings_of(raw)["grid_overrun"] or {}).get("value_milli") == 1000,
+                   timeout_s=10, what="the second Off and signal")
