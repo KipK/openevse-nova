@@ -1,6 +1,6 @@
-# L2 smoke of the two frozen M0 spikes (fw-nostd and fw-std): firmware image in esp-emu <-> nova-rapi-relay <->
+# L2 smoke of the frozen M0 spike (fw-nostd): firmware image in esp-emu <-> nova-rapi-relay <->
 # OpenEVSE_Emulator ($GV/$GS round trip). Manual dispatch only since m1-firmware-integration 8.6: the Nova firmware
-# is tested by firmware.yml (push) and nightly.yml, and the spikes no longer change.
+# is tested by firmware.yml (push) and nightly.yml, and the spike no longer changes.
 # L2 evidence only, never hardware (see tests/l2/README.md).
 # The build and smoke commands live in tests/l2/ci-run.sh so they can be reproduced locally.
 name: l2
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  # Pins. Toolchain pins mirror spikes/TOOLCHAIN.md: change them together, and re-run the spikes.
+  # Pins. Toolchain pins mirror spikes/TOOLCHAIN.md: change them together, and re-run the spike.
   ESP_EMU_VERSION: "1.5.0"
   ESPUP_VERSION: "0.19.0"
   XTENSA_RUST_VERSION: "1.100.0.0"
@@ -34,14 +34,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        spike: [fw-nostd, fw-std]
+        spike: [fw-nostd]
     steps:
       - uses: actions/checkout@v5
 
       - name: Disk before
         run: df -h /
 
-      # --- Xtensa toolchain + flashing tools (shared by both spikes) -------------------------
+      # --- Xtensa toolchain + flashing tools (shared with nightly.yml) -------------------------
       - name: Restore Xtensa toolchain and tools cache
         id: tools-cache
         uses: actions/cache/restore@v5

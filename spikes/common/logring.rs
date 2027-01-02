@@ -1,4 +1,4 @@
-//! Fixed-size in-RAM log ring shared by both M0 spikes (`#[path]`-included, `core` only).
+//! Fixed-size in-RAM log ring of the M0 spike (`#[path]`-included, `core` only).
 //!
 //! Records are single lines, numbered 1, 2, 3 ... in push order. When the byte budget is full the
 //! oldest whole lines are dropped; their numbers are simply gone (readers see a gap). Nothing here

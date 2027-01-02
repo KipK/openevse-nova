@@ -3,7 +3,7 @@
 //! Rules kept from the `rapi-protocol` skill: only read commands are ever built (the spike has
 //! no set command), one outstanding command, sequence ids 01..FF, CR-only framing through
 //! `LineReader`. Every raw TX frame and RX line is logged for L3 golden captures as
-//! `rapi: <ms> TX|RX <escaped bytes>`, the same line fw-std logs (tests/golden/log2rapi.py reads it).
+//! `rapi: <ms> TX|RX <escaped bytes>`, which tests/golden/log2rapi.py reads.
 
 use core::cell::RefCell;
 use core::fmt::Write as _;
@@ -56,7 +56,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
 const RAW_LINE_CAP: usize = 96;
 
 /// Log one raw chunk as `rapi: <ms> <dir> <escaped>`: `\r` `\n` `\\`, other non-printable as `\xhh`
-/// (the exact escaping of fw-std and of the golden files).
+/// (the exact escaping of the golden files).
 fn log_raw(dir: &str, bytes: &[u8]) {
     let mut s = heapless::String::<256>::new();
     for &b in bytes {

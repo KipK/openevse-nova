@@ -24,7 +24,7 @@ tests/l2/api_guard.sh                                # the API guard checks on f
 soaks skip. Python at least 3.11, `cargo` on `PATH` (`nova-nvs` images are built with `cargo run -p nova-nvs`), `curl` and `jq`
 for `api_guard.sh`. Measured on 2026-12-14 (tree be6658f plus these docs): `L2_CHIP=esp32s3 ... all` 41 min including the builds; `L2_CHIP=esp32 ... all` 13 passed, 187 skipped (the radio tests skip there); `api_guard.sh` 35 checks, exit 0. Everything here is L2 (emulated chip and network, a simulated controller); none of it is hardware evidence.
 
-## Run (the frozen M0 spikes and any other image)
+## Run (any other image)
 
 ```sh
 cd tests/l2
@@ -35,7 +35,7 @@ export PATH=$HOME/.local/bin:$PATH                         # esp-emu 1.5.0
 ```
 
 Needs `esp-emu` on PATH, Docker, and a merged flash image. Build the default one with
-`cd spikes/fw-std && NOVA_WIFI_SSID=myssid NOVA_WIFI_PSK=mypassword NOVA_MQTT_HOST=10.0.2.1 ./build.sh esp32s3 tls`
+`NOVA_SNTP_PORT=12123 firmware/esp32/build.sh test esp32s3`
 (esp-emu's soft AP is `myssid`/`mypassword`, the gateway is 10.0.2.1; the smoke itself does not need Wi-Fi).
 The test is skipped when the image, `esp-emu` or `docker` is missing.
 
@@ -43,7 +43,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NOVA_L2_IMAGE` | `spikes/fw-std/dist/fw-std-esp32s3-tls.merged.bin` | merged flash image (bootloader + partition table + app). Pass another image (e.g. fw-nostd) to test it |
+| `NOVA_L2_IMAGE` | `firmware/esp32/dist/nova-test-esp32s3.merged.bin` | merged flash image (bootloader + partition table + app). Pass another image (e.g. fw-nostd) to test it |
 | `NOVA_L2_CHIP` | `esp32s3` if the file name contains it, else `esp32` | esp-emu `--chip` |
 | `NOVA_L2_ELF` | unset | ELF for esp-emu backtraces |
 | `NOVA_L2_WAIT` | `90` | seconds to wait for the replies |
@@ -53,7 +53,7 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_RELAY_DELAY_S` | `0` | test knob: start the relay this many seconds late (reproduces the race with `NOVA_L2_HOLD_FOR_RELAY=0`) |
 | `NOVA_L2_ARTIFACTS` | `tests/l2/artifacts/` (gitignored) | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log` |
 | `NOVA_L2_GV_DATA`, `NOVA_L2_GS_DATA` | regexes for the `$OK` payloads | the controller reply shapes |
-| `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | `rapi: version Ok(` / `rapi: status Ok(` | firmware log lines proving the reply was decoded (fw-std format; override for other images). The raw `rapi: <ms> TX\|RX <escaped>` line is the same in both spikes |
+| `NOVA_L2_GV_DECODED`, `NOVA_L2_GS_DECODED` | the lines of Nova: the link going up, a status other than `Unknown` | firmware log lines proving the reply was decoded (override for other images). The raw `rapi: <ms> TX\|RX <escaped>` line is the same everywhere |
 | `NOVA_L2_AUGMENT` | unset | `1`: the relay runs with `--augment` (emulated heartbeat, `$SV`, `$SB` boot lock, `$FF`; relay README) |
 | `NOVA_L2_CONTROL` | unset | `1`: also run the control-core checks of firmware/esp32 (task 3.1, below) |
 | `NOVA_L2_CONFIG` | unset | `1`: also run `test_config_storage.py` (nova-nvs images, task 2.4, below) |
@@ -68,8 +68,6 @@ The test is skipped when the image, `esp-emu` or `docker` is missing.
 | `NOVA_L2_OTA_A`, `_B`, `_FAIL_10`, `_FAIL_0_5`, `_FAIL_EARLY`, `NOVA_L2_FOREIGN` | set by `ci-run.sh nova` (esp32s3 `test`) | the images of the `test_ota*.py` files ("OTA tests" below); same as their defaults under `dist/` |
 | `NOVA_L2_OLDER_APP` | set by `ci-run.sh nova` (esp32s3 `test`) | the older image of the downgrade test of `test_ota_handover.py` (suffix `m`, built with `--features no-handover-note`): see "The older image" below |
 | `NOVA_L2_OFF_RUNS` | 10 | runs of the held-Off bound (`test_scenario_off_during_a_held_update_with_a_starved_cache`) |
-
-The classic ESP32 image works the same way: `NOVA_L2_IMAGE=.../fw-std-esp32-tls.merged.bin`.
 
 **Tolerance.** Upper bounds on comfort (a value published, an answer, a reconnection, a scan) take the emulator's margin
 from `margins.py`, because a shared runner can lose a second; the spec's figure stays in the bound and is printed. Bounds
@@ -502,7 +500,7 @@ a CI result is reproducible locally with the same command.
 | `ci.yml` job `no-soak-in-ci` | every push and pull request | `tests/l2/check-no-soak.sh`: fails if a workflow, local action or `tests/l2/*.sh` (`ci-run.sh` included) mentions `NOVA_L2_SOAK` or `NOVA_L2_WEAR` outside a comment | seconds |
 | `firmware.yml` (the push job: the repository has no pull requests in practice, and a `pull_request` run would save its own multi-GB build caches that no other ref can read) | push to `main` touching `firmware/`, `crates/`, `tests/l2/`, the relay, `nova-nvs`, `partitions/` | `release esp32`: lint, build with the size gate, `check-guard.sh`. `test esp32s3`: lint, build, **`ci-run.sh nova smoke-pr`** (scenarios 1, 2, 3 and 6, below). `emu esp32`: lint, build, `ci-run.sh nova smoke` (task 8.7, the 13 radio-free tests) | the smoke-pr itself took 3.5 min locally (7 tests, esp32s3); expect 15 to 30 min per job with warm caches, more on a cold build cache (timeout 75) |
 | `nightly.yml` | cron 01:30 UTC (default branch) and manual dispatch | `test esp32s3`: `ci-run.sh nova build` (the image under test plus the single-core, hook-gated, `--fail-boot 10` and release images of `test_hooks.py`, `test_auth.py` and `test_image_validity.py`, and the OTA images A, B, f, g, e, M (the downgrade image, `no-handover-note`) and the fw-nostd foreign image of `test_ota*.py`) in one job, then the whole suite in 8 parallel jobs, **`ci-run.sh nova smoke-shard <i>/8`** (`shard.py` splits it by file, a new file is always included; the shard with `test_ui_smoke.py` also installs Playwright's Chromium); `emu esp32`: the same on the classic chip | in one job the suite had grown to 3 h 18 (348 tests, 2026-12-21), about 1 h 40 of it in `test_ota*.py`: an upload takes 34 s, the flash being emulated in real time. In shards: 42 min in all (2026-12-22: about 5 min of build, then 24 to 36 min per shard; balance `shard.py` from the `junit.xml` of each); timeouts 45 (build) and 75 (a shard) |
-| `l2.yml` | manual dispatch only | the frozen M0 spikes (`fw-nostd`, `fw-std`, ESP32-S3, TLS) | as before |
+| `l2.yml` | manual dispatch only | the frozen M0 spike (`fw-nostd`, ESP32-S3, TLS) | as before |
 
 `ci-run.sh nova smoke-pr` selects, in one list (`PR_SMOKE` in the script; a renamed test fails the run with "not found"):
 scenario 1 `test_smoke_chain.py::test_scenario_cold_boot_resync_order`,
@@ -525,7 +523,7 @@ share the build cache key `fw-<os>-<kind>-<chip>-<hash>`. **Artifacts**, uploade
 | `reports-release-esp32`, `reports-test-esp32s3`, `reports-emu-esp32` (30 days) | `firmware.yml` | `ci-out/size-report.txt` (one line per build from `build.sh` via `NOVA_SIZE_REPORT`, then `ls -l dist/`), and for the two smoke jobs `tests/l2/artifacts/` |
 | `nightly-test-esp32s3-<i>-8`, `nightly-emu-esp32-1-1` (14 days) | `nightly.yml` | the same per shard, plus `junit.xml` (duration of each test); the whole of `tests/l2/artifacts/` |
 | `nightly-build-<kind>-<chip>` (14 days) | `nightly.yml` | `build.log` and the size report |
-| `l2-fw-nostd-esp32s3-tls`, `l2-fw-std-esp32s3-tls` (30 days) | `l2.yml` | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log`, `relay.out` |
+| `l2-fw-nostd-esp32s3-tls` (30 days) | `l2.yml` | `emu.log`, `relay.log`, `heap.txt`, `emu-host.log`, `relay.out` |
 
 `tests/l2/artifacts/` holds, per test or fixture: `emu.log` (the firmware console), `relay.log` (every frame the relay forwarded, answered,
 injected or dropped), `relay.out`, `emu-host.log`, the per-area logs and `figures` files, and `debug-stats.txt`: `GET /debug/stats` of the

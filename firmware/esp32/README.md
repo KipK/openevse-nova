@@ -374,7 +374,7 @@ with the controller emulated through a USB-serial dongle on GPIO1/3. Steps 4 and
 are still to do. The image carries the 2026-12-09 bench fixes: the APP CPU is parked at
 the top of `main` (so `start_second_core` and the boot-time format never see a running core), the image header
 accepts chip v1.0, and the linker keeps the core-0 stack at 32 KB or more. Board: `openevse_wifi_v1`, 4 MB,
-ESP32 v1.0, running another firmware (upstream or the `fw-std` spike) under its own bootloader.
+ESP32 v1.0, running another firmware (upstream, for example) under its own bootloader.
 
 1. Build and check the image (the `test` kind starts the radio without credentials: there is no network, so no
    OTA from this image; the way back is the self-mark rollback of the update that installed it, or USB):

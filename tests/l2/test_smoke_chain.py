@@ -26,7 +26,7 @@ from ports import free_port as _free_port
 
 REPO = Path(__file__).resolve().parents[2]
 RELAY_DIR = REPO / "tools" / "nova-rapi-relay"
-DEFAULT_IMAGE = REPO / "spikes/fw-std/dist/fw-std-esp32s3-tls.merged.bin"
+DEFAULT_IMAGE = REPO / "firmware/esp32/dist/nova-test-esp32s3.merged.bin"
 SIM_IMAGE = os.environ.get("NOVA_L2_SIM_IMAGE", "ghcr.io/jeremypoulter/openevse_emulator:latest")
 WAIT_S = float(os.environ.get("NOVA_L2_WAIT", "90"))
 # CI sets this so a missing image or tool fails the run instead of silently skipping it.
@@ -41,16 +41,16 @@ HOLD_FOR_RELAY = os.environ.get("NOVA_L2_HOLD_FOR_RELAY", "1") == "1"
 AUGMENT = os.environ.get("NOVA_L2_AUGMENT") == "1"
 RELAY_DELAY_S = float(os.environ.get("NOVA_L2_RELAY_DELAY_S", "0"))
 
-# Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is identical in both spikes; the decoded-reply
-# lines differ (defaults are fw-std's). Override per image through the environment.
+# Firmware log lines: the raw `rapi: <ms> TX|RX <escaped>` line is the same in every image; the decoded-reply
+# lines differ (defaults are Nova's, as in ci-run.sh). Override per image through the environment.
 # The `emu` image of firmware/esp32 prints `~` for every `$` (design D13); ci-run.sh sets
 # NOVA_L2_NO_DOLLAR for it, and only then is `~` accepted in place of `$`.
 _SIGIL = r"~" if os.environ.get("NOVA_L2_NO_DOLLAR") else r"\$"
 RX_OK = re.compile(rf"rapi: \d+ RX {_SIGIL}OK (?P<data>[^\\]*?) :(?P<seq>[0-9A-F]{{2}})\^[0-9A-F]{{2}}\\r")
 GV_DATA = re.compile(os.environ.get("NOVA_L2_GV_DATA", r"^\d+\.\d+\.\d+ \d+\.\d+\.\d+$"))
 GS_DATA = re.compile(os.environ.get("NOVA_L2_GS_DATA", r"^[0-9A-Fa-f]{2} \d+ [0-9A-Fa-f]{2} [0-9A-Fa-f]{4}$"))
-GV_DECODED = re.compile(os.environ.get("NOVA_L2_GV_DECODED", r"rapi: version Ok\("))
-GS_DECODED = re.compile(os.environ.get("NOVA_L2_GS_DECODED", r"rapi: status Ok\("))
+GV_DECODED = re.compile(os.environ.get("NOVA_L2_GV_DECODED", r"charger: event [0-9]+ Link\(Up\)"))
+GS_DECODED = re.compile(os.environ.get("NOVA_L2_GS_DECODED", r"charger: event [0-9]+ Status\((?!Unknown)"))
 
 
 def _skip_or_fail(reason: str) -> None:

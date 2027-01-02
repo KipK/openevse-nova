@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build one spike image and/or run the L2 smoke on it, exactly as .github/workflows/l2.yml does.
-# Usage: tests/l2/ci-run.sh <fw-nostd|fw-std|nova> <build|pull|smoke|smoke-shard|smoke-pr|all> [pytest test ids, smoke only]
+# Usage: tests/l2/ci-run.sh <fw-nostd|nova> <build|pull|smoke|smoke-shard|smoke-pr|all> [pytest test ids, smoke only]
 #   smoke     every test the flags below switch on (the nightly job on the esp32s3 test image, the whole suite;
 #             on the classic-chip emu image that is the 13 radio-free tests, so the push job runs it too)
 #   smoke-shard <i>/<n>  nova only: part i of the whole suite cut in n (tests/l2/shard.py), one nightly runner each
 #   smoke-pr  nova only: scenarios 1, 2, 3 and 6 of design D15 (PR_SMOKE below), the push job's smoke on esp32s3
 # Never sets NOVA_L2_SOAK or NOVA_L2_WEAR: the long soaks are manual (owner decision 2026-12-11, enforced by
 # tests/l2/check-no-soak.sh in ci.yml).
-#   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other two are the frozen M0 spikes.
+#   nova = firmware/esp32 (`build.sh <L2_KIND> <L2_CHIP>`); the other is the frozen M0 spike.
 # `nova build` on the esp32s3 `test` image also builds the set-aside images of test_hooks, test_auth,
 # test_image_validity and the six test_ota*.py files (11 builds plus the foreign spike, see build()); the sixth is the
 # downgrade image of test_ota_handover.py (suffix `m`, `--features no-handover-note`: this tree, behaving as an image from
@@ -16,8 +16,8 @@
 # Needs (smoke): esp-emu 1.5.0 and docker on PATH, python3 >= 3.11; nova on esp32s3 also downloads Playwright's
 # Chromium (test_ui_smoke.py).
 set -euo pipefail
-spike=${1:?spike fw-nostd|fw-std|nova}; step=${2:?build|pull|smoke|smoke-shard|smoke-pr|all}
-case "$spike" in fw-nostd|fw-std|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
+spike=${1:?spike fw-nostd|nova}; step=${2:?build|pull|smoke|smoke-shard|smoke-pr|all}
+case "$spike" in fw-nostd|nova) ;; *) echo "unknown spike: $spike" >&2; exit 2 ;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # Override to try another variant, e.g. L2_CHIP=esp32 L2_TLS=notls
 # L2_BUILD_ARGS='--features emu-rx-threshold-1,emu-console-uart0' (fw-nostd classic-chip emulator image).
@@ -133,8 +133,7 @@ smoke() {
   fi
   export NOVA_L2_IMAGE=$image NOVA_L2_CHIP=$chip NOVA_L2_STRICT=1
   if [ "$spike" = nova ]; then export NOVA_L2_RUN_ID=${NOVA_L2_RUN_ID:-nova-$$-$(date +%s)}; trap remove_brokers EXIT; fi
-  # The raw `rapi: <ms> TX|RX ...` lines are identical in both spikes; only the decoded-reply lines differ
-  # (fw-std logs `rapi: version Ok(...)`, fw-nostd `rapi: GV ...`).
+  # The raw `rapi: <ms> TX|RX ...` lines are the same everywhere; only the decoded-reply lines differ.
   # Never export these empty: an empty regex matches everything.
   case "$spike" in
     fw-nostd) export NOVA_L2_GV_DECODED='rapi: GV ' NOVA_L2_GS_DECODED='rapi: GS ' ;;
@@ -177,7 +176,6 @@ smoke() {
               fi
               if [ "$chip" = esp32s3 ]; then export NOVA_L2_STA_JOIN='net: station address 10\.0\.2\.[0-9]+'; fi
               if [ "$kind" = emu ]; then export NOVA_L2_NO_DOLLAR=1; fi ;;
-    fw-std)   export NOVA_L2_GV_DECODED='rapi: version Ok\(' NOVA_L2_GS_DECODED='rapi: status Ok\(' ;;
   esac
   (cd "$root/tests/l2" && .venv/bin/pytest -q -rA "$@")
 }

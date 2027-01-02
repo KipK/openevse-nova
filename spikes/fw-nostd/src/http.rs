@@ -82,7 +82,7 @@ fn na<T: core::fmt::Display>(v: Option<T>) -> String {
     v.map_or_else(|| String::from("na"), |v| format!("{v}"))
 }
 
-/// `GET /status`: `key=value` lines, same keys as fw-std.
+/// `GET /status`: `key=value` lines.
 async fn status() -> String {
     let load = |a: &core::sync::atomic::AtomicU32| a.load(Ordering::Relaxed);
     let tls = tls_stats();
