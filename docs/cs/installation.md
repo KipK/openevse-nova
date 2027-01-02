@@ -61,7 +61,7 @@ Elektroměr nebo domácí automatizace, která posílá hodnoty přes HTTP, nepo
 
 ## Aktualizace firmware
 
-Firmware je samotná Nova. Nejsnazší je nechat [nabíjecí stanici, aby si ho stáhla](user-guide.md#aktualizace-novy) (**Aktualizace online**). Chcete-li ho poslat sami (**Ruční aktualizace**), potřebujete **soubor aktualizace** pro Wi-Fi desku vaší nabíjecí stanice. Zveřejněné verze jsou na [stránce Releases](https://github.com/KipK/openevse-nova/releases) projektu: vezměte `nova-esp32-vX.Y.Z.bin`, kde `vX.Y.Z` je verze. Je to stejný soubor pro každou desku. Soubory s `usb` v názvu pro tuto stránku nejsou. **Instalujte jen soubory Novy z důvěryhodného zdroje.** Nova soubor kontroluje, ale podpis vydavatele neověřuje. Jiný firmware může váš maximální proud ignorovat.
+Firmware je samotná Nova. Nejsnazší je nechat [nabíjecí stanici, aby si ho stáhla](user-guide.md#aktualizace-novy) (**Aktualizace online**). Chcete-li ho poslat sami (**Ruční aktualizace**), potřebujete **soubor aktualizace** pro Wi-Fi desku vaší nabíjecí stanice. Zveřejněné verze jsou na [stránce Releases](https://github.com/KipK/openevse-nova/releases) projektu: vezměte `nova-esp32-vX.Y.Z.bin`, kde `vX.Y.Z` je verze. Je to stejný soubor pro každou desku. Soubory s `usb` v názvu nejsou pro tuto stránku určeny. **Instalujte jen soubory Novy z důvěryhodného zdroje.** Nova soubor kontroluje, ale podpis vydavatele neověřuje. Jiný firmware může váš maximální proud ignorovat.
 
 1. Pokud se auto nabíjí, stiskněte **Pozastavit**.
 2. Otevřete **Nastavení** > **Firmware**. Je-li stránka chráněná, odemkněte ji.

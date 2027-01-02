@@ -127,7 +127,7 @@ To change the brightness and the delay before rest, open **Settings** > **Light 
 
 If your charger has a two-line screen, Nova can write on it, in English, French, Spanish, German, Czech, Dutch, Italian, Portuguese or Hungarian, without accents. Nothing is downloaded. The screen cannot show Chinese, Japanese or Korean. It takes a controller of version 8.2.3 or later: see **Controller firmware** in **Settings** > **Charger status**.
 
-Open **Settings** > **Light and screen**, choose a language under **Screen text**, for example **English**, then **Save** just below. The language of your page comes first in the list, when the screen can show it. This choice is for the screen only. **The charger itself** gives the screen back.
+Open **Settings** > **Light and screen**, choose a language under **Screen text**, for example **English**, then **Save** just below. The language of your page comes first in the list, when the screen can show it. This choice is for the screen only. To give the screen back to the charger, choose **The charger itself**.
 
 The first line says what the charger is doing, and the current. The second shows in turn the energy of this charge, the next scheduled start or end, and the address of the Nova page. For example, during a charge:
 

@@ -1,6 +1,6 @@
 [English](../en/switch-to-nova.md) · [Minden útmutató](README.md)
 
-# Átállás a Novára
+# Váltás Novára
 
 Van már webes oldala az OpenEVSE töltőjének? A böngészőjéből telepítheti rá a Novát. Nincs mit kinyitni vagy szétszedni, és [visszatérhet](#visszatérés-az-eredeti-firmware-hez).
 
@@ -37,7 +37,7 @@ A főbb dolgokat újra megtalálja, néha más néven:
 
 **A Nova nem kínálja** az OCPP-t, az Emoncmst, a közvetlen kapcsolatot a Tesla-fiókkal, az áram megosztását több töltő között, és a beépített HTTPS-t. Ha valamelyikük nélkül nem tud élni, maradjon az eredeti firmware-nél.
 
-**Az automatizálásait újra kell építeni.** A korábbi Home Assistant-integráció, az MQTT-témák és az API nem működnek a Novával.
+**Az automatizálásait újra el kell készíteni.** A korábbi Home Assistant-integráció, az MQTT-topicok és az API nem működnek a Novával.
 
 ## A Nova telepítése
 
@@ -47,14 +47,14 @@ Képernyőképek is elegendők:
 
 - a maximális áramot, és hogy a töltő egyfázisú-e vagy háromfázisú;
 - a Wi-Fi-hálózata nevét és jelszavát;
-- az MQTT-broker címét és felhasználónevét, valamint a mérő témáit;
+- az MQTT-broker címét és felhasználónevét, valamint a mérő topicjait;
 - a töltési idősávjait.
 
 A töltési előzmények nem kerülnek át. Ha meg szeretné őrizni, előbb töltse le.
 
 ### 2. Töltse le a Novát
 
-A [Nova kiadási oldalán](https://github.com/KipK/openevse-nova/releases) vegye a `.bin` fájlt, amelynek nevében **nincs** `usb`. Ugyanez a fájl illik minden támogatott töltőre.
+A [Nova kiadási oldalán](https://github.com/KipK/openevse-nova/releases) vegye a `.bin` fájlt, amelynek nevében **nincs** `usb`. Ugyanez a fájl való minden támogatott töltőre.
 
 ### 3. Telepítse
 
@@ -101,7 +101,7 @@ Az eredeti firmware-nek saját védelmei és korlátai vannak: töltés előtt e
 
 Csak új panelnél hasznos, vagy ha a töltő már nem válaszol.
 
-> **Veszély: hálózati feszültség.** A Wi-Fi-panel a töltőn belül van. Egy képzett villanyszerelőnek ki kell kapcsolnia a megszakítót, majd ki kell vennie a panelt, **mielőtt** számítógéphez csatlakoztatná.
+> **Veszély: hálózati feszültség.** A Wi-Fi-panel a töltőn belül van. Egy képzett villanyszerelőnek ki kell kapcsolnia a megszakítót, majd ki kell vennie a panelt, **mielőtt** azt számítógéphez csatlakoztatnák.
 
 Szükséges egy **3,3 V**-os USB–soros adapter és az [esptool](https://github.com/espressif/esptool) program.
 
@@ -129,4 +129,4 @@ esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
 
 **A panelen minden törlődik**, a beállításokkal együtt. Tegye vissza a panelt, kapcsolja be az áramot, majd végezze el az [első beállítást](installation.md#első-beállítás).
 
-**4 MB-os fájlt tett 16 MB-os panelre?** A Nova működik, de három hozzáadott nyelvet tart meg az összes helyett. Ezt csak az új USB-s telepítés változtatja meg: az oldalról végzett frissítés soha nem változtatja meg a memória felosztását. A 16 MB-os fájl nem fér el 4 MB-os panelen: az esptool visszautasítja.
+**4 MB-os fájlt tett 16 MB-os panelre?** A Nova működik, de három hozzáadott nyelvet tart meg az összes helyett. Ezen csak egy új USB-s telepítés változtat: az oldalról végzett frissítés soha nem változtatja meg a memória felosztását. A 16 MB-os fájl nem fér el 4 MB-os panelen: az esptool visszautasítja.

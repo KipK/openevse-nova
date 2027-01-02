@@ -1,6 +1,6 @@
 # Jazyk
 
-Nabíjecí stanice má angličtinu. Jiný jazyk si vyberte: nabíjecí stanice ho jednou **stáhne** z webu projektu a potom si ho ponechá, i po aktualizaci. Proto v tu chvíli potřebuje internet.
+Nabíjecí stanice se dodává v angličtině. Vyberte si jiný jazyk: nabíjecí stanice ho jednou **stáhne** z webu projektu a potom si ho ponechá, i po aktualizaci. Proto v tu chvíli potřebuje internet.
 
 - **Kolik?** Záleží na paměti Wi-Fi desky. S 4 MB: **tři**, kromě angličtiny. Pro čtvrtý nejdřív u některého jazyka stiskněte **Odebrat**. S 16 MB: **všechny**.
 - **Pro celý dům stačí jedno stažení.** Každý telefon nebo počítač si potom drží vlastní volbu.

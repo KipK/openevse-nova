@@ -61,7 +61,7 @@ A HTTP-n értékeket küldő mérőnek vagy okosotthon-rendszernek nincs szüks�
 
 ## A firmware frissítése
 
-A firmware maga Nova. A legegyszerűbb, ha [a töltő letölti](user-guide.md#a-nova-frissítése) (**Online frissítés**). Ha inkább Ön küldi el (**Kézi frissítés**), szükséges a **frissítőfájl** a töltő Wi-Fi-paneljéhez. A közzétett verziók a projekt [Kiadások oldalán](https://github.com/KipK/openevse-nova/releases) találhatók: a `nova-esp32-vX.Y.Z.bin` fájlt, ahol a `vX.Y.Z` a verzió. Minden kártyához ugyanez a fájl való. A `usb` szót tartalmazó fájlok nem erre az oldalra valók. **Csak megbízható forrásból származó Nova-fájlt telepítsen.** Nova ellenőrzi a fájlt, de nem ellenőrzi a kiadó aláírását. Más firmware figyelmen kívül hagyhatja a maximális áramot.
+A firmware maga Nova. A legegyszerűbb, ha [a töltő letölti](user-guide.md#a-nova-frissítése) (**Online frissítés**). Ha inkább Ön küldi el (**Kézi frissítés**), szükséges a **frissítőfájl** a töltő Wi-Fi-paneljéhez. A közzétett verziók a projekt [Kiadások oldalán](https://github.com/KipK/openevse-nova/releases) találhatók: a `nova-esp32-vX.Y.Z.bin` fájlt, ahol a `vX.Y.Z` a verzió. Minden panelhez ugyanaz a fájl való. Azok a fájlok, amelyek nevében `usb` szerepel, nem erre az oldalra valók. **Csak megbízható forrásból származó Nova-fájlt telepítsen.** Nova ellenőrzi a fájlt, de nem ellenőrzi a kiadó aláírását. Más firmware figyelmen kívül hagyhatja a maximális áramot.
 
 1. Ha az autó tölt, nyomja meg a **Szünet** gombot.
 2. Nyissa meg a **Beállítások** > **Firmware** oldalt. Oldja fel az oldalt, ha védett.

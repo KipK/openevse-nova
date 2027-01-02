@@ -45,7 +45,7 @@ The charger answers each message. `{"accepted":true}` means it has the values. O
 | `403` | Use the charger's IP address in the sender's address |
 | `409` `inputs_changed` | Settings were saved while the message arrived. Send it again with a fresh value |
 | `400` | The message is not a plain list of fields and numbers: no unit, no quotes around a number, no time |
-| `422` with a field name | That value is not set to **HTTP** on the page, is out of range (mA instead of A, for example), or the range is in the other unit |
+| `422` with a field name | That value is not set to **HTTP** on the page, is out of range (mA instead of A, for example), or the driving range is in the other unit (km or miles) |
 | `503` | The charger is busy, for example during a reset. The next message will do |
 
 **The row says "The sender reported no value":** the sender sent `null`. Look at its sensor. **"Nothing received from the sender yet."**: nothing arrived since the last start or save. Test with the [`curl` example](home-meter.md#send-the-values-over-http).

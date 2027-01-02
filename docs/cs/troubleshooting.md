@@ -28,10 +28,10 @@ Na obrazovce **Nabíjení** klepněte na varování nebo otevřete **Detaily** a
 | **Pro nabíjení stiskněte Spustit.** | Zvolili jste [spouštět každé nabíjení sami](user-guide.md#každé-nabíjení-spouštět-sami) | Stiskněte **Spustit**. Žádné tlačítko? Zkontrolujte, že je auto připojené |
 | Nabíjení nezačne podle plánu | Auto mohlo během čekání usnout | Zkontrolujte [hodiny nabíjecí stanice a naplánované dny](scheduled-charging.md). Pokud jsou oboje správně, zkontrolujte, zda auto nespí |
 | **Nejdřív nastavte hodiny nabíjecí stanice.** | Nabíjecí stanice nezná čas | Zkontrolujte, že se vaše Wi-Fi dostává na internet |
-| **Řídicí jednotka nereaguje** | Obě části nabíjecí stanice spolu již nemluví | Na minutu vypněte jistič nabíjecí stanice a potom ho znovu zapněte. Tím se zruší pozastavení. Pokud to zůstane, zavolejte svého instalatéra |
+| **Řídicí jednotka nereaguje** | Obě části nabíjecí stanice spolu již nekomunikují | Na minutu vypněte jistič nabíjecí stanice a potom ho znovu zapněte. Tím se zruší pozastavení. Pokud problém trvá, zavolejte svého instalatéra |
 | **Závada nabíjecí stanice** | Nabíjecí stanice zjistila elektrický problém | Viz níže |
 
-**Závada nabíjecí stanice.** Otevřete **Detaily** a zapište si název a kód závady. Vypněte jistič nabíjecí stanice a potom odpojte auto. Poškozeného kabelu se nedotýkejte. Pokud nic nevypadá spáleně, zapněte jednou. Vrátí-li se závada, nechte to vypnuté a zavolejte elektrikáře.
+**Závada nabíjecí stanice.** Otevřete **Detaily** a zapište si název a kód závady. Vypněte jistič nabíjecí stanice a potom odpojte auto. Poškozeného kabelu se nedotýkejte. Pokud nic nevypadá spáleně, jistič jednou zapněte. Vrátí-li se závada, nechte ho vypnutý a zavolejte elektrikáře.
 
 Se vším ostatním (jiná Wi-Fi síť, ztracené heslo, aktualizace) se podívejte do [průvodce nastavením](installation.md).
 
@@ -44,11 +44,11 @@ Nabíjecí stanice odpoví na každou zprávu. `{"accepted":true}` znamená, že
 | `401` | Token je špatný, nahrazený nebo zrušený. Zkontrolujte řádek `Bearer`, nebo [vytvořte nový token](home-meter.md#token) |
 | `403` | Použijte IP adresu nabíjecí stanice v adrese odesílatele |
 | `409` `inputs_changed` | Nastavení byla uložena, zatímco zpráva přicházela. Pošlete ji znovu s čerstvou hodnotou |
-| `400` | Zpráva není prostý seznam polí a čísel: žádná jednotka, žádné uvozovky kolem čísla, žádný čas |
-| `422` s názvem pole | Tato hodnota není na stránce nastavena na **HTTP**, je mimo rozsah (například mA místo A), nebo je rozsah v jiné jednotce |
+| `400` | Zpráva není prostý seznam polí a čísel: žádná jednotka, žádné uvozovky kolem čísla, žádný časový údaj |
+| `422` s názvem pole | Tato hodnota není na stránce nastavena na **HTTP**, je mimo rozsah (například mA místo A), nebo je dojezd v té druhé jednotce (km místo mil nebo naopak) |
 | `503` | Nabíjecí stanice je zaneprázdněná, například během resetu. Další zpráva už projde |
 
-**Řádek říká „The sender reported no value“:** odesílatel poslal `null`. Podívejte se na jeho senzor. **„Nothing received from the sender yet.“:** od posledního spuštění nebo uložení nepřišlo nic. Vyzkoušejte to [příkladem `curl`](home-meter.md#posílání-hodnot-přes-http).
+**Řádek říká „Odesílatel neposlal žádnou hodnotu“:** odesílatel poslal `null`. Podívejte se na jeho senzor. **„Od odesílatele zatím nic nepřišlo.“**: od posledního spuštění nebo uložení nepřišlo nic. Vyzkoušejte to [příkladem `curl`](home-meter.md#posílání-hodnot-přes-http).
 
 ## Proč je nabíjení omezeno nebo pozastaveno?
 
@@ -56,8 +56,8 @@ Vždy rozhoduje nejnižší limit. Zpráva na obrazovce Nabíjení ho pojmenuje.
 
 | Zpráva | Co znamená |
 |---|---|
-| **Zastaveno po …, podle zadání.** | Je dosažen [limit tohoto nabíjení](user-guide.md#ukončení-tohoto-nabíjení-po-čase-nebo-energii) |
-| **Zastaveno při …, podle zadání.** | Je dosažena [úroveň baterie nebo dojezd, které jste zvolili](vehicle.md#zastavení-při-stavu-baterie-nebo-dojezdu) |
+| **Zastaveno po …, jak bylo nastaveno.** | Je dosažen [limit tohoto nabíjení](user-guide.md#ukončení-tohoto-nabíjení-po-čase-nebo-energii) |
+| **Zastaveno na …, jak bylo nastaveno.** | Je dosažena [úroveň baterie nebo dojezd, které jste zvolili](vehicle.md#zastavení-při-stavu-baterie-nebo-dojezdu) |
 | **Čeká na novou hodnotu z auta.** | [Nova zastaví při příští nové hodnotě auta](vehicle.md#když-limit-nezastaví-nebo-zastaví-pozdě) |
 | **Maximum určuje váš limit.** | Tento limit jste zvolili. Zvyšte ho, pokud chcete |
 | **Limit instalace** | Maximum nastavené instalatérem |
@@ -71,7 +71,7 @@ Vždy rozhoduje nejnižší limit. Zpráva na obrazovce Nabíjení ho pojmenuje.
 | Zpráva o vašem **domě** nebo **elektroměru** | [Omezení odběru](load-shedding.md) chrání váš hlavní jistič |
 | **Závada nabíjecí stanice** | Nabíjecí stanice se z bezpečnostních důvodů zastavila. Viz [tabulku výše](#když-něco-nefunguje) |
 
-Odznak **Upozornění** nahoře na obrazovce Nabíjení znamená, že něco vyžaduje vaši pozornost. Stiskněte ho a přečtěte si více.
+Štítek **upozornění** nahoře na obrazovce Nabíjení znamená, že něco vyžaduje vaši pozornost. Stiskněte ho a přečtěte si více.
 
 ## Aktualizace nefunguje
 
@@ -79,11 +79,11 @@ Otevřete **Nastavení** > **Firmware**. Běžící verze se změní, jen pokud 
 
 | Co stránka říká | Co dělat |
 |---|---|
-| **Nelze vyhledat aktualizace** | Zkontrolujte, že telefon nebo počítač má internet. Nebo pošlete soubor s aktualizací |
-| **Nabíjecí stanice se nedostane na GitHub, nebo je její připojení příliš pomalé** | Zkontrolujte, že váš router má internet a že Wi-Fi dobře dosáhne na nabíjecí stanici. Nebo pošlete soubor s aktualizací |
-| **Tato verze ještě není připravena** | Počkejte deset minut a zkontrolujte znovu |
+| **Vyhledání se nezdařilo** | Zkontrolujte, že telefon nebo počítač má internet. Nebo pošlete soubor s aktualizací |
+| **Nabíjecí stanice se nedostane na GitHub, nebo je připojení příliš pomalé** | Zkontrolujte, že váš router má internet a že Wi-Fi dobře dosáhne na nabíjecí stanici. Nebo pošlete soubor s aktualizací |
+| **Tato verze ještě není připravená** | Počkejte deset minut a zkontrolujte znovu |
 | **Probíhá nabíjení** | Klepněte na **Pozastavit** na obrazovce **Nabíjení**, potom zkuste znovu |
-| **Žádná aktualizace neběží** | Požadavek nedorazil do nabíjecí stanice. Zkuste to znovu |
+| **Žádná aktualizace neprobíhá** | Požadavek nedorazil do nabíjecí stanice. Zkuste to znovu |
 | **Aktualizace se nedokončila** nebo **Stahování selhalo** | Zkuste to později, nebo pošlete soubor s aktualizací |
 
 [Jak aktualizovat](user-guide.md#aktualizace-novy) · [Odeslání souboru](installation.md#aktualizace-firmware)
@@ -94,17 +94,17 @@ Otevřete **Nastavení** > **Firmware**. Běžící verze se změní, jen pokud 
 
 | Co vidíte | Co dělat |
 |---|---|
-| Žádné tlačítko jazyka nahoře | Tlačítka se ukážou jen tehdy, když je nabíjecí stanice ve vaší domácí Wi-Fi a její vlastní síť `nova-` je vypnutá. Jednou-li jste stiskli **English**, zvolte jazyk v **Nastavení** > **Jazyk** |
+| Žádné tlačítko jazyka nahoře | Tlačítka se ukážou jen tehdy, když je nabíjecí stanice ve vaší domácí Wi-Fi a její vlastní síť `nova-` je vypnutá. Pokud jste někdy stiskli **English**, zvolte jazyk v **Nastavení** > **Jazyk** |
 | **Nabíjecí stanice se nedostane na internet.** | Zkontrolujte, že váš router má internet. Hned po spuštění nabíjecí stanice počkejte minutu. Bez internetu zůstane v angličtině |
 | **Zkuste to znovu po nabíjení.** | MQTT je zapnuté a auto se nabíjí. Počkejte do konce, nebo klepněte na **Pozastavit** a jazyk zvolte znovu |
-| **Nejprve odeberte některý jazyk.** | Wi-Fi deska s 4 MB paměti drží tři. Jeden odeberte v **Nastavení** |
+| **Nejprve odeberte některý jazyk.** | Wi-Fi deska se 4 MB paměti drží tři jazyky. Jeden odeberte v **Nastavení** |
 | **Příliš mnoho pokusů. Zkuste to později.** | Počkejte až hodinu |
 | **Nabíjecí stanice je zaneprázdněná. Zkuste to znovu.** nebo **Stahování selhalo.** | Počkejte několik minut, a pokud běží aktualizace, i na její konec. Potom zkuste znovu |
-| Některé texty jsou po aktualizaci v angličtině | Otevřete stránku, když neběží nabíjení, s internetem v nabíjecí stanici |
+| Některé texty jsou po aktualizaci v angličtině | Otevřete stránku, když neběží nabíjení a nabíjecí stanice má internet |
 
 ## Nabíjecí stanice je horká
 
-Nad zhruba 65 °C uvnitř nabíjecí stanice sama snižuje proud, v případě potřeby až na 6 A. Nabíjení pokračuje, ale pomaleji. Normální proud se vrátí, jakmile vychladne na zhruba 60 °C. Pokud se zahřeje ještě víc, nabíjení se zastaví s závadou.
+Nad zhruba 65 °C uvnitř nabíjecí stanice sama snižuje proud, v případě potřeby až na 6 A. Nabíjení pokračuje, ale pomaleji. Normální proud se vrátí, jakmile vychladne na zhruba 60 °C. Pokud se zahřeje ještě víc, nabíjení se zastaví se závadou.
 
 - Na plném slunci nebo v uzavřené skříňce ji zastiňte a zajistěte větrání.
 - Nižší [limit proudu](user-guide.md#nastavení-limitu-nabíjení) také snižuje teplo.
@@ -120,7 +120,7 @@ Nad zhruba 65 °C uvnitř nabíjecí stanice sama snižuje proud, v případě p
 | **Závady uzemnění** | Nabíjecí stanice nenašla uzemnění domu |
 | **Závady zaseknutého relé** | Spínač uvnitř nabíjecí stanice se neotevřel, když měl |
 
-Tyto počítadla samy od sebe nikdy neklesají a zastaví se zhruba na 250. Starý údaj sám o sobě není problém: u některých nabíjecích stanic jednoduchý výpadek napájení přidá chybějící uzemnění. Sledujte, zda číslo **roste**. Pokud ano, zavolejte elektrikáře. U zaseknutého relé nejdřív vypněte jistič.
+Tato počítadla sama od sebe nikdy neklesají a zastaví se zhruba na 250. Staré číslo samo o sobě není problém: u některých nabíjecích stanic obyčejný výpadek napájení přidá chybějící uzemnění. Sledujte, zda číslo **roste**. Pokud ano, zavolejte elektrikáře. U zaseknutého relé nejdřív vypněte jistič.
 
 **Bezpečnostní kontrola je vypnutá.** Jedna z ochran nabíjecí stanice byla v jejím nastavení vypnuta. Zeptejte se instalatéra, proč, a nechte ji znovu zapnout ([co dělá každá kontrola](charger-settings.md#bezpečnost)). Samotest GFCI může být vypnutý bez upozornění: není potřeba, když okruh už má vlastní GFCI.
 
@@ -132,7 +132,7 @@ Tyto počítadla samy od sebe nikdy neklesají a zastaví se zhruba na 250. Star
 
 Odpojení nebo volba **Limit nabíjení** > **Toto nabíjení** > **Zrušit limit** limit zruší. Zrušení dosaženého limitu může nabíjení znovu spustit. **Pokračovat**, **Boost** nebo ukončení režimu **Vypnuto** také zruší dosažený limit.
 
-Pozastavení, změna režimu nebo závada ponechá aktivní limit, dokud není dosažen.
+Po pozastavení, změně režimu nebo závadě zůstává limit aktivní, dokud ho nedosáhnete.
 
 **Po výpadku napájení nebo restartu**
 

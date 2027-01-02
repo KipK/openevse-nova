@@ -31,7 +31,7 @@ A **Töltés** képernyőn koppintson egy figyelmeztetésre, vagy nyissa meg a *
 | **A töltésvezérlő nem válaszol** | A töltő két része már nem kommunikál | Kapcsolja ki a töltő megszakítóját egy percre, majd be újra. Ez megszünteti a szünetet. Ha így marad, hívja a telepítőt |
 | **Töltőhiba** | A töltő elektromos problémát észlelt | Lásd lent |
 
-**Töltőhiba.** Nyissa meg a **Részletek** pontot, és jegyezze fel a hiba nevét és kódját. Kapcsolja ki a töltő megszakítóját, majd húzza ki az autót. Ne érintsen meg sérült kábelt. Ha semmi nem látszik égettnek, egyszer kapcsolja be. Ha a hiba visszatér, hagyja kikapcsolva, és hívjon villanyszerelőt.
+**Töltőhiba.** Nyissa meg a **Részletek** pontot, és jegyezze fel a hiba nevét és kódját. Kapcsolja ki a töltő megszakítóját, majd húzza ki az autót. Ne érintsen meg sérült kábelt. Ha semmi nem látszik égettnek, egyszer kapcsolja vissza. Ha a hiba visszatér, hagyja kikapcsolva, és hívjon villanyszerelőt.
 
 Minden másért (másik Wi-Fi-hálózat, elveszett jelszó, frissítés) lásd a [beállítási útmutatót](installation.md).
 
@@ -68,7 +68,7 @@ Mindig a legalacsonyabb korlát érvényesül. A Töltés képernyőn megjelenő
 | **A töltéshez tartsa oda a kártyát.** | A töltő [kártyát kér](badges.md) |
 | Üzenet a **napról** | **Napelem** mód: lásd [Napelemes töltés](solar-charging.md#üzenetek-a-töltés-képernyőn) |
 | Üzenet az **ütemezésről**, egy idősávról vagy egy **célról** | **Ütemezett** mód: lásd [Ütemezett töltés](scheduled-charging.md) |
-| Üzenet az **otthonáról** vagy a **mérőjéről** | A [terheléskorlátozás](load-shedding.md) védi a főmegszakítót |
+| Üzenet az **otthonáról** vagy a **mérőjéről** | A [terheléskorlátozás](load-shedding.md) védi a főkismegszakítót |
 | **Töltőhiba** | A töltő biztonsági okból leállt. Lásd [a fenti táblázatot](#ha-valami-nem-stimmel) |
 
 A Töltés képernyő tetején a **Figyelmeztetések** címke azt jelzi, hogy valamire figyelni kell. Nyomja meg, és olvassa el a részleteket.
@@ -82,7 +82,7 @@ Nyissa meg a **Beállítások** > **Firmware** oldalt. A futó verzió csak akko
 | **Nem lehet frissítést keresni** | Ellenőrizze, hogy a telefonjának vagy számítógépének van-e internete. Vagy küldje el a frissítőfájlt |
 | **A töltő nem éri el a GitHubot, vagy a kapcsolata túl lassú** | Ellenőrizze, hogy az útválasztónak van-e internete, és a Wi-Fi jól eléri-e a töltőt. Vagy küldje el a frissítőfájlt |
 | **Ez a verzió még nincs kész** | Várjon tíz percet, és nézze meg újra |
-| **Töltés folyamatban van** | Koppintson a **Szünet** gombra a Töltés képernyőn, majd próbálja újra |
+| **Töltés folyamatban van** | Koppintson a **Szünet** gombra a **Töltés** képernyőn, majd próbálja újra |
 | **Nem fut frissítés** | A kérés nem jutott el a töltőhöz. Próbálja újra |
 | **A frissítés nem fejeződött be** vagy **A letöltés nem sikerült** | Próbálja újra később, vagy küldje el a frissítőfájlt |
 
@@ -122,7 +122,7 @@ A **Beállítások** > **Töltő állapota** oldalon a **Töltődiagnosztika** m
 
 Ezek a számlálók magától soha nem csökkennek, és kb. 250-nél megállnak. Egy régi szám önmagában nem probléma: egyes töltőknél egy egyszerű áramszünet is ad egy földelési hibát. Figyelje, hogy egy szám **nő-e**. Ha nő, hívjon villanyszerelőt. Beragadt relé esetén előbb kapcsolja ki a megszakítót.
 
-**Egy biztonsági ellenőrzés ki van kapcsolva.** A töltő egyik védelmét kikapcsolták a beállításaiban. Kérdezze meg a telepítőt, miért, és kéresse, hogy kapcsolja vissza ([mit csinál az egyes ellenőrzés](charger-settings.md#biztonság)). A GFCI-önteszt figyelmeztetés nélkül kikapcsolva lehet: nincs rá szükség, ha az áramkörnek már van saját GFCI-je.
+**Egy biztonsági ellenőrzés ki van kapcsolva.** A töltő egyik védelmét kikapcsolták a beállításaiban. Kérdezze meg a telepítőt, miért, és kéresse, hogy kapcsolja vissza ([mit csinál az egyes ellenőrzés](charger-settings.md#biztonság)). Az ÁVK-önteszt figyelmeztetés nélkül is lehet kikapcsolva: nincs rá szükség, ha az áramkörnek már van saját áramvédő kapcsolója.
 
 A **Nincs adat** azt jelenti, hogy a töltőnek nincs ez az ellenőrzése, vagy a Nova nem tudja megállapítani.
 
@@ -132,12 +132,12 @@ A **Nincs adat** azt jelenti, hogy a töltőnek nincs ez az ellenőrzése, vagy 
 
 Az autó kihúzása, vagy a **Töltési korlát** > **Ez a töltés** > **Korlát törlése** választása törli a korlátot. Egy elért korlát törlése újraindíthatja a töltést. A **Folytatás**, a **Boost** vagy a **Ki** módból kilépés is törli az elért korlátot.
 
-Szünet, módváltás vagy hiba esetén az aktív korlát addig marad érvényben, amíg el nem éri.
+Szünet, módváltás vagy hiba esetén az aktív korlát addig marad érvényben, amíg a töltés el nem éri.
 
 **Áramszünet vagy újraindítás után**
 
 - A korlát megmarad. Az elért korlát azonnal mentésre kerül, és a töltés leállva marad.
-- Még el nem ért korlát újra számolhat legfeljebb 5 perc töltést: ilyenkor az autó kicsit többet kap.
+- A még el nem ért korlát számlálásából legfeljebb 5 percnyi töltés elveszhet, és ezt újra kell tölteni: ilyenkor az autó kicsit többet kap.
 - Az áramszünet előtti utolsó 30 másodpercben beállított vagy törölt korlát elveszhet, vagy visszajöhet.
 - Ha az áramszünet alatt autót cserélt, a töltő nem mindig tudja megkülönböztetni.
 

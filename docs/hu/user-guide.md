@@ -1,8 +1,8 @@
 [English](../en/user-guide.md) · [Minden útmutató](README.md)
 
-# Töltse az autóját
+# Töltse fel az autóját
 
-## Nyissa meg újra a töltőt
+## Találja meg újra a töltőjét
 
 1. Csatlakoztassa telefonját vagy számítógépét az otthoni Wi-Fi-hez.
 2. A böngészőjében nyissa meg a címet, amely az [első beállítás](installation.md) során megjelent, például `http://nova-a1b2c3.local`.
@@ -25,7 +25,7 @@ Keresse a **Töltés folyamatban** feliratot. Ha a képernyő kártyát kér, l�
 | Meghatározott időpontokban tölteni | [**Ütemezett**](scheduled-charging.md) |
 | Áramszünet után is kikapcsolva tartani a töltést | **Ki** |
 
-A **Napelem** és az **Ütemezett** mód akkor jelenik meg, ha be van kapcsolva. Korábban indul? Használja a [**Boost**](scheduled-charging.md#most-kell-az-autó) funkciót bármelyik módban. Az **Ki** módból a **Normál** módra váltson.
+A **Napelem** és az **Ütemezett** mód akkor jelenik meg, ha be van kapcsolva. Korábban kell elindulnia? Bármelyik módban használhatja a [**Boost**](scheduled-charging.md#most-kell-az-autó) funkciót. A **Ki** módból úgy léphet ki, hogy a **Normál** módot választja.
 
 ## Szünet és folytatás
 
@@ -33,7 +33,7 @@ Koppintson a **Szünet** gombra, majd amikor készen áll, a **Folytatás** gomb
 
 A töltő szünet után legalább 30 másodpercet vár. A **Folytatás … múlva** visszaszámlálás alatt koppintson a **Maradjon szünet** gombra, hogy megszakítsa az újraindítást.
 
-**Újraindítás vagy áramszünet megszünteti a szünetet.** Az autó magától újrakezdheti a töltést, vagy megvárhatja a **Folytatás** gombot. Ha le akarja állítva tartani, válassza a **Ki** módot.
+**Újraindítás vagy áramszünet megszünteti a szünetet.** Az autó magától újrakezdheti a töltést, vagy megvárhatja a **Folytatás** gombot. Ha azt szeretné, hogy leállítva maradjon, válassza a **Ki** módot.
 
 ## Minden töltést Ön indítson el
 
@@ -45,7 +45,7 @@ Példa: 18 órakor bedugja az autót. A képernyőn ez áll: **A töltéshez nyo
 - Csak a **Normál** módban érvényes. A **Napelem**, az **Ütemezett** és a **Boost** nem várnak az **Indítás** gombra. Ha egy autó csak napsütésre vagy idősávra vár, és ezután a **Normál** módot választja, az **Indítás** gombra fog várni.
 - Egy **Indítás** elég, amíg ki nem húzza az autót. **Áramszünet után a már elindított töltés magától folytatódik.** Az el nem indított autó továbbra is vár.
 - Ha a [terheléskorlátozás](load-shedding.md) tartja vissza a töltést, akkor is megnyomhatja az **Indítás** gombot: a töltés akkor kezdődik, amikor van hely.
-- Ha a töltő nem látja az autót, például közvetlenül áramszünet után, az **Indítás** egy percig tart. Ha a képernyő újra kéri, nyomja meg újra.
+- Ha a töltő nem látja az autót, például közvetlenül áramszünet után, az **Indítás** egy percig érvényes. Ha a képernyő újra kéri, nyomja meg újra.
 - Az opció bekapcsolása nem állítja le a folyamatban lévő töltést.
 - Ahol [kártya szükséges](badges.md), a kártya jelenti az indítást.
 - **Másokat nem tart vissza a töltéstől**: bárki a Wi-Fi-hálózatán megnyomhatja az **Indítás** gombot.
@@ -69,13 +69,13 @@ Ha csak ezúttal szeretne például 10 kWh-t, vagy két órányi töltést, köv
 2. Válassza az **Energia** (1–200 kWh) vagy az **Időtartam** (5 perc–24 óra) lehetőséget.
 3. Állítsa be a mennyiséget, és koppintson az **Alkalmazás** gombra.
 
-A számlálás most indul, vagy ha az autó nincs bedugva, a következő bedugáskor. A szünetek nem számítanak bele. Az autó korábban is leállhat.
+A számlálás most indul, vagy ha az autó nincs bedugva, a következő bedugáskor. A szünetek nem számítanak bele. Az autó hamarabb is abbahagyhatja a töltést.
 
 Amikor elérte a korlátot, várjon 30 másodpercet, mielőtt megkoppintja a **Folytatás korlát nélkül** gombot. Az autó kihúzása általában törli a korlátot. [Mi történik áramszünet után?](troubleshooting.md#munkamenet-korlátok-és-áramszünetek)
 
 Ha a Nova megkapja az autó értékeit, választhatja az **Akkumulátor** vagy a **Hatótáv** lehetőséget is, például 80%-nál való leállításhoz: lásd [Az autóm akkumulátora](vehicle.md).
 
-A Wi-Fi-hálózatán bárki indíthatja vagy leállíthatja a töltést, kivéve, ha [kártya kell](badges.md) az indításhoz, és bárki módosíthatja ezt a korlátot. Soha ne számítson rá elektromos biztonság szempontjából.
+A Wi-Fi-hálózatán bárki indíthatja (kivéve, ha ehhez [kártya kell](badges.md)) vagy leállíthatja a töltést, és módosíthatja ezt a korlátot. Soha ne számítson rá elektromos biztonság szempontjából.
 
 ## A Töltés képernyő
 
@@ -83,7 +83,7 @@ A Wi-Fi-hálózatán bárki indíthatja vagy leállíthatja a töltést, kivéve
 
 A képernyő tetején az látszik, mi történik, például **Nincs autó csatlakoztatva**, **Autó csatlakoztatva**, **Töltés folyamatban** vagy **Töltés szüneteltetve**. Egyéb esetben egy címke, a **Bedugva** vagy a **Nincs bedugva**, az autóról tájékoztat.
 
-Töltés közben ez a blokk úgy telik meg, mint egy mérőóra: az autó akkumulátorával, vagy ha nincs, azzal, amennyit a töltési korlát már felhasznált. A szaggatott vonal jelöli azt az akkumulátorszintet, ahol a töltés megáll. Ha egyik sincs, a blokk egyszínű marad.
+Töltés közben ez a blokk úgy telik meg, mint egy szintjelző: az autó akkumulátorával, vagy ha nincs, azzal, amennyit a töltési korlát már felhasznált. A szaggatott vonal jelöli azt az akkumulátorszintet, ahol a töltés megáll. Ha egyik sincs, a blokk egyszínű marad.
 
 | A képernyőn | Jelentése |
 |---|---|
@@ -115,9 +115,9 @@ Egyes töltőknek színes fénye van a Wi-Fi-panelen, másoknak nincs. A szín m
 - **Egy, kettő vagy három villanás** 2 másodpercenként: valaki a [Wi-Fi-panel gombját](installation.md#a-wi-fi-panel-gombja) használja.
 - A hibát mindig folyamatos piros jelzi.
 
-Bekapcsoláskor a fény sorban piros, zöld és kék: ez egy próba.
+Bekapcsoláskor a fény sorban pirosan, zölden és kéken világít: ez egy teszt.
 
-Ha nincs változás, a fény nyugalomba tér: 1 perc után elhalványul, kivéve, ha mást választott. Egy változás, figyelmeztetés, hiba, vagy autó bedugása vagy kihúzása visszahozza; hiba alatt a piros világít. A töltő gombjának rövid megnyomása is felébresztheti, de **szünetelteti vagy folytatja is a töltést** (kivéve a **Ki** módban).
+Ha nincs változás, a fény nyugalomba tér: 1 perc után elhalványul, kivéve, ha mást választott. Egy változás, figyelmeztetés, hiba, vagy autó bedugása vagy kihúzása visszahozza; hiba alatt a piros fény végig világít. A töltő gombjának rövid megnyomása is felébresztheti, de **szünetelteti vagy folytatja is a töltést** (kivéve a **Ki** módban).
 
 A fényerő és a nyugalomba térés előtti késleltetés módosításához nyissa meg a **Beállítások** > **Fény és kijelző** oldalt. Kéri a [telepítői jelszót](installation.md#a-telepítői-jelszó), kivéve, ha az oldal már fel van oldva.
 
@@ -127,9 +127,9 @@ A fényerő és a nyugalomba térés előtti késleltetés módosításához nyi
 
 Ha a töltőjének kétsoros kijelzője van, a Nova írhat rá angolul, franciául, spanyolul, németül, csehül, hollandul, olaszul, portugálul vagy magyarul, ékezetek nélkül. Nem tölt le semmit. A kijelző nem tud kínai, japán és koreai szöveget mutatni. 8.2.3-as vagy újabb vezérlő kell hozzá: lásd a **Vezérlő firmware** sort a **Beállítások** > **Töltő állapota** oldalon.
 
-Nyissa meg a **Beállítások** > **Fény és kijelző** oldalt, a **Kijelző szövege** alatt válasszon nyelvet, például **English**-t, majd nyomja meg alatta a **Mentés** gombot. Az Ön oldalának nyelve kerül a lista elejére, ha a kijelző meg tudja jeleníteni. Ez a választás csak a kijelzőre vonatkozik. **Maga a töltő** adja vissza a kijelzőt.
+Nyissa meg a **Beállítások** > **Fény és kijelző** oldalt, a **Kijelző szövege** alatt válasszon nyelvet, például **English**-t, majd nyomja meg alatta a **Mentés** gombot. Az Ön oldalának nyelve kerül a lista elejére, ha a kijelző meg tudja jeleníteni. Ez a választás csak a kijelzőre vonatkozik. A **Maga a töltő** választásával a kijelző újra a töltőé lesz.
 
-Az első sor azt mutatja, mit csinál a töltő, és az áramot. A második sor sorban mutatja ennek a töltésnek az energiáját, a következő ütemezett indítást vagy leállást, és a Nova oldal címét. Például töltés közben:
+Az első sor azt mutatja, mit csinál a töltő, és az áramot. A második sor felváltva mutatja ennek a töltésnek az energiáját, a következő ütemezett indítást vagy leállást, és a Nova oldal címét. Például töltés közben:
 
     Charging  15.8 A
     Session 12.4 kWh
@@ -138,7 +138,7 @@ Az első sor azt mutatja, mit csinál a töltő, és az áramot. A második sor 
 - **A hibát mindig maga a töltő mutatja**, bármit választ is.
 - Ha a Nova leáll, vagy megszakad a kapcsolat a töltővel, az utolsó szöveg és szín a kijelzőn maradhat. Ilyenkor ne számítson rájuk; a töltő megszakítójának ki- és bekapcsolása törli őket.
 
-A töltő saját szövegével az autó bedugott szünete fehéren jelenik meg a kijelzőn, miközben a fény ibolya.
+Ha a töltő a saját szövegét írja ki, a bedugott autó melletti szünet fehéren jelenik meg a kijelzőn, miközben a fény ibolya.
 
 ## Energia
 
@@ -156,11 +156,11 @@ Az **Előzmények** fülön az utolsó 50 töltés látszik, a legújabb elöl: 
 
     5/4/27, 1:30 AM    12.4 kWh    2:05:10
 
-Május 4-én, 2027-ben, hajnali 1:30-kor dugta be; az autó 12,4 kWh-t vett fel 2 óra 5 perc töltési idő alatt.
+Az autót 2027. május 4-én, hajnali 1:30-kor dugta be; az autó 12,4 kWh-t vett fel 2 óra 5 perc töltési idő alatt.
 
 ![Az Előzmények fül: egy sor töltésenként, a dátummal, az energiával és az idővel](../images/en/history.png)
 
-- **A 0,1 kWh-nál kisebb töltések nem kerülnek mentésre**, hogy egy hibás dugó, amely folyamatosan be- és kikapcsolódik, ne töltse meg a listát.
+- **A 0,1 kWh-nál kisebb töltések nem kerülnek mentésre**, hogy egy hibás dugó, amely folyton csatlakozik és megszakad, ne töltse meg a listát.
 - **Ismeretlen dátum**: a Nova nem tudta meg az időt a töltés végéig, például mert az útválasztó áramszünet után kikapcsolva maradt. Az Előzményeket hozó frissítés alatt folyamatban lévő töltésnek sincs dátuma.
 - **Áramszünet után** legfeljebb az utolsó 5 perc számlálása vész el. Az áramszünet előtt közvetlenül véget ért töltés hiányozhat a listából, vagy kicsit kevesebb energiát mutathat.
 - **Az otthoni hálózaton bárki olvashatja a listát**, jelszó nélkül.
@@ -168,15 +168,15 @@ Május 4-én, 2027-ben, hajnali 1:30-kor dugta be; az autó 12,4 kWh-t vett fel 
 
 ## Válassza ki a nyelvet
 
-Az oldal angolul beszél. Hozzáadhat franciát, spanyolt, németet, csehet, hollandot, olaszt, portugált, magyart, kínait (egyszerűsített), japánt vagy koreait.
+Az oldal angol nyelvű. Hozzáadhat franciát, spanyolt, németet, csehet, hollandot, olaszt, portugált, magyart, kínait (egyszerűsített), japánt vagy koreait.
 
-**Az oldal tetejéről.** Ha a telefonja ezek egyikén van, és a töltőn még nincs meg a nyelv, két gomb jelenik meg felül, például **Français** és **English**. A **Français** gombra nyomva a töltő letölti a franciát, majd az oldal megváltozik. Az **English** gombbal angolban maradhat: a gombok ezen a böngészőn nem jelennek meg újra.
+**Az oldal tetejéről.** Ha a telefonja ezen nyelvek egyikére van állítva, és a töltőn még nincs meg ez a nyelv, két gomb jelenik meg felül, például **Magyar** és **English**. A **Magyar** gombra nyomva a töltő letölti a magyart, majd az oldal megváltozik. Az **English** gombbal angolban maradhat: a gombok ezen a böngészőn nem jelennek meg újra.
 
-**A Beállításokból.** Nyissa meg a **Beállítások** oldalt, és a **Nyelv** alatt válasszon. Nyelv eltávolításához nyomja meg a nyelv neve melletti gombot, amelyen ez áll: **… eltávolítása**, például **Deutsch eltávolítása**.
+**A Beállításokból.** Nyissa meg a **Beállítások** oldalt, és a **Nyelv** alatt válasszon. Nyelv eltávolításához nyomja meg közvetlenül alatta a nyelv nevét viselő **… eltávolítása** gombot, például **Deutsch eltávolítása**.
 
 - Egy letöltés elég az egész háznak. Minden telefon vagy számítógép megtartja a saját választását.
 - Ha a Wi-Fi-panel memóriája 4 MB, a töltő **három** hozzáadott nyelvet tart meg. Negyedikhez előbb törljön egyet. 16 MB-nál **mindet** megtartja.
-- Jelszó nem kell: a Wi-Fi-hálózatán bárki hozzáadhat vagy törölhet nyelvet.
+- Jelszó nem kell: a Wi-Fi-hálózatán bárki hozzáadhat vagy eltávolíthat nyelvet.
 - A töltőnek szüksége van az internetre és az időre, amelyet az internetről kap. Internet nélkül egyelőre angolban marad.
 - **Ha az MQTT be van kapcsolva**, két töltés között adjon hozzá nyelvet, ne töltés közben. Az MQTT legfeljebb 30 másodpercig áll le, és magától visszatér.
 - A nyelvei frissítés után is megmaradnak. Az első oldal, amelyet az adott nyelven megnyit, frissíti azt, ha nem fut töltés. Addig az új szövegek angolul jelennek meg.
@@ -214,7 +214,7 @@ Az oldal nem jegyzi meg a választását: a futó verzió csatornáján indul. E
 
 Az oldal ezt írja: **Ez a verzió régebbi lehet**, ha nem tudja megállapítani, hogy a verzió újabb. Fejlesztői verziónál ez mindig így van.
 
-1. **Először töltse le a beállításokat**: **Beállítások** > **Firmware**, **Beállításfájl**, [Beállítások letöltése](installation.md#beállítások-mentése-és-visszaállítása). Egy régebbi verzió elutasíthatja ezt a fájlt. Így biztosan csak az újabb verzióra visszatérve tudja használni.
+1. **Először töltse le a beállításokat**: **Beállítások** > **Firmware**, **Beállításfájl**, [Beállítások letöltése](installation.md#beállítások-mentése-és-visszaállítása). Egy régebbi verzió elutasíthatja ezt a fájlt. Biztosan csak akkor tudja majd használni, ha már visszatért az újabb verzióra.
 2. A telepítés után **ellenőrizze a korlátait és a védelmeit**. Egy régebbi verzió szó nélkül figyelmen kívül hagyja azokat a beállításokat, amelyeket nem ismer.
 3. **Ha a Nova Ki módban marad, vagy nem fogadja el a jelszavát**, kapcsolja ki és be a töltőt a megszakítójával: visszatér az újabb verzió. A saját módjával tér vissza, például **Normál** módban, és elkezdhet tölteni. Ha leállítva akarja tartani, nyomja meg újra a **Ki** gombot, mielőtt kikapcsolja a töltőt, vagy húzza ki az autót. Ha az újabb verzió nem tér vissza, telepítse újra ezen az oldalon. Ehhez soha ne használja a [Wi-Fi-panel gombját](installation.md#a-wi-fi-panel-gombja) (a visszaállító gombot): az törli a beállításait.
 

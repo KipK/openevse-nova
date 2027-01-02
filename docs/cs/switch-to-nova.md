@@ -4,7 +4,7 @@
 
 Má vaše nabíjecí stanice OpenEVSE už webovou stránku? Novu na ni můžete nainstalovat z prohlížeče. Nic se neotevírá ani nerozebírá a můžete se [vrátit](#návrat-k-původnímu-firmware).
 
-**Vaše dosavadní nastavení se nepřenesou.** Než začnete, si je poznamenejte.
+**Vaše dosavadní nastavení se nepřenesou.** Než začnete, poznamenejte si je.
 
 [Bude to fungovat na vaší nabíjecí stanici?](#bude-to-fungovat-na-vaší-nabíjecí-stanici) · [Co se změní](#co-se-změní) · [Instalace Novy](#instalace-novy) · [Návrat](#návrat-k-původnímu-firmware) · [Přes USB](#instalace-novy-přes-usb)
 
@@ -19,7 +19,7 @@ Otevřete dosavadní stránku nabíjecí stanice, potom **Settings** (Nastavení
 
 Názvy se mohou mezi verzemi trochu lišit.
 
-- **Jiný název na prvním řádku?** Nova se nehodí. To platí pro nabíjecí stanice s velkou barevnou dotykovou obrazovkou nebo síťovou (Ethernet) zásuvkou.
+- **Jiný název na prvním řádku?** Nova se nehodí. To platí pro nabíjecí stanice s velkou barevnou dotykovou obrazovkou nebo síťovým (Ethernet) konektorem.
 - **Menší číslo na druhém řádku?** Nechte nejdřív aktualizovat řídicí jednotku nabíjecí stanice. [Proč je to tak](installation.md#před-instalací-novy).
 
 ## Co se změní
@@ -32,7 +32,7 @@ Hlavní věci najdete znovu, někdy pod jiným názvem:
 | Current Shaper (omezení proudu) | [**Omezení odběru**](load-shedding.md) |
 | Charge Manager (plánovač), pravidla časovače | režim [**Plán**](scheduled-charging.md) |
 | Session limit (limit relace) | [Limit podle času, energie, baterie nebo dojezdu](user-guide.md#ukončení-tohoto-nabíjení-po-čase-nebo-energii) |
-| RFID badges (RFID karty) | [Karty](badges.md), přidejte znovu |
+| RFID badges (RFID karty) | [Karty](badges.md), které je potřeba přidat znovu |
 | OpenEVSE integration of Home Assistant (integrace OpenEVSE v Home Assistant) | [Zjišťování přes MQTT](home-assistant.md), s vlastní kartou |
 
 **Nova nenabízí** OCPP, Emoncms, přímé propojení s účtem Tesla, sdílení proudu mezi několika nabíjecími stanicemi ani vestavěné HTTPS. Pokud se bez některé z nich neobejdete, ponechte původní firmware.
@@ -101,7 +101,7 @@ Původní firmware má vlastní ochrany a limity: před nabíjením zkontrolujte
 
 Hodí se jen pro novou desku, nebo když nabíjecí stanice přestane odpovídat.
 
-> **Nebezpečí: síťové napětí.** Wi-Fi deska je uvnitř nabíjecí stanice. Kvalifikovaný elektrikář musí vypnout jistič a desku vyjmout, dříve než ji připojíte k počítači.
+> **Nebezpečí: síťové napětí.** Wi-Fi deska je uvnitř nabíjecí stanice. Kvalifikovaný elektrikář musí vypnout jistič a potom desku vyjmout, a to **dříve**, než se připojí k počítači.
 
 Potřebujete převodník USB na sériový port **3,3 V** a program [esptool](https://github.com/espressif/esptool).
 
@@ -129,4 +129,4 @@ esptool write_flash 0x0 nova-esp32-v1.0.0-usb-4mb.bin
 
 **Na desce se smaže všechno**, včetně nastavení. Desku vraťte zpět, zapněte napájení a potom proveďte [první nastavení](installation.md#první-nastavení).
 
-**Nahráli jste soubor pro 4 MB na desku se 16 MB?** Nova funguje, ale drží tři přidané jazyky místo všech. Změnit to může jen nová instalace přes USB: aktualizace z této stránky rozdělení paměti nikdy nemění. Soubor pro 16 MB se na desku se 4 MB nevejde: esptool ho odmítne.
+**Nahráli jste soubor pro 4 MB na desku se 16 MB?** Nova funguje, ale drží tři přidané jazyky místo všech. Změnit to může jen nová instalace přes USB: aktualizace přes stránku nabíjecí stanice rozdělení paměti nikdy nemění. Soubor pro 16 MB se na desku se 4 MB nevejde: esptool ho odmítne.

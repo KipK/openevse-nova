@@ -14,7 +14,7 @@ Pokud název `.local` nefunguje, najděte IP adresu nabíjecí stanice v seznamu
 
 Připojte auto a na obrazovce **Nabíjení** vyberte **Normální**. Nabíjení se spustí samo, jakmile to podmínky dovolí, pokud jste se nerozhodli [spouštět každé nabíjení sami](#každé-nabíjení-spouštět-sami). Pokud jste nabíjení dříve pozastavili, klepněte na **Pokračovat**.
 
-Hledejte **Nabíjí se**. Pokud obrazovka žádá kartu, podívejte se na [Nabíjení kartou](badges.md). Pokud auto čeká nebo se nabíjí pomalu, otevřete **Detaily** nebo zkontrolujte [průvodce řešením potíží](troubleshooting.md).
+Zkontrolujte, že se ukáže **Nabíjí se**. Pokud obrazovka žádá kartu, podívejte se na [Nabíjení kartou](badges.md). Pokud auto čeká nebo se nabíjí pomalu, otevřete **Detaily** nebo zkontrolujte [průvodce řešením potíží](troubleshooting.md).
 
 ## Režimy nabíjení
 
@@ -31,18 +31,18 @@ Hledejte **Nabíjí se**. Pokud obrazovka žádá kartu, podívejte se na [Nabí
 
 Klepněte na **Pozastavit** a až budete připraveni, klepněte na **Pokračovat**. Krátké stisknutí tlačítka nabíjecí stanice udělá totéž, pokud není režim **Vypnuto**. Přepnutí na **Solár** nebo **Plán** pozastavení také ukončí.
 
-Nabíjecí stanice po pozastavení počká nejméně 30 sekund. Během odpočítávání **Obnoví se za** klepněte na **Zůstat pozastaveno**, pokud chcete restart zrušit.
+Nabíjecí stanice po pozastavení počká nejméně 30 sekund. Nechcete-li, aby se nabíjení znovu spustilo, klepněte během odpočítávání **Pokračuje za** na **Zůstat pozastaveno**.
 
-**Restart nebo výpadek napájení pozastavení zruší.** Auto se může nabíjet znovu samo, nebo počká na **Pokračovat**. Chcete-li, aby zůstalo zastavené, zvolte **Vypnuto**.
+**Restart nebo výpadek napájení pozastavení zruší.** Nabíjení se pak může znovu spustit samo, nebo bude čekat na **Pokračovat**. Chcete-li, aby zůstalo zastavené, zvolte **Vypnuto**.
 
 ## Každé nabíjení spouštět sami
 
-Chcete, aby auto čekalo, dokud mu to neřeknete? Otevřete **Nastavení** > **Vozidlo** (instalatérské heslo), zaškrtněte **Ruční spuštění** a potom stiskněte **Uložit** těsně pod ním. Zpočátku je to vypnuté.
+Chcete raději, aby auto čekalo, dokud k nabíjení sami nedáte pokyn? Otevřete **Nastavení** > **Vozidlo** (instalatérské heslo), zaškrtněte **Ruční spuštění** a potom stiskněte **Uložit** těsně pod ním. Zpočátku je to vypnuté.
 
 Příklad: připojíte auto v 18:00. Obrazovka říká **Pro nabíjení stiskněte Spustit.** Klepnete na **Spustit** a auto se nabíjí, dokud ho neodpojíte. Příště zase počká.
 
-- Můžete také zapnout **Charge enabled** v [Home Assistant](home-assistant.md#přijímat-příkazy), nebo krátce stisknout tlačítko nabíjecí stanice u těch, které nabíjení pozastavují. Pokud se nabíjení znovu hned zastaví, použijte stránku.
-- Platí jen v režimu **Normální**. **Solár**, **Plán** a **Boost** nečekají na **Spustit**. Auto, které čeká jen na slunce nebo na čas nabíjení, počká na **Spustit**, pokud pak zvolíte **Normální**.
+- Můžete také zapnout **Charge enabled** v [Home Assistant](home-assistant.md#přijímat-příkazy), nebo krátce stisknout tlačítko nabíjecí stanice u stanic, kde toto tlačítko nabíjení pozastavuje. Pokud se nabíjení hned znovu zastaví, použijte stránku.
+- **Ruční spuštění** platí jen v režimu **Normální**. **Solár**, **Plán** a **Boost** nečekají na **Spustit**. Auto, které čeká jen na slunce nebo na čas nabíjení, počká na **Spustit**, pokud pak zvolíte **Normální**.
 - Do odpojení stačí jedno **Spustit**. **Po výpadku napájení pokračuje nabíjení, které už bylo spuštěno, samo.** Auto, které ještě spuštěno nebylo, čeká dál.
 - Pokud nabíjení drží [omezení odběru](load-shedding.md), můžete přesto stisknout **Spustit**: nabíjení začne, až bude místo.
 - Pokud nabíjecí stanice auto nevidí, například hned po výpadku napájení, **Spustit** platí jednu minutu. Pokud se obrazovka znovu zeptá, stiskněte ho znovu.
@@ -75,13 +75,13 @@ Když dosáhnete limitu, počkejte 30 sekund, než klepnete na **Pokračovat bez
 
 Pokud Nova dostává hodnoty vašeho auta, můžete zvolit také **Baterie** nebo **Dojezd**, například pro zastavení na 80 %: viz [Stav baterie vašeho auta](vehicle.md).
 
-Kdokoli na vaší Wi-Fi může nabíjení spustit nebo zastavit a změnit tento limit, pokud není [karta vyžadována](badges.md) pro spuštění. Na tento limit se nikdy nespoléhejte z hlediska elektrické bezpečnosti.
+Kdokoli na vaší Wi-Fi může nabíjení spustit nebo zastavit (pokud ke spuštění není [vyžadována karta](badges.md)) a také tento limit změnit. Na tento limit se nikdy nespoléhejte z hlediska elektrické bezpečnosti.
 
 ## Obrazovka Nabíjení
 
 ![Obrazovka Nabíjení: výkon v zeleném bloku vyplněném stavem baterie auta, povolené maximum, baterie, energie, čas, režim a tlačítko Pozastavit](../images/en/charging.png)
 
-Nahoře na obrazovce je napsáno, co se děje, například **Vozidlo není připojeno**, **Vozidlo připojeno**, **Nabíjí se** nebo **Nabíjení pozastaveno**. Štítek **Připojeno** nebo **Odpojeno** říká o autě v ostatních případech.
+Nahoře na obrazovce je napsáno, co se děje, například **Vozidlo není připojeno**, **Vozidlo připojeno**, **Nabíjí se** nebo **Nabíjení pozastaveno**. V ostatních případech informuje o autě štítek **Připojeno** nebo **Odpojeno**.
 
 Během nabíjení se tento blok plní jako ukazatel: stavem baterie vašeho auta, nebo jinak tím, co už spotřeboval limit nabíjení. Čárkovaná čára označuje stav baterie, při kterém nabíjení skončí. Bez obojího je blok jednobarevný.
 
@@ -94,7 +94,7 @@ Během nabíjení se tento blok plní jako ukazatel: stavem baterie vašeho auta
 | **Dodaná energie** | energie dodaná od připojení auta |
 | **Doba nabíjení** | čas strávený nabíjením od připojení auta |
 
-**Detaily** ukazují každý limit a to, co brání nabíjení. Šedá hodnota je stará. Řídicí jednotka udává jmenovitý proud odpojitelného kabelu jen tehdy, když je nižší než její vlastní maximum; jinak Nova ukáže například 32 A nebo více.
+**Detaily** ukazují všechny limity a to, co brání nabíjení. Šedá hodnota je stará. Řídicí jednotka udává jmenovitý proud odpojitelného kabelu jen tehdy, když je nižší než její vlastní maximum; jinak Nova ukáže například **32 A nebo více**.
 
 ## Kontrolka na nabíjecí stanici
 
@@ -117,17 +117,17 @@ Některé nabíjecí stanice mají na Wi-Fi desce barevnou kontrolku, jiné ji n
 
 Po zapnutí kontrolka střídavě ukáže červenou, zelenou a modrou: je to test.
 
-Když se nic nemění, kontrolka odpočívá: po 1 minutě ztlumí, pokud jste nezvolili jinak. Změna, varování, závada nebo připojení či odpojení auta ji vrátí zpět; červená zůstává svítit během závady. Krátké stisknutí tlačítka nabíjecí stanice ji může také probudit, ale zároveň nabíjení pozastaví nebo obnoví (kromě režimu **Vypnuto**).
+Když se nic nemění, kontrolka odpočívá: po 1 minutě se ztlumí, pokud jste nezvolili jinak. Změna, varování, závada nebo připojení či odpojení auta ji znovu rozsvítí; během závady červená svítí stále. Krátké stisknutí tlačítka nabíjecí stanice ji může také probudit, **ale zároveň nabíjení pozastaví nebo obnoví** (kromě režimu **Vypnuto**).
 
 Jas a dobu do odpočinku změníte v **Nastavení** > **Kontrolka a displej**. Ptá se na [instalatérské heslo](installation.md#instalatérské-heslo), pokud stránka heslo nevyžaduje.
 
-**Kontrolka není bezpečnostní signál.** Barva nikdy neříká, že kabel nebo zástrčku se lze bezpečně dotknout.
+**Kontrolka není bezpečnostní signál.** Barva nikdy neříká, že se kabelu nebo zástrčky lze bezpečně dotknout.
 
 ## Displej nabíjecí stanice
 
 Pokud má vaše nabíjecí stanice dvouřádkový displej, Nova na něj může psát v angličtině, francouzštině, španělštině, němčině, češtině, nizozemštině, italštině, portugalštině nebo maďarštině, bez diakritiky. Nic se nestahuje. Displej neumí zobrazit čínštinu, japonštinu ani korejštinu. Vyžaduje řídicí jednotku verze 8.2.3 nebo novější: viz **Firmware řídicí jednotky** v **Nastavení** > **Stav nabíjecí stanice**.
 
-Otevřete **Nastavení** > **Kontrolka a displej**, pod **Text na displeji** zvolte jazyk, například angličtinu, a potom stiskněte **Uložit** těsně pod ním. Jazyk vaší stránky je v seznamu první, pokud ho displej umí zobrazit. Tato volba je jen pro displej. Displej pak zase převezme **Samotná nabíjecí stanice**.
+Otevřete **Nastavení** > **Kontrolka a displej**, pod **Text na displeji** zvolte jazyk, například angličtinu, a potom stiskněte **Uložit** těsně pod ním. Jazyk vaší stránky je v seznamu první, pokud ho displej umí zobrazit. Tato volba je jen pro displej. Volba **Samotná nabíjecí stanice** vrátí displej nabíjecí stanici.
 
 První řádek říká, co nabíjecí stanice dělá, a proud. Druhý postupně ukazuje energii tohoto nabíjení, příští naplánovaný začátek nebo konec a adresu stránky Novy. Například během nabíjení:
 
@@ -164,7 +164,7 @@ Karta **Historie** vypisuje posledních 50 nabíjení, od nejnovějšího: kdy j
 - **Neznámé datum**: Nova se nikdy nedozvěděla čas před koncem nabíjení, například proto, že se router po výpadku napájení nezapnul. Nabíjení probíhající během aktualizace, která přinesla **Historii**, také nemá datum.
 - **Po výpadku napájení** se ztratí nejvýše posledních 5 minut počítání. Nabíjení, které skončilo těsně před výpadkem, může v seznamu chybět nebo ukazovat o trochu méně energie.
 - **Kdokoli ve vaší domácí síti může seznam číst** bez hesla.
-- **Seznam smaže jen obnovení továrního nastavení.** Vynulování počítadla energie ne.
+- **Seznam smaže jen obnovení továrního nastavení.** Vynulování počítadla energie ho nesmaže.
 
 ## Volba jazyka
 
@@ -172,7 +172,7 @@ Stránka je v angličtině. Můžete přidat francouzštinu, španělštinu, ně
 
 **Z horní části stránky.** Pokud je váš telefon v některém z těchto jazyků a nabíjecí stanice ho ještě nemá, nahoře se objeví dvě tlačítka, například **Français** a **English**. Stiskněte **Français**: nabíjecí stanice stáhne francouzštinu a potom se stránka změní. Chcete-li zůstat v angličtině, stiskněte **English**: tlačítka se na tomto prohlížeči znovu neobjeví.
 
-**Z Nastavení.** Otevřete **Nastavení** a zvolte pod **Jazyk**. Chcete-li jazyk odebrat, stiskněte **Odebrat** u jeho názvu, těsně pod ním, například **Odebrat Deutsch**.
+**Z Nastavení.** Otevřete **Nastavení** a zvolte pod **Jazyk**. Chcete-li jazyk odebrat, stiskněte těsně pod tím tlačítko **Odebrat** s jeho názvem, například **Odebrat: Deutsch**.
 
 - Pro celý dům stačí jedno stažení. Každý telefon nebo počítač si drží vlastní volbu.
 - Má-li Wi-Fi deska 4 MB paměti, nabíjecí stanice si ponechá **tři** přidané jazyky. Pro čtvrtý nejdřív jeden odeberte. Se 16 MB si ponechá **všechny**.
@@ -183,11 +183,11 @@ Stránka je v angličtině. Můžete přidat francouzštinu, španělštinu, ně
 
 **Byla vaše stránka ve francouzštině a teď je v angličtině?** Dřívější vývojová verze měla francouzštinu zabudovanou. Stiskněte jednou **Français** nahoře.
 
-Nápovědná okna se „?“ a tyto návody existují ve všech těchto jazycích. Obrázky ukazují stránku v angličtině. Potíže? Viz [Jazyk nedorazil](troubleshooting.md#jazyk-nedorazil).
+Okna nápovědy pod „?“ a tyto návody existují ve všech těchto jazycích. Obrázky ukazují stránku v angličtině. Potíže? Viz [Jazyk nedorazil](troubleshooting.md#jazyk-nedorazil).
 
 ## Aktualizace Novy
 
-Nabíjecí stanice si může sama stáhnout zveřejněnou verzi Novy: to je **Aktualizace online**. Nabíjecí stanice i váš telefon nebo počítač potřebují internet. (**Ruční aktualizace** hned pod ní na stránce slouží k [odeslání souboru vlastní rukou](installation.md#aktualizace-firmware).)
+Nabíjecí stanice si může sama stáhnout zveřejněnou verzi Novy: to je **Aktualizace online**. Nabíjecí stanice i váš telefon nebo počítač potřebují internet. (**Ruční aktualizace** hned pod ní na stránce slouží k tomu, když chcete [soubor odeslat sami](installation.md#aktualizace-firmware).)
 
 1. Otevřete **Nastavení** > **Firmware** a pokud se zeptá, odemkněte stránku.
 2. V části **Aktualizace online**, v **Verze**, ponechte zobrazený kanál, nebo [zvolte jiný](#který-kanál).
@@ -204,9 +204,9 @@ Stránku můžete zavřít: nabíjecí stanice pokračuje sama. Otevřete ji zno
 |---|---|---|
 | **Stabilní** | Hotové verze, například `v1.2.0` | Všechny. **Když si nejste jistí, zvolte tento** |
 | **Beta** | Další verze dříve, než je hotová, například `v1.3.0-beta.2` | Chcete ji vyzkoušet jako první a hlásit problémy |
-| **Vývojová** | Nejnovější změny, pojmenované 7 znaky, například `1a2b3c4`. Může se měnit každý den | Pomáháte testovat opravu, například |
+| **Vývojová** | Nejnovější změny, pojmenované 7 znaky, například `1a2b3c4`. Může se měnit každý den | Například pomáháte vyzkoušet opravu |
 
-Beta a Vývojová jsou zkušební verze, zkoušené málo nebo vůbec na skutečné nabíjecí stanici: stránka to říká. Vývojová verze nemusela projít ani všemi automatickými testy. Kanál může být zatím prázdný: stránka pak napíše **V tomto kanálu není jiná verze.**
+Beta a Vývojová jsou **zkušební verze**, na skutečné nabíjecí stanici vyzkoušené jen málo, nebo vůbec ne: stránka to říká. Vývojová verze nemusela projít ani všemi automatickými testy. Kanál může být zatím prázdný: stránka pak napíše **V tomto kanálu není jiná verze.**
 
 Stránka si vaši volbu nepamatuje: začíná na kanálu verze, která běží. Po instalaci stabilní verze je zase na **Stabilní**, takže pro další betu znovu zvolte **Beta**.
 
@@ -215,8 +215,8 @@ Stránka si vaši volbu nepamatuje: začíná na kanálu verze, která běží. 
 Stránka napíše **Tato verze může být starší**, když nepozná, že je verze novější. U vývojové verze to platí vždy.
 
 1. **Nejdřív si stáhněte nastavení**: **Nastavení** > **Firmware**, **Soubor nastavení**, [Stáhnout nastavení](installation.md#uložení-a-obnovení-nastavení). Starší verze tento soubor může odmítnout, takže ho s jistotou použijete až po návratu na novější verzi.
-2. Po instalaci zkontrolujte svá omezení a ochrany. Starší verze bez upozornění ignoruje nastavení, která nezná.
-3. Pokud Nova zůstane ve **Vypnuto** nebo nepřijme vaše heslo, vypněte a znovu zapněte nabíjecí stanici jejím jističem: vrátí se novější verze. Vrátí se se svým vlastním režimem, například **Normální**, a může začít nabíjet. Aby zůstala zastavená, stiskněte znovu **Vypnuto**, než nabíjecí stanici vypnete, nebo odpojte auto. Pokud se novější verze nevrátí, nainstalujte ji znovu z této stránky. K tomu nikdy nepoužívejte [tlačítko Wi-Fi desky](installation.md#tlačítko-wi-fi-desky): smaže vaše nastavení.
+2. Po instalaci **zkontrolujte své limity a ochrany**. Starší verze bez upozornění ignoruje nastavení, která nezná.
+3. **Pokud Nova zůstane v režimu Vypnuto nebo nepřijme vaše heslo**, vypněte a znovu zapněte nabíjecí stanici jejím jističem: vrátí se novější verze. Vrátí se se svým vlastním režimem, například **Normální**, a může začít nabíjet. Aby zůstala zastavená, stiskněte znovu **Vypnuto**, než nabíjecí stanici vypnete, nebo odpojte auto. Pokud se novější verze nevrátí, nainstalujte ji znovu přes tuto stránku nabíjecí stanice. K tomu nikdy nepoužívejte [tlačítko Wi-Fi desky](installation.md#tlačítko-wi-fi-desky): smaže vaše nastavení.
 
 **Bez internetu nebo s pomalým připojením?** Použijte **Ruční aktualizaci**: soubor s aktualizací můžete odeslat i z telefonu nebo počítače. Zveřejněné verze jsou na [stránce Releases](https://github.com/KipK/openevse-nova/releases) projektu. Například soubor stáhněte doma a potom ho odešlete přes vlastní Wi-Fi nabíjecí stanice.
 
