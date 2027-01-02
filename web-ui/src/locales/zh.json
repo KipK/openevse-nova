@@ -506,7 +506,7 @@
   "mqtt.host": "Broker 主机（IP 地址或 DNS 名称，不要用 .local）",
   "mqtt.tls": "加密连接（TLS）",
   "mqtt.tls_off_password": "关闭加密：请重新输入 MQTT 密码，或将其清空。",
-  "mqtt.certificate_none": "没有证书：Broker 需要使用 Let’s Encrypt 的证书。",
+  "mqtt.certificate_none": "不选择文件时，只接受 Let’s Encrypt。否则，请选择颁发机构的证书。",
   "mqtt.certificate_stored": "已保存一个证书。",
   "mqtt.certificate_unsaved": "证书已保存。请点“保存”以启用加密。",
   "mqtt.certificate_file": "证书文件（PEM 或 DER）",

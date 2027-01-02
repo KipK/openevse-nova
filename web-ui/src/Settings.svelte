@@ -8,6 +8,7 @@
   import { installWay, promptInstall } from './lib/install.svelte';
   import { t, getChoice, getLang, languageName, setLang, formatNumber } from './lib/i18n.svelte';
   import { chooseLanguage, downloading, languageRequest, removeLanguage } from './lib/languages.svelte';
+  import Help from './Help.svelte';
   import LanguageStatus from './LanguageStatus.svelte';
   import { languages, type Lang, type ThemeChoice } from './lib/prefs';
   import { getTheme, setTheme } from './lib/theme';
@@ -73,13 +74,16 @@
   <section>
     <h2>{t('nav.preferences')}</h2>
     <div>
-      <label>{t('nav.language')}
-        <select bind:this={languageSelect} value={running ? languageRequest()!.code : getLang()} aria-disabled={running} onchange={event => pick(event.currentTarget)}>
-          {#each languages as code (code)}
-            <option value={code} lang={code}>{languageName(code)}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="with-help">
+        <label>{t('nav.language')}
+          <select bind:this={languageSelect} value={running ? languageRequest()!.code : getLang()} aria-disabled={running} onchange={event => pick(event.currentTarget)}>
+            {#each languages as code (code)}
+              <option value={code} lang={code}>{languageName(code)}</option>
+            {/each}
+          </select>
+        </label>
+        <Help topic="language" label={t('nav.language')} />
+      </div>
       <LanguageStatus />
       {#if removal}<p role="alert">{t(removal)}</p>{/if}
       {#each kept as code (code)}
@@ -162,14 +166,16 @@
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   dd span { display: inline-block; margin-inline-end: 10px; }
-  details, section div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
+  details, section > div { border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); }
   a, label { display: flex; padding: 3px 16px; align-items: center; gap: 12px; min-height: 46px; font-weight: 650; }
   a { text-decoration: none; color: inherit; }
   a > :global(svg:last-child), [role='img'] { margin-left: auto; }
   [role='img'] { display: flex; color: var(--muted); }
   [role='img'] + :global(svg:last-child) { margin-left: 0; }
-  a + a, label + label { border-top: 1px solid var(--line); }
+  a + a { border-top: 1px solid var(--line); }
   a:hover { text-decoration: underline; text-underline-offset: .2em; }
+  .with-help { display: flex; align-items: center; padding-inline-end: 16px; }
+  .with-help label { flex: 1; min-width: 0; padding-inline-end: 0; }
   select[aria-disabled='true'] { color: var(--muted); }
   select { font: inherit; color: var(--ink); background: var(--paper); text-align: right; min-height: var(--target); margin-left: auto; border: 0; font-weight: 500; }
   .status { background: var(--lime); color: var(--limeink); border-radius: var(--radius); min-height: 62px; font-weight: 800; font-size: 1.18rem; letter-spacing: -.025em; }

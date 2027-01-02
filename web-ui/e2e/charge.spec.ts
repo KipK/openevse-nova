@@ -737,7 +737,7 @@ test('keyboard navigation preserves one stream and opens the live status without
   await expect(page.getByText('31.2 °C')).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
-  await page.getByLabel('Language').selectOption('fr');
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('fr');
   await page.getByLabel('Thème').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await links.first().click();

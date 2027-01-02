@@ -74,7 +74,7 @@ test.describe('a browser in French', () => {
     await fits(page);
     await remove.click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(page.getByLabel('Language')).toBeFocused();
+    await expect(page.getByRole('combobox', { name: 'Language' })).toBeFocused();
     await expect(page.getByRole('button', { name: /^(Remove|Français)/ })).toHaveCount(0);
     expect(asked).toEqual(['GET fr', 'DELETE fr']);
   });
@@ -83,7 +83,7 @@ test.describe('a browser in French', () => {
 test('Settings names the eleven languages, each in its own', async ({ page }) => {
   await charger(page, []);
   await page.goto('/#settings');
-  await expect(page.getByLabel('Language').locator('option')).toHaveText(
+  await expect(page.getByRole('combobox', { name: 'Language' }).locator('option')).toHaveText(
     ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어']);
   await fits(page);
 });

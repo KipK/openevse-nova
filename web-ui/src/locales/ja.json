@@ -506,7 +506,7 @@
   "mqtt.host": "ブローカーのホスト（IPアドレスまたは DNS 名。.local は不可）",
   "mqtt.tls": "暗号化接続（TLS）",
   "mqtt.tls_off_password": "暗号化をオフにする場合：MQTT のパスワードをもう一度入力するか、削除してください。",
-  "mqtt.certificate_none": "証明書なし：ブローカーには Let’s Encrypt の証明書が必要です。",
+  "mqtt.certificate_none": "ファイルを選ばない場合、Let’s Encrypt だけを受け入れます。それ以外は認証局の証明書を選んでください。",
   "mqtt.certificate_stored": "証明書が保存されています。",
   "mqtt.certificate_unsaved": "証明書を保存しました。「保存」を押すと暗号化がオンになります。",
   "mqtt.certificate_file": "証明書ファイル（PEM または DER）",

@@ -510,7 +510,7 @@
   "mqtt.host": "Broker-host (IP-adres of DNS-naam, niet .local)",
   "mqtt.tls": "Versleutelde verbinding (TLS)",
   "mqtt.tls_off_password": "Zonder versleuteling: typ het MQTT-wachtwoord opnieuw, of wis het.",
-  "mqtt.certificate_none": "Geen certificaat: de broker heeft er een van Let’s Encrypt nodig.",
+  "mqtt.certificate_none": "Zonder bestand wordt alleen Let’s Encrypt geaccepteerd. Kies anders het certificaat van de autoriteit.",
   "mqtt.certificate_stored": "Er is een certificaat opgeslagen.",
   "mqtt.certificate_unsaved": "Certificaat opgeslagen. Druk op Opslaan om de versleuteling aan te zetten.",
   "mqtt.certificate_file": "Certificaatbestand (PEM of DER)",

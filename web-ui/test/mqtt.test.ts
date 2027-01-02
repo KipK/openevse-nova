@@ -429,7 +429,7 @@ it('says whether a certificate is stored, and removes it', async () => {
   expect(screen.getByText('A certificate is stored.')).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Remove the certificate' }));
   await advance(0);
-  expect(screen.getByText(/^No certificate/)).toBeTruthy();
+  expect(screen.getByText(/^Without a file/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Remove the certificate' })).toBeNull();
   expect(document.activeElement).toBe(field('Certificate file (PEM or DER)'));
 });

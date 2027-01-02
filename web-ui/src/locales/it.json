@@ -510,7 +510,7 @@
   "mqtt.host": "Host del broker (indirizzo IP o nome DNS, non .local)",
   "mqtt.tls": "Connessione cifrata (TLS)",
   "mqtt.tls_off_password": "Senza cifratura: inserisci di nuovo la password MQTT, oppure cancellala.",
-  "mqtt.certificate_none": "Nessun certificato: il broker ne deve avere uno di Let’s Encrypt.",
+  "mqtt.certificate_none": "Senza file è accettato solo Let’s Encrypt. Altrimenti scegli il certificato dell’autorità.",
   "mqtt.certificate_stored": "Un certificato è salvato.",
   "mqtt.certificate_unsaved": "Certificato salvato. Premi Salva per attivare la cifratura.",
   "mqtt.certificate_file": "File del certificato (PEM o DER)",

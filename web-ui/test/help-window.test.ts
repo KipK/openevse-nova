@@ -126,6 +126,7 @@ const pages: Record<string, [string, Topic][]> = {
   '#access': [['Help: Badges', 'badge'], ['Help: HTTP token', 'input_token']],
   '#status': [['Help: Controller firmware', 'old_controller']],
   '#update': [['Help: Online update', 'update']],
+  '#settings': [['Help: Language', 'language']],
   '#charge': [['Help: This charge', 'session_limit'], ['Help: Boost', 'boost']],
 };
 

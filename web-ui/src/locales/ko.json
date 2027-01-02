@@ -506,7 +506,7 @@
   "mqtt.host": "브로커 호스트 (IP 주소 또는 DNS 이름, .local 제외)",
   "mqtt.tls": "암호화 연결 (TLS)",
   "mqtt.tls_off_password": "암호화 없이: MQTT 비밀번호를 다시 입력하거나 지우세요.",
-  "mqtt.certificate_none": "인증서 없음: 브로커에 Let’s Encrypt 인증서가 필요해요.",
+  "mqtt.certificate_none": "파일이 없으면 Let’s Encrypt만 허용돼요. 그 외에는 인증 기관의 인증서를 선택하세요.",
   "mqtt.certificate_stored": "인증서가 저장되어 있어요.",
   "mqtt.certificate_unsaved": "인증서를 저장했어요. 저장을 눌러야 암호화가 켜져요.",
   "mqtt.certificate_file": "인증서 파일 (PEM 또는 DER)",

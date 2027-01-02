@@ -510,7 +510,7 @@
   "mqtt.host": "Broker host (IP address or DNS name, not .local)",
   "mqtt.tls": "Encrypted connection (TLS)",
   "mqtt.tls_off_password": "Without encryption: type the MQTT password again, or clear it.",
-  "mqtt.certificate_none": "No certificate: the broker needs a Let’s Encrypt one.",
+  "mqtt.certificate_none": "Without a file, only Let’s Encrypt is accepted. Otherwise, choose the certificate of the authority.",
   "mqtt.certificate_stored": "A certificate is stored.",
   "mqtt.certificate_unsaved": "Certificate stored. Save to turn encryption on.",
   "mqtt.certificate_file": "Certificate file (PEM or DER)",

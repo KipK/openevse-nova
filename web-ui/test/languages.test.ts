@@ -236,6 +236,7 @@ describe('Settings', () => {
     await open(info([]), 'modeOff', '#settings');
     expect([...select().options].map(option => option.text)).toEqual(
       ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어']);
+    expect(screen.getByRole('button', { name: 'Help: Language' })).toBeTruthy();
   });
 
   it('reads a kept language without a download, and removes it: English, without an offer', async () => {

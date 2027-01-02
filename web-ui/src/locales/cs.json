@@ -514,7 +514,7 @@
   "mqtt.host": "Adresa brokeru (IP adresa nebo DNS název, ne .local)",
   "mqtt.tls": "Šifrované spojení (TLS)",
   "mqtt.tls_off_password": "Bez šifrování: zadejte znovu heslo MQTT, nebo ho vymažte.",
-  "mqtt.certificate_none": "Žádný certifikát: broker potřebuje certifikát od Let’s Encrypt.",
+  "mqtt.certificate_none": "Bez souboru se přijímá jen Let’s Encrypt. Jinak vyberte certifikát autority.",
   "mqtt.certificate_stored": "Certifikát je uložen.",
   "mqtt.certificate_unsaved": "Certifikát uložen. Šifrování se zapne tlačítkem Uložit.",
   "mqtt.certificate_file": "Soubor certifikátu (PEM nebo DER)",
