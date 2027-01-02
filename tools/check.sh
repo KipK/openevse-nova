@@ -5,23 +5,23 @@
 # Usage: tools/check.sh [--list] [--all] [--since <ref>] [area...]
 #   Without an area: compares the tree (uncommitted and untracked files included) with the merge
 #   base of <ref> (default origin/main) and picks the areas; --all takes every area.
-#   Areas: soak host api relay ui firmware l2 help      --list prints the areas and stops
+#   Areas: soak host api relay ui usb firmware l2 help      --list prints the areas and stops
 #
-# Phase 1, in parallel: host then api (one cargo target dir), relay then ui, soak.
+# Phase 1, in parallel: host then api (one cargo target dir), relay then ui then usb, soak then help.
 # Phase 2: the firmware images, lint and guard. Phase 3: the L2 push smokes, alone on the
 # machine (their RAPI timing suffers from other load).
 # Logs: target/check/<area>.log. Exit 0 only when every area passed. Stops before the L2 when
 # an earlier phase failed. Never flashes, pushes or touches a unit.
 set -uo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); cd "$root" || exit 2
-all_areas="soak host api relay ui firmware l2 help"
+all_areas="soak host api relay ui usb firmware l2 help"
 since=origin/main; list=; areas=
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) list=1 ;;
     --all) areas=$all_areas ;;
     --since) since=${2:?--since needs a ref}; shift ;;
-    soak|host|api|relay|ui|firmware|l2|help) areas="$areas $1" ;;
+    soak|host|api|relay|ui|usb|firmware|l2|help) areas="$areas $1" ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -38,10 +38,11 @@ if [ -z "$areas" ]; then
     | grep -E '^(firmware/|crates/|tools/nova-nvs/|partitions/|\.github/workflows/firmware\.yml)')
   areas=soak
   # Host tests also read firmware sources, the contract, the UI assets and the workflows.
-  hit '^(crates/|tools/(ui-size|release|release-test)\.sh$|tools/nova-nvs/|firmware/|partitions/|api/|tests/|Cargo\.|rust-toolchain|\.cargo/|\.github/)' && areas="$areas host"
+  hit '^(crates/|tools/(ui-size|release|release-test)\.sh$|usb-page/site-files\.sh$|tools/nova-nvs/|firmware/|partitions/|api/|tests/|Cargo\.|rust-toolchain|\.cargo/|\.github/)' && areas="$areas host"
   hit '^(crates/|api/|Cargo\.|rust-toolchain)' && areas="$areas api"
   hit '^tools/nova-rapi-relay/' && areas="$areas relay"
   hit '^(web-ui/|api/|firmware/esp32/ui/)' && areas="$areas ui"
+  hit '^usb-page/' && areas="$areas usb"
   [ -n "$fw" ] && areas="$areas firmware l2"
   hit '^(tests/l2/|tools/nova-rapi-relay/)' && areas="$areas firmware l2"
   hit '^docs/' && areas="$areas help"
@@ -86,6 +87,13 @@ do_ui() {
   [ "$before" = "$(ui_assets)" ] || { echo "the build changed firmware/esp32/ui: commit the rebuilt assets"; return 1; }
   [ "$(ls firmware/esp32/ui | tr '\n' ' ')" = "app.js apple-touch-icon.png icon-512.png index.html manifest.webmanifest success.html " ]
 }
+do_usb() {
+  cd usb-page || return 1
+  if ! cmp -s package-lock.json node_modules/.check-lock; then
+    npm ci && cp package-lock.json node_modules/.check-lock || return 1
+  fi
+  npm run check && npm test && npx playwright install --only-shell chromium && npm run test:e2e
+}
 do_firmware() {
   # shellcheck disable=SC1091
   . "$HOME/export-esp.sh"
@@ -115,8 +123,8 @@ run() { # one area, in a subshell, its output in its log
 lane() { for a in "$@"; do want "$a" && run "$a"; done; }
 collect() { for a in "$@"; do want "$a" && [ "$(cat "$logs/$a.rc" 2>/dev/null)" != 0 ] && failed="$failed $a"; done; }
 
-lane host api & lane relay ui & lane soak help & wait
-collect soak host api relay ui help
+lane host api & lane relay ui usb & lane soak help & wait
+collect soak host api relay ui usb help
 lane firmware; collect firmware
 if want l2; then
   if [ -n "$failed" ]; then echo "skip  l2 (failed:$failed)"; else lane l2; collect l2; fi

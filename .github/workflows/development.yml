@@ -46,6 +46,10 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: nova-development-esp32 # tools/release.sh looks for this name
-          path: firmware/esp32/dist/nova-release-esp32.bin
+          # The update file, then the USB files of a 4 MB and of a 16 MB board.
+          path: |
+            firmware/esp32/dist/nova-release-esp32.bin
+            firmware/esp32/dist/nova-release-esp32.merged.bin
+            firmware/esp32/dist/nova-release-esp32.merged-16mb.bin
           if-no-files-found: error
           retention-days: 90

@@ -286,6 +286,7 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | `crates/badge-reader/` | `no_std`, allocation-free badge reader interface, PN532 I2C driver and held-badge filter |
 | `api/` | [HTTP and WebSocket reference](api/README.md), [OpenAPI contract](api/openapi.yaml), checks and [MQTT topics](api/mqtt.md) |
 | `web-ui/` | The web UI (Svelte 5), embedded in the firmware with its English texts; the other languages are downloaded on demand. Has its own [README](web-ui/README.md) |
+| `usb-page/` | The page of the site that installs Nova by USB from a browser (Svelte 5, `esptool-js`) |
 | `ui/` | Early web UI mockups |
 | `docs/` | User documentation in [English](docs/en/README.md) (`docs/en/`) and the eleven other languages of the page (`docs/<code>/`), its pictures (`docs/images/`), and `docs/help/`, the short texts behind the "?" of the web UI |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |

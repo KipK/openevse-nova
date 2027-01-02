@@ -57,10 +57,10 @@ case "$1 $2" in
       *) echo "unexpected call: $*" >&2; exit 1 ;;
     esac
     if [ "${4:-}" = --jq ]; then jq -r "$5" "$FAKE/$file"; else cat "$FAKE/$file"; fi ;;
-  # release download <tag> --repo <r> --pattern <file> --dir <dir>
-  "release download") mkdir -p "$9"; cp "$FAKE/assets/$7" "$9/" ;;
+  # release download <tag> --repo <r> --dir <dir> --pattern <file> --pattern <glob>
+  "release download") mkdir -p "$7"; cp "$FAKE/assets/$9" "$7/"; cp "$FAKE"/assets/${11} "$7/" ;;
   # run download <run> --repo <r> --name <artifact> --dir <dir>
-  "run download") mkdir -p "$9"; cp "$FAKE/development/$3" "$9/nova-release-esp32.bin" ;;
+  "run download") mkdir -p "$9"; cp "$FAKE/development/$3"/* "$9/" ;;
   "release create" | "release edit") printf '%s ' "$@" | tr '\n' ' ' >>"$FAKE/writes"; echo >>"$FAKE/writes" ;;
   *) echo "unexpected call: $*" >&2; exit 1 ;;
 esac
@@ -256,11 +256,24 @@ refused "draft left over" 'exists already' publish v1.2.0
 expect "refusals write nothing" "" "$(writes)"
 
 # ---- the site -----------------------------------------------------------------------------------
-site_releases() { # <tag or draft:tag>...: releases, each with its update file
-  local tag
+for size in 4 16; do head -c ${size}M /dev/zero | tr '\0' '\377' >"$tmp/blank-$size"; done
+usb_file() { # <file> <MB> <image>: the whole flash of a board, its first 64 KiB named after its size
+  cp "$tmp/blank-$2" "$1"
+  echo "start of $2 MB" | dd of="$1" conv=notrunc status=none
+  dd if="$3" of="$1" bs=65536 seek=1 conv=notrunc status=none
+}
+site_releases() { # <tag or draft:tag>...: releases, each with its three files
+  local tag file
   releases "$@"
   rm -rf "$FAKE/assets"
-  for tag in "$@"; do tag=${tag#draft:}; [ -z "$tag" ] || image "$FAKE/assets/nova-esp32-$tag.bin" "0.0.0+$tag"; done
+  for tag in "$@"; do
+    tag=${tag#draft:}
+    [ -n "$tag" ] || continue
+    file="$FAKE/assets/nova-esp32-$tag"
+    image "$file.bin" "0.0.0+$tag"
+    usb_file "$file-usb-4mb.bin" 4 "$file.bin"
+    usb_file "$file-usb-16mb.bin" 16 "$file.bin"
+  done
 }
 tested_runs() { # <id:commit[:gone|none]>...: successful runs, the newest first, with their artifacts
   local spec id sha state
@@ -272,11 +285,11 @@ tested_runs() { # <id:commit[:gone|none]>...: successful runs, the newest first,
     jq -n --argjson id "$id" --arg state "$state" '{artifacts: ([{id: $id, name: "nightly-images-test-esp32s3", expired: false},
       {id: ($id + 1000), name: "nova-development-esp32", expired: ($state == "gone")}]
       | if $state == "none" then .[:1] else . end)}' >"$FAKE/artifacts-$id.json"
-    [ -n "$state" ] || image "$FAKE/development/$id" "0.0.0+${sha:0:7}"
+    [ -n "$state" ] || image "$FAKE/development/$id/nova-release-esp32.bin" "0.0.0+${sha:0:7}"
   done | runs
 }
 site() { rm -rf "$tmp/site"; "$release" site "$tmp/site"; }
-tree() { (cd "$tmp/site/firmware" && find . -name '*.bin' | sed 's|^\./||; s|/nova-esp32.bin$||' | LC_ALL=C sort | paste -sd' '); }
+tree() { (cd "$tmp/site/firmware" && find . -name nova-esp32.bin | sed 's|^\./||; s|/nova-esp32.bin$||' | LC_ALL=C sort | paste -sd' '); }
 latest() { cat "$tmp/site/latest.json"; }
 a=aaaaaaa000000000000000000000000000000000 b=bbbbbbb000000000000000000000000000000000
 c=ccccccc000000000000000000000000000000000
@@ -288,6 +301,20 @@ expect "two of each kind" "bbbbbbb ccccccc v1.10.0 v1.10.1-beta.10 v1.10.1-beta.
 expect "latest.json" '{"stable":"v1.10.0","beta":"v1.10.1-beta.10","development":"ccccccc"}' "$(latest)"
 cmp -s "$FAKE/assets/nova-esp32-v1.10.0.bin" "$tmp/site/firmware/v1.10.0/nova-esp32.bin"
 expect "same bytes" 0 $?
+
+# What the USB page reads.
+in_site() { (cd "$tmp/site/firmware/$1" && printf '%s\n' * | paste -sd' '); }
+expect "files of a release" "files.json nova-esp32.bin usb-head-16mb.bin usb-head-4mb.bin" "$(in_site v1.10.0)"
+expect "start of the 4 MB board" "start of 4 MB" "$(head -n 1 "$tmp/site/firmware/v1.10.0/usb-head-4mb.bin" | tr -d '\0')"
+expect "start of the 16 MB board" "start of 16 MB" "$(head -n 1 "$tmp/site/firmware/v1.10.0/usb-head-16mb.bin" | tr -d '\0')"
+expect "sums of a release" "$(cd "$tmp/site/firmware/v1.10.0" && sha256sum -- *.bin | awk '{ print $2, $1 }')" \
+  "$(jq -r 'to_entries[] | "\(.key) \(.value)"' "$tmp/site/firmware/v1.10.0/files.json" | LC_ALL=C sort)"
+expect "development image without USB files" "files.json nova-esp32.bin" "$(in_site ccccccc)"
+dev="$FAKE/development/3/nova-release-esp32"
+usb_file "$dev.merged.bin" 4 "$dev.bin"
+usb_file "$dev.merged-16mb.bin" 16 "$dev.bin"
+accepted "development image with USB files" site
+expect "development image with USB files" "files.json nova-esp32.bin usb-head-16mb.bin usb-head-4mb.bin" "$(in_site ccccccc)"
 
 site_releases v1.9.0 v1.10.0-beta.10 v1.10.0
 tested_runs
@@ -345,13 +372,20 @@ tested_runs
 refused "release file of another version" 'carries' site
 site_releases v1.2.0
 tested_runs "1:$a"
-image "$FAKE/development/1" 0.0.0+v1.2.0
+image "$FAKE/development/1/nova-release-esp32.bin" 0.0.0+v1.2.0
 refused "development file of another version" 'carries' site
 expect "no partial site" no "$([ -e "$tmp/site" ] && echo yes || echo no)"
 site_releases v1.2.0
 rm "$FAKE/assets/nova-esp32-v1.2.0.bin"
 tested_runs
 refused "release without its file" 'nova-esp32-v1.2.0.bin' site
+site_releases v1.2.0
+rm "$FAKE/assets/nova-esp32-v1.2.0-usb-16mb.bin"
+refused "release without a USB file" 'usb-16mb.bin' site
+site_releases v1.2.0
+image "$tmp/other.bin" 0.0.0+v1.2.1
+usb_file "$FAKE/assets/nova-esp32-v1.2.0-usb-4mb.bin" 4 "$tmp/other.bin"
+refused "USB file of another image" 'are not the start of' site
 
 # ---- the languages of the site ----------------------------------------------------------------
 git init -q -b main "$tmp/langs"

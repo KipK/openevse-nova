@@ -144,18 +144,20 @@ publish() {
 - \`nova-esp32-$version-usb-4mb.bin\`: first installation by USB, board with 4 MB.
 - \`nova-esp32-$version-usb-16mb.bin\`: first installation by USB, board with 16 MB.
 
-An installation by USB erases every setting. Which board you have: see [Switch to Nova](https://github.com/$GITHUB_REPOSITORY/blob/$version/docs/en/switch-to-nova.md#install-nova-by-usb)."
+A first installation by USB erases every setting. Which board you have, and how to do it: see [Install Nova by USB](https://github.com/$GITHUB_REPOSITORY/blob/$version/docs/en/install-usb.md)."
   gh release edit "$version" --repo "$GITHUB_REPOSITORY" --draft=false "$latest"
 }
 
-place() { # <name> <image> <site>
+# With what the page of usb-page/ reads: the sums of the files and, from the USB files, the start of each flash.
+place() { # <name> <image> <site> [<USB file, 4 MB> <USB file, 16 MB>]
   carries "$1" "$2"
   mkdir -p "$3/firmware/$1"
   cp "$2" "$3/firmware/$1/nova-esp32.bin"
+  "$(dirname "$0")/../usb-page/site-files.sh" "$3/firmware/$1" "${@:4}"
 }
 
 site() {
-  local out=$1 releases tags v runs by_hand run sha found dev='' kept=0 json
+  local out=$1 releases tags v runs by_hand run sha found files usb dev='' kept=0 json
   [ ! -e "$out" ] || fail "$out exists already"
   work=$(mktemp -d) # global: the trap runs after this function
   trap 'rm -rf "$work"' EXIT
@@ -164,8 +166,10 @@ site() {
   # The two highest stable versions and the two highest betas.
   releases=$(published | versions)
   for v in $(grep -E "$stable" <<<"$releases" | sed -n 1,2p) $(grep -E "$beta" <<<"$releases" | sed -n 1,2p); do
-    gh release download "$v" --repo "$GITHUB_REPOSITORY" --pattern "nova-esp32-$v.bin" --dir "$work/$v"
-    place "$v" "$work/$v/nova-esp32-$v.bin" "$work/site"
+    gh release download "$v" --repo "$GITHUB_REPOSITORY" --dir "$work/$v" \
+      --pattern "nova-esp32-$v.bin" --pattern "nova-esp32-$v-usb-*.bin"
+    files="$work/$v/nova-esp32-$v"
+    place "$v" "$files.bin" "$work/site" "$files-usb-4mb.bin" "$files-usb-16mb.bin"
   done
 
   # The last two images, after the tests or by hand: found through their run, never by their name alone. The
@@ -178,7 +182,11 @@ site() {
     [ -n "$found" ] || continue
     [ ! -e "$work/site/firmware/${sha:0:7}" ] || continue # a commit built twice takes one place
     gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$work/run-$run"
-    place "${sha:0:7}" "$work/run-$run/nova-release-esp32.bin" "$work/site"
+    files="$work/run-$run/nova-release-esp32"
+    usb=()
+    # The images made before the USB page have no USB files: they can be an update only.
+    [ ! -e "$files.merged.bin" ] || usb=("$files.merged.bin" "$files.merged-16mb.bin")
+    place "${sha:0:7}" "$files.bin" "$work/site" "${usb[@]}"
     dev=${dev:-${sha:0:7}}
     kept=$((kept + 1))
   done 3<<<"$runs"

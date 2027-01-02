@@ -2,7 +2,8 @@
 # two highest stable versions and of the two highest betas, taken from the release pages, the development images
 # of the last two successful runs of nightly.yml or development.yml, latest.json, which names the version of each channel,
 # and in lang/ the language packs of every version tag and of main (change m6-language-packs, design D9).
-# It builds nothing and remembers nothing: the whole site is made again by tools/release.sh each time.
+# It remembers nothing and builds no firmware: the whole site is made again by tools/release.sh each time, and the page
+# that installs Nova by USB (usb-page/, change m6-usb-page) is added as install/.
 # After a release, a run of all the tests or a development image asked for by hand, or by hand (to withdraw a version: delete its release first).
 # It runs on main whatever started it: only main may deploy to the `github-pages` environment.
 name: site
@@ -44,6 +45,10 @@ jobs:
           fetch-depth: 0 # every tag, for the languages of each version
           persist-credentials: false
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
       # Fails, and nothing is deployed, when there is nothing to publish.
       - name: Make the site from the releases and the test runs
         env:
@@ -52,6 +57,13 @@ jobs:
           set -euo pipefail
           tools/release.sh site "$RUNNER_TEMP/site"
           { echo '```'; cat "$RUNNER_TEMP/site/latest.json"; (cd "$RUNNER_TEMP/site" && sha256sum firmware/*/*.bin); echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Add the USB page
+        working-directory: usb-page
+        run: |
+          npm ci
+          npm run build
+          cp -r dist "$RUNNER_TEMP/site/install"
 
       - uses: actions/upload-pages-artifact@v5
         with:

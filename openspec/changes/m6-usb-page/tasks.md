@@ -8,14 +8,14 @@
 
 ## 2. The site (after the merge of `m6-tls`)
 
-- [ ] 2.1 `tools/release.sh site`: for each release, download `nova-esp32-<v>-usb-4mb.bin` and `-usb-16mb.bin` too and call
+- [x] 2.1 `tools/release.sh site`: for each release, download `nova-esp32-<v>-usb-4mb.bin` and `-usb-16mb.bin` too and call
   `usb-page/site-files.sh firmware/<v> <4mb> <16mb>`; for each development image, the same with the two USB files of the
   USB artifact of its run: `development.yml` must upload both merged USB files, as the site uses those runs. A version without them: `site-files.sh firmware/<v>` (every version needs its `files.json`).
   `tools/release-test.sh`: the heads and `files.json` of the site, a USB file that does not match
-- [ ] 2.2 `site.yml`: `npm ci && npm run build` in `usb-page/` with a pinned Node, `dist/` copied to `install/` of the site;
+- [x] 2.2 `site.yml`: `npm ci && npm run build` in `usb-page/` with a pinned Node, `dist/` copied to `install/` of the site;
   the sums in the summary include the heads
-- [ ] 2.3 `ci.yml` and `tools/check.sh`: a job for `usb-page/` (`npm ci`, `npm run check`, `npm test`, `npm run test:e2e`)
-- [ ] 2.4 Guides, English and French ("Install Nova by USB"): link to the page, for the OpenEVSE WiFi V1 board only;
+- [x] 2.3 `ci.yml` and `tools/check.sh`: a job for `usb-page/` (`npm ci`, `npm run check`, `npm test`, `npm run test:e2e`)
+- [x] 2.4 Guides, English and French ("Install Nova by USB"): link to the page, for the OpenEVSE WiFi V1 board only;
   commands of esptool v5 for both ways, with the two file names: from zero
   `esptool write-flash --erase-all 0x0 <usb file of the size>`; update `esptool write-flash 0x10000 <update file>`, then
   `esptool erase-region 0xe000 0x2000`; how to read the size (`esptool flash-id`); GPIO0 and RESET; where to get
