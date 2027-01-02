@@ -47,7 +47,7 @@
   // Nova sends a stored password to no other address, nor in clear after encrypted: it has to be typed again.
   const retype = $derived.by(() => {
     if (!doc?.password_set || !form?.user) return;
-    if (doc.tls && !form.tls) return 'mqtt.tls_off_password';
+    if (form.was.tls && !form.tls) return 'mqtt.tls_off_password';
     if (form.host !== doc.host || form.port !== doc.port) return 'mqtt.new_address';
   });
 
@@ -60,13 +60,18 @@
   // The broker's certificate has its own route: it is stored as soon as it is chosen, without Save.
   let sending = $state(false);
   let certificateMessage = $state('');
+  let certificateInput = $state<HTMLInputElement>();
+  // The controls are not disabled meanwhile: the focus would be lost.
   async function sendCertificate(method: 'PUT' | 'DELETE', certificate?: Uint8Array) {
+    if (sending) return;
     sending = true;
-    certificateMessage = '';
+    certificateMessage = 'auth.busy';
     try {
       const { certificate_set } = await connection.api.installer<MqttDocument>(method, '/api/v1/installer/mqtt/certificate', certificate);
       editor.view.doc = { ...editor.view.doc!, certificate_set };
       certificateMessage = 'shedding.saved';
+      // The button that removed it goes away.
+      if (method === 'DELETE') certificateInput?.focus();
     } catch (reason) {
       const error = installerError(reason);
       certificateMessage = error.status === 413 || error.status === 422 ? 'mqtt.certificate_refused' : installerWriteError(error);
@@ -79,7 +84,7 @@
     const [file] = input.files!;
     // The same file can be chosen again.
     input.value = '';
-    const certificate = readCertificate(new Uint8Array(await file!.arrayBuffer()));
+    const certificate = readCertificate(new Uint8Array(await file!.arrayBuffer().catch(() => new ArrayBuffer(0))));
     if (typeof certificate === 'string') certificateMessage = certificate;
     // 2048 B at most: a larger body would only be cut off.
     else if (certificate.length > 2048) certificateMessage = 'mqtt.certificate_refused';
@@ -123,14 +128,15 @@
       <!-- A session, even on an open page: with another certificate, someone else could receive the password. -->
       {#if connection.installer.unlocked}
         <label for="mqtt-certificate">{t('mqtt.certificate_file')}</label>
-        <input id="mqtt-certificate" type="file" accept=".pem,.crt,.cer,.der" disabled={!editor.online || sending}
-          onchange={chooseCertificate} />
+        <input id="mqtt-certificate" type="file" accept=".pem,.crt,.cer,.der" disabled={!editor.online} onchange={chooseCertificate}
+          bind:this={certificateInput} aria-describedby={certificateMessage ? 'mqtt-certificate-message' : undefined} />
         {#if doc.certificate_set}
-          <button type="button" disabled={!editor.online || sending}
-            onclick={() => sendCertificate('DELETE')}>{t('mqtt.certificate_remove')}</button>
+          <button type="button" disabled={!editor.online} onclick={() => sendCertificate('DELETE')}>{t('mqtt.certificate_remove')}</button>
         {/if}
         {#if certificateMessage}
-          <p data-error={certificateMessage !== 'shedding.saved' || undefined} role="status">{t(certificateMessage)}</p>
+          <p id="mqtt-certificate-message" data-error={!['auth.busy', 'shedding.saved'].includes(certificateMessage) || undefined}
+            role="status">{t(certificateMessage === 'shedding.saved' && !doc.tls && doc.certificate_set
+              ? 'mqtt.certificate_unsaved' : certificateMessage)}</p>
         {/if}
       {:else}
         <p>{t('mqtt.certificate_login')} <PageLink to="access" dirty={editor.dirty} /></p>

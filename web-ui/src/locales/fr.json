@@ -512,6 +512,7 @@
   "mqtt.tls_off_password": "Sans chiffrement : saisissez à nouveau le mot de passe MQTT, ou effacez-le.",
   "mqtt.certificate_none": "Aucun certificat : le broker doit avoir un certificat Let’s Encrypt.",
   "mqtt.certificate_stored": "Un certificat est enregistré.",
+  "mqtt.certificate_unsaved": "Certificat enregistré. Enregistrez pour activer le chiffrement.",
   "mqtt.certificate_file": "Fichier du certificat (PEM ou DER)",
   "mqtt.certificate_remove": "Supprimer le certificat",
   "mqtt.certificate_login": "Pour changer le certificat, déverrouillez la borne.",

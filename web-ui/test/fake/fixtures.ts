@@ -50,6 +50,26 @@ export function stubHostname(host: string, vi: { stubGlobal(name: string, value:
   }));
 }
 
+let contract: Json;
+
+/**
+ * The fields of a JSON body that the contract does not know: Nova refuses the whole document for one of them. Top level
+ * only; nothing for a path that the contract does not hold or that has no named fields.
+ */
+export function unknownFields(method: string, path: string, body: string): string[] {
+  contract ??= parse(openapi);
+  const names: string[] = [];
+  const collect = (schema: Json) => {
+    if (schema?.$ref) return collect(contract.components.schemas[schema.$ref.split('/').pop()!]);
+    names.push(...Object.keys(schema?.properties ?? {}));
+    for (const part of [...schema?.allOf ?? [], ...schema?.oneOf ?? [], ...schema?.anyOf ?? []]) collect(part);
+  };
+  let request = contract.paths[path.split('?')[0]!]?.[method.toLowerCase()]?.requestBody;
+  if (request?.$ref) request = contract.components.requestBodies[request.$ref.split('/').pop()!];
+  collect(request?.content?.['application/json']?.schema);
+  return names.length ? Object.keys(JSON.parse(body)).filter(key => !names.includes(key)) : [];
+}
+
 /** The first example of what `GET path` answers. */
 export function answerFixture(path: string): Json {
   const answer = parse(openapi).paths[path].get.responses['200'].content['application/json'];

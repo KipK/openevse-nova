@@ -1,7 +1,7 @@
 // A scriptable `fetch`. It answers what the test scripted, records every request, and fails on two requests to Nova
 // in flight at once (I13: a third connection makes the access point reset the request). The hosts of the help and of the published versions take no
 // slot of the charger: their requests are recorded under their whole URL and may run beside Nova's.
-import type { Json } from './fixtures';
+import { unknownFields, type Json } from './fixtures';
 
 export type Reply =
   | { kind: 'json'; status: number; body?: Json; delayMs?: number }
@@ -90,6 +90,8 @@ export class FakeFetch {
     if (!nova) request.referrerPolicy = init.referrerPolicy;
     this.requests.push(request);
     const label = `${request.method} ${request.path}`;
+    const unknown = nova && request.body ? unknownFields(request.method, request.path, request.body) : [];
+    if (unknown.length) this.violations.push(`fields that the contract does not know, ${label}: ${unknown.join(', ')}`);
 
     // A download is beside the other requests, as the page sends it (m6-language-packs D6).
     const slot = nova && !(request.method === 'PUT' && request.path.startsWith('/api/v1/languages/'));
