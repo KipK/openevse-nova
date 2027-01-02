@@ -245,7 +245,8 @@ impl ChargerHarness {
             return;
         }
         let ambiguous = self.starts.given.is_some_and(|g| g.may_have_ended(now));
-        if self.starts.given.is_some() && !ambiguous {
+        // A Resume that is held gives no start: accepted, it tells that the one before is still there.
+        if self.starts.given.is_some() && (!ambiguous || self.local_resume_held) {
             return;
         }
         assert!(

@@ -198,8 +198,11 @@ ls -l "$app" "$merged"
 if [ "$kind-$chip" = release-esp32 ]; then
   merged16=${merged%.bin}-16mb.bin
   espflash save-image --chip esp32 --merge --flash-size 16mb --partition-table ../../partitions/openevse_16mb.csv "$elf" "$merged16"
-  ./check-usb.sh "$merged" 4mb
-  ./check-usb.sh "$merged16" 16mb
+  # espflash writes the flash size in the header of the application too, and its sum again: put the update file back,
+  # the same for both boards. The bootloader reads the size in its own header.
+  dd if="$app" of="$merged16" bs=65536 seek=1 conv=notrunc status=none
+  ./check-usb.sh "$merged" 4mb "$app"
+  ./check-usb.sh "$merged16" 16mb "$app"
 fi
 # The online help that this image reads (`m2-online-help` D4), taken from the image itself (app descriptor:
 # version, 32 bytes at offset 48) and not asked to git again, so that a stale build shows. Same rule as the

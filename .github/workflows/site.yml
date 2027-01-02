@@ -61,7 +61,7 @@ jobs:
       - name: Add the USB page
         working-directory: usb-page
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
           cp -r dist "$RUNNER_TEMP/site/install"
 
