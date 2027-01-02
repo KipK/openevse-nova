@@ -99,15 +99,4 @@ Le firmware d’origine a ses propres protections et ses propres limites : véri
 
 ## Installer Nova par USB
 
-Utile seulement pour une carte neuve, ou si la borne ne répond plus.
-
-> **Danger : tension du secteur.** La carte Wi-Fi est à l’intérieur de la borne. Un électricien qualifié doit couper le disjoncteur, puis sortir la carte **avant** de la brancher à un ordinateur.
-
-Il faut un adaptateur USB-série en **3,3 V**, l’outil [esptool](https://github.com/espressif/esptool) et le fichier de Nova **avec** `usb` dans son nom. Remplacez le nom du fichier par le vôtre :
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-usb.bin
-```
-
-La première commande efface tous les réglages. Remontez la carte, remettez le courant, puis faites la [première configuration](installation.md#première-configuration).
+Utile seulement pour une carte neuve, ou si la borne ne répond plus : voir **[Installer Nova par USB](install-usb.md)**, depuis votre navigateur ou avec des commandes.

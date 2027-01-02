@@ -1,4 +1,4 @@
-[Français](../fr/README.md)
+[Français](../fr/README.md) · [Español](../es/README.md) · [Deutsch](../de/README.md) · [Čeština](../cs/README.md) · [Nederlands](../nl/README.md) · [Italiano](../it/README.md) · [Português](../pt/README.md) · [Magyar](../hu/README.md) · [简体中文](../zh/README.md) · [日本語](../ja/README.md) · [한국어](../ko/README.md)
 
 # OpenEVSE Nova
 
@@ -21,6 +21,7 @@ Anyone on your Wi-Fi can start or stop charging and change the schedule. To star
 ## Install and set up Nova
 
 - **[Switch to Nova from the original firmware](switch-to-nova.md)**
+- [Install Nova by USB](install-usb.md): new board, or a charger that no longer answers
 - [First setup, Wi-Fi and updates](installation.md)
 - [Maximum currents, safety checks and calibration](charger-settings.md) (installer)
 - [Connect your electricity meter and home automation](home-meter.md)

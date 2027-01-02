@@ -61,7 +61,7 @@ Un compteur ou une domotique qui envoie des valeurs en HTTP n’utilise pas ce m
 
 ## Mettre à jour le firmware
 
-Le firmware, c’est Nova lui-même. Le plus simple est de laisser [la borne le télécharger](user-guide.md#mettre-nova-à-jour) (**Mise à jour en ligne**). Pour l’envoyer vous-même (**Mise à jour manuelle**), il vous faut le **fichier de mise à jour** de la carte Wi-Fi de votre borne. Les versions publiées sont sur la [page Releases](https://github.com/KipK/openevse-nova/releases) du projet : prenez `nova-esp32-vX.Y.Z.bin`, où `vX.Y.Z` est la version. Le fichier terminé par `-usb.bin` n’est pas pour cette page. **N’installez que des fichiers Nova provenant d’une source de confiance.** Nova contrôle le fichier mais ne vérifie pas la signature de l’éditeur. Un autre firmware peut ignorer le courant maximal réglé.
+Le firmware, c’est Nova lui-même. Le plus simple est de laisser [la borne le télécharger](user-guide.md#mettre-nova-à-jour) (**Mise à jour en ligne**). Pour l’envoyer vous-même (**Mise à jour manuelle**), il vous faut le **fichier de mise à jour** de la carte Wi-Fi de votre borne. Les versions publiées sont sur la [page Releases](https://github.com/KipK/openevse-nova/releases) du projet : prenez `nova-esp32-vX.Y.Z.bin`, où `vX.Y.Z` est la version. C’est le même pour toutes les cartes. Les fichiers dont le nom contient `usb` ne sont pas pour cette page. **N’installez que des fichiers Nova provenant d’une source de confiance.** Nova contrôle le fichier mais ne vérifie pas la signature de l’éditeur. Un autre firmware peut ignorer le courant maximal réglé.
 
 1. Si la voiture charge, appuyez sur **Mettre en pause**.
 2. Ouvrez **Réglages** > **Firmware**. Déverrouillez la page si elle est protégée.

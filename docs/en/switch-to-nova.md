@@ -99,15 +99,4 @@ The original firmware has its own protections and limits: check the maximum curr
 
 ## Install Nova by USB
 
-Only useful for a new board, or if the charger no longer answers.
-
-> **Danger: mains voltage.** The Wi-Fi board is inside the charger. A qualified electrician must switch off the breaker, then take the board out **before** it is connected to a computer.
-
-You need a **3.3 V** USB-to-serial adapter, the [esptool](https://github.com/espressif/esptool) program and the Nova file **with** `usb` in its name. Replace the file name with yours:
-
-```bash
-esptool erase_flash
-esptool write_flash 0x0 nova-esp32-usb.bin
-```
-
-The first command erases every setting. Put the board back, switch the power on, then do the [first setup](installation.md#first-setup).
+Only useful for a new board, or if the charger no longer answers: see **[Install Nova by USB](install-usb.md)**, from your browser or with commands.

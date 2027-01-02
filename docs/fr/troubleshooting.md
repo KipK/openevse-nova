@@ -97,7 +97,7 @@ Ouvrez **Réglages** > **Firmware**. La version en cours ne change que si la mis
 | Aucun bouton de langue en haut | Les boutons ne s’affichent que si la borne est sur le Wi-Fi de la maison et que son réseau `nova-` est coupé. Si vous avez déjà appuyé sur **English**, choisissez dans **Réglages** > **Langue** |
 | **La borne n’atteint pas Internet.** | Vérifiez que votre box a Internet. Juste après le démarrage de la borne, attendez une minute. Sans Internet, elle reste en anglais |
 | **Réessayez après la charge.** | MQTT est activé et la voiture charge. Attendez la fin, ou appuyez sur **Pause**, puis choisissez de nouveau la langue |
-| **Retirez d’abord une langue.** | Trois sont déjà gardées. Retirez-en une dans **Réglages** |
+| **Retirez d’abord une langue.** | Une carte Wi-Fi de 4 Mo en garde trois. Retirez-en une dans **Réglages** |
 | **Trop d’essais. Réessayez plus tard.** | Attendez jusqu’à une heure |
 | **La borne est occupée. Réessayez.** ou **Le téléchargement a échoué.** | Attendez quelques minutes, et la fin de la mise à jour s’il y en a une. Puis réessayez |
 | Des textes restent en anglais après une mise à jour | Ouvrez la page quand aucune charge n’est en cours, avec Internet sur la borne |

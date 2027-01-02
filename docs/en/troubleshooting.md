@@ -45,7 +45,7 @@ The charger answers each message. `{"accepted":true}` means it has the values. O
 | `403` | Use the charger's IP address in the sender's address |
 | `409` `inputs_changed` | Settings were saved while the message arrived. Send it again with a fresh value |
 | `400` | The message is not a plain list of fields and numbers: no unit, no quotes around a number, no time |
-| `422` with a field name | That value is not set to **HTTP** on the page, is out of range (mA instead of A, for example), or the range is in the other unit |
+| `422` with a field name | That value is not set to **HTTP** on the page, is out of range (mA instead of A, for example), or the driving range is in the other unit (km or miles) |
 | `503` | The charger is busy, for example during a reset. The next message will do |
 
 **The row says "The sender reported no value":** the sender sent `null`. Look at its sensor. **"Nothing received from the sender yet."**: nothing arrived since the last start or save. Test with the [`curl` example](home-meter.md#send-the-values-over-http).
@@ -97,7 +97,7 @@ Open **Settings** > **Firmware**. The running version only changes if the update
 | No language button at the top | The buttons show only when the charger is on your home Wi-Fi and its own `nova-` network is off. If you once pressed **English**, choose under **Settings** > **Language** |
 | **The charger cannot reach the Internet.** | Check that your router has Internet. Just after the charger starts, wait a minute. Without Internet, it stays in English |
 | **Try again after the charge.** | MQTT is on and the car is charging. Wait for the end, or tap **Pause**, then choose the language again |
-| **Remove a language first.** | Three are kept. Remove one under **Settings** |
+| **Remove a language first.** | A Wi-Fi board with 4 MB of memory keeps three. Remove one under **Settings** |
 | **Too many tries. Try again later.** | Wait up to an hour |
 | **Charger busy. Try again.** or **The download failed.** | Wait a few minutes, and for the end of an update if one is running. Then try again |
 | Some texts are in English after an update | Open the page when no charge is running, with Internet on the charger |

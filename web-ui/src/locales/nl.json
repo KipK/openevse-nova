@@ -1038,7 +1038,7 @@
   "backup.stopped": "Herstellen gestopt bij {page}. {why}",
   "backup.done": "Instellingen hersteld. Controleer de metingen en kies daarna de modus.",
   "mqtt.grid_overrun": "Signaal limiet overschreden",
-  "measurements.hint.grid_overrun": "Optioneel. AAN of UIT. Kan de stroom alleen verlagen.",
+  "measurements.hint.grid_overrun": "Optioneel. ON of OFF. Kan de stroom alleen verlagen.",
   "source.hint_overrun": "Optioneel. Kan de stroom alleen verlagen.",
   "measurements.overrun_delay": "Wachttijd voor 6 A",
   "measurements.overrun_delay_hint": "Daarna pauze, als er geen recente meterwaarde is.",

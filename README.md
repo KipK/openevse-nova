@@ -3,7 +3,9 @@
 **An alternative firmware for the Wi-Fi board of [OpenEVSE](https://www.openevse.com/) chargers.** Nearly all the
 features you know from the original firmware, rebuilt from scratch in Rust.
 
-**[Install it](docs/en/switch-to-nova.md) · Guides: [English](docs/en/README.md) | [Français](docs/fr/README.md) · [Home Assistant card](https://github.com/KipK/openevse-nova-card) · [API](api/README.md)**
+**[Install it](docs/en/switch-to-nova.md) · [Home Assistant card](https://github.com/KipK/openevse-nova-card) · [API](api/README.md)**
+
+**Guides:** [English](docs/en/README.md) · [Français](docs/fr/README.md) · [Español](docs/es/README.md) · [Deutsch](docs/de/README.md) · [Čeština](docs/cs/README.md) · [Nederlands](docs/nl/README.md) · [Italiano](docs/it/README.md) · [Português](docs/pt/README.md) · [Magyar](docs/hu/README.md) · [简体中文](docs/zh/README.md) · [日本語](docs/ja/README.md) · [한국어](docs/ko/README.md)
 
 <table align="center">
   <tr><th colspan="2">Nova on a computer, day and night</th></tr>
@@ -126,7 +128,7 @@ to the original firmware from your browser.
 
 Your charger needs the standard OpenEVSE Wi-Fi board and a controller in version 8.2.3 or later.
 
-**[Switch to Nova](docs/en/switch-to-nova.md)** shows how to check your charger, install Nova and go back.
+**[Switch to Nova](docs/en/switch-to-nova.md)** shows how to check your charger, install Nova and go back. For a new board, or a charger that no longer answers, [install it by USB](docs/en/install-usb.md).
 Only install files from a trusted source: Nova checks that a file is sound, not who published it.
 
 <details>
@@ -285,7 +287,7 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | `api/` | [HTTP and WebSocket reference](api/README.md), [OpenAPI contract](api/openapi.yaml), checks and [MQTT topics](api/mqtt.md) |
 | `web-ui/` | The web UI (Svelte 5), embedded in the firmware with its English texts; the other languages are downloaded on demand. Has its own [README](web-ui/README.md) |
 | `ui/` | Early web UI mockups |
-| `docs/` | User documentation in [English](docs/en/README.md) (`docs/en/`) and [French](docs/fr/README.md) (`docs/fr/`), its pictures (`docs/images/`), and `docs/help/`, the short texts behind the "?" of the web UI |
+| `docs/` | User documentation in [English](docs/en/README.md) (`docs/en/`) and the eleven other languages of the page (`docs/<code>/`), its pictures (`docs/images/`), and `docs/help/`, the short texts behind the "?" of the web UI |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |
 | `tools/check.sh` | Runs locally the CI jobs that the changed files concern |
 | `tools/nova-nvs/` | Host tool that builds and inspects `nvs` images (provisioning, test fixtures) |

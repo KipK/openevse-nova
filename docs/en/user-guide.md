@@ -81,7 +81,7 @@ Anyone on your Wi-Fi can start or stop charging, unless [a badge is required](ba
 
 ![The Charging screen: power on a green block filled with the car’s battery, allowed maximum, battery, energy, time, mode and the Pause button](../images/en/charging.png)
 
-The top of the screen says what is happening, for example **No vehicle connected**, **Vehicle connected**, **Charging now** or **Charging paused**. A badge, **Plugged in** or **Unplugged**, tells about the car in the other cases.
+The top of the screen says what is happening, for example **No vehicle connected**, **Vehicle connected**, **Charging now** or **Charging paused**. A label, **Plugged in** or **Unplugged**, tells about the car in the other cases.
 
 During a charge, this block fills like a gauge: with your car’s battery, or else with what a charging limit has used. The dashed line marks the battery level where the charge stops. Without either, the block is one plain colour.
 
@@ -125,9 +125,9 @@ To change the brightness and the delay before rest, open **Settings** > **Light 
 
 ## The charger's screen
 
-If your charger has a two-line screen, Nova can write on it, in English, French, Spanish, German, Czech, Dutch, Italian or Portuguese, without accents. Nothing is downloaded. The screen cannot show Chinese, Japanese or Korean. It takes a controller of version 8.2.3 or later: see **Controller firmware** in **Settings** > **Charger status**.
+If your charger has a two-line screen, Nova can write on it, in English, French, Spanish, German, Czech, Dutch, Italian, Portuguese or Hungarian, without accents. Nothing is downloaded. The screen cannot show Chinese, Japanese or Korean. It takes a controller of version 8.2.3 or later: see **Controller firmware** in **Settings** > **Charger status**.
 
-Open **Settings** > **Light and screen**, choose a language under **Screen text**, for example **English**, then **Save** just below. The language of your page comes first in the list, when the screen can show it. This choice is for the screen only. **The charger itself** gives the screen back.
+Open **Settings** > **Light and screen**, choose a language under **Screen text**, for example **English**, then **Save** just below. The language of your page comes first in the list, when the screen can show it. This choice is for the screen only. To give the screen back to the charger, choose **The charger itself**.
 
 The first line says what the charger is doing, and the current. The second shows in turn the energy of this charge, the next scheduled start or end, and the address of the Nova page. For example, during a charge:
 
@@ -168,14 +168,14 @@ On 4 May 2027 at 1:30 in the morning, you plugged in; the car took 12.4 kWh in 2
 
 ## Choose your language
 
-The page speaks English. You can add French, Spanish, German, Czech, Dutch, Italian, Portuguese, Chinese (simplified), Japanese or Korean.
+The page speaks English. You can add French, Spanish, German, Czech, Dutch, Italian, Portuguese, Hungarian, Chinese (simplified), Japanese or Korean.
 
 **From the top of the page.** If your phone is in one of these languages and the charger does not have it yet, two buttons appear at the top, for example **Français** and **English**. Press **Français**: the charger downloads French, then the page changes. Press **English** to stay in English: the buttons do not come back on this browser.
 
 **From Settings.** Open **Settings** and choose under **Language**. To remove a language, press **Remove** with its name, just below, for example **Remove Deutsch**.
 
 - One download is enough for the whole house. Each phone or computer keeps its own choice.
-- The charger keeps **three** added languages. For a fourth, remove one first.
+- If the Wi-Fi board has 4 MB of memory, the charger keeps **three** added languages. For a fourth, remove one first. With 16 MB, it keeps **all of them**.
 - No password is needed: anyone on your Wi-Fi can add or remove a language.
 - The charger needs Internet, and the time, which it gets from Internet. Without Internet, it stays in English for now.
 - **With MQTT on**, add a language between two charges, not during one. MQTT stops for 30 seconds at most and comes back by itself.
@@ -183,7 +183,7 @@ The page speaks English. You can add French, Spanish, German, Czech, Dutch, Ital
 
 **Was your page in French and now it is in English?** An earlier development version had French built in. Press **Français** at the top, once.
 
-The "?" help windows and these guides are in English and French only. In the other languages, the help is in English. Problem? See [A language does not arrive](troubleshooting.md#a-language-does-not-arrive).
+The "?" help windows and these guides exist in all these languages. The pictures show the page in English. Problem? See [A language does not arrive](troubleshooting.md#a-language-does-not-arrive).
 
 ## Update Nova
 

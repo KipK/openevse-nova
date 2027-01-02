@@ -833,7 +833,7 @@
   "fault.16": "Portata del cavo non trovata",
   "fault.17": "Guasto della memoria del controller",
   "fault.unknown": "Anomalia sconosciuta del controller",
-  "status.health": "Stato della wallbox",
+  "status.health": "Salute della wallbox",
   "status.last_values": "Ultimi valori noti",
   "status.on": "Attivo",
   "status.off": "Disattivato",

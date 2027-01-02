@@ -213,7 +213,7 @@ Si la charge reprend normalement, laissez les deux options désactivées. Sinon,
 
 Dans **Réglages** > **Véhicule**, essayez une option à la fois. Appuyez sur **Enregistrer** juste sous les interrupteurs. Le réglage s’applique immédiatement, sans MQTT.
 
-- **Réveiller la voiture**. Si la voiture ne demande aucun courant pendant une minute après la reprise, Nova met la charge en pause, coupe brièvement le signal envoyé à la voiture et lui propose à nouveau du courant. La coupure dure 10 secondes au premier essai et 30 secondes au second. La borne peut afficher « Disabled » pendant chaque coupure. En mode Solaire, chaque essai attend de nouveau un surplus suffisant.
+- **Réveiller la voiture**. Si la voiture ne demande aucun courant pendant une minute après la reprise, Nova met la charge en pause, coupe brièvement le signal envoyé à la voiture et lui propose à nouveau du courant. La coupure dure 10 secondes au premier essai et 30 secondes au second. La borne peut afficher « Disabled » ou « Desactivee » pendant chaque coupure. En mode Solaire, chaque essai attend de nouveau un surplus suffisant.
 - **Charge courte au branchement**. Si la voiture doit attendre le soleil ou un créneau, Nova lui propose jusqu’à 8 A pendant 30 secondes de charge avant d’attendre. **Cette charge peut consommer du courant du réseau**, même en dehors de vos horaires habituels. Essayez cette option au prochain branchement. Une pause manuelle et le délestage restent prioritaires.
 
 Le résultat dépend de la voiture. Après deux essais sans succès, l’écran **Charge** indique que la voiture ne demande pas de courant. Elle est peut-être déjà chargée, en veille ou en attente de son propre créneau.

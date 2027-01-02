@@ -1,4 +1,4 @@
-[English](../en/README.md)
+[English](../en/README.md) · [Español](../es/README.md) · [Deutsch](../de/README.md) · [Čeština](../cs/README.md) · [Nederlands](../nl/README.md) · [Italiano](../it/README.md) · [Português](../pt/README.md) · [Magyar](../hu/README.md) · [简体中文](../zh/README.md) · [日本語](../ja/README.md) · [한국어](../ko/README.md)
 
 # OpenEVSE Nova
 
@@ -21,6 +21,7 @@ Toute personne connectée à votre Wi-Fi peut démarrer ou arrêter la charge et
 ## Installer et configurer Nova
 
 - **[Passer à Nova depuis le firmware d’origine](switch-to-nova.md)**
+- [Installer Nova par USB](install-usb.md) : carte neuve, ou borne qui ne répond plus
 - [Première configuration, Wi-Fi et mises à jour](installation.md)
 - [Courants maximaux, contrôles de sécurité et calibrage](charger-settings.md) (installateur)
 - [Connexion du compteur et domotique](home-meter.md)
