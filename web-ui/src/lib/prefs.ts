@@ -2,7 +2,7 @@
 // and stays in the storage of this tab. Never the PIN or a password.
 // Every call names its key as a literal so the lint can check it.
 /** English, in the image, then the languages that Nova can keep. */
-export const languages = ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko'] as const;
+export const languages = ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko', 'hu'] as const;
 export type Lang = typeof languages[number];
 const isLang = (code: string | null | undefined): code is Lang => languages.includes(code as Lang);
 export type ThemeChoice = 'auto' | 'light' | 'dark';

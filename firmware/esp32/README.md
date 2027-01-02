@@ -134,7 +134,8 @@ NOVA_LINT=1 firmware/esp32/build.sh <kind> <chip>   # clippy -D warnings for tha
 
 `build.sh` sets `NOVA_IMAGE`; `build.rs` refuses every other combination. Output:
 `dist/nova-<kind>-<chip>.bin` (app image) and `.merged.bin` (bootloader + partition table + optional
-`nvs` image + app, for esp-emu). The build limits are 1,671,168 B for `release esp32` and
+`nvs` image, never in a release, + app, for esp-emu). `release esp32` also makes `.merged-16mb.bin`, and `check-usb.sh` reads back from both the
+flash size and the partition table: they are the two USB files (`m6-github-update` D1e). The build limits are 1,671,168 B for `release esp32` and
 1,769,472 B for the images that never ship: `test`, `emu`, and `release esp32s3`, which only runs in the emulator.
 Use `NOVA_SIZE_GATE` to lower the limit for any image kind. `build.rs`
 also fails when the embedded UI (`ui/*`, zopfli gzip, `ui_pack.rs`) exceeds 134,656 B and prints its size; the
@@ -198,13 +199,14 @@ Development is offered it: if the **nightly** run then fails on that commit, del
 
 ### 2. Beta
 
-Before a version, complete the ten language files: `node web-ui/scripts/locales.mjs --complete` must pass.
+Before a version, complete the language files: `node web-ui/scripts/locales.mjs --complete` must pass.
 
 1. On a charger, install the development version from its Firmware page (channel Development) and try it. Note its
    7 characters: they name the commit.
 2. **Actions** > **release** > **Run workflow**, branch `main`: version `v1.3.0-beta.1`, commit = those 7 characters.
 3. Check that **release**, then **site**, are green. The release page holds `nova-esp32-v1.3.0-beta.1.bin` (update
-   file) and `nova-esp32-v1.3.0-beta.1-usb.bin` (first installation), and can no longer be changed.
+   file, every board), `nova-esp32-v1.3.0-beta.1-usb-4mb.bin` and `nova-esp32-v1.3.0-beta.1-usb-16mb.bin` (first
+   installation by USB, one per size of flash), and can no longer be changed.
 
 ### 3. Stable
 
@@ -229,7 +231,7 @@ The run fails before anything is written, so there is no tag and the same versio
 - **site**: start it by hand, **Actions** > **site** > **Run workflow**, branch `main`.
 - GitHub refuses the tag to the workflow (to be seen at the first version): delete the draft, download the artifact
   `release-files` from the run page, then **Releases** > **Draft a new release**: the version as a new tag, the commit
-  as target, both files, **Set as a pre-release** for a beta, **Publish**. Then run **site** by hand.
+  as target, the three files, **Set as a pre-release** for a beta, **Publish**. Then run **site** by hand.
 
 ### Withdraw a version
 

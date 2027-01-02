@@ -1,10 +1,11 @@
-"""L2: the version that the charger downloads itself (change `m6-github-update`, tasks 3.3 and 4.1; spec
+"""L2: the version that the charger downloads itself (change `m6-github-update`, tasks 3.3, 4.1 and 4.3; spec
 `published-updates`). esp-emu esp32s3 only, the `test` images A and B of test_ota.py, the site of `download_support` on
 the host.
 
-The tests run in order on one unit without a controller. The first ones switch nothing. The last two install a
-version each, so the unit ends on the other slot twice. The other failures are in `test_download_restart.py`,
-`test_download_site.py` and `test_download_network.py`, the charge in `test_download_hold.py`.
+The tests run in order on one unit without a controller. The first ones switch nothing. The last ones install five
+versions, so the unit changes slot each time: two stable versions, a beta, a development version, and an older one over
+it. The other failures are in `test_download_restart.py`, `test_download_site.py` and `test_download_network.py`, the
+charge in `test_download_hold.py`.
 
 L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_MQTT=1 and NOVA_L2_SNTP=1. Logs in `artifacts/download/`.
 """
@@ -12,13 +13,14 @@ import time
 
 import pytest
 
-from download_support import (OFF_STORED_S, OPENS, RUNS, after_mqtt, download, download_unit, failed, free_heap,
-                              given_back, images_of_the_site, ready_site, start, update_over, wait_received)
-from mqtt_support import CLIENT_ID, STACK_BOUND, main_stack_high_water
+from download_support import (OFF_STORED_S, OPENS, RUNS, accepts_an_update, after_mqtt, download, download_unit, failed,
+                              free_heap, given_back, images_of_the_site, published, ready_site, start, update_over,
+                              wait_received)
+from mqtt_support import CLIENT_ID, MEASUREMENTS, MQTT, STACK_BOUND, main_stack_high_water
 from nvs_support import SECTOR
 from ota_chain import ARTIFACTS, USER_STORED, post_json, state_doc, uptime_ms, wait_confirmed_boot
-from test_http import wait_until
-from test_ota import BANNER, _erases, _log, _otadata
+from test_http import http_request, wait_until
+from test_ota import BANNER, _auth, _erases, _log, _otadata
 
 pytestmark = RUNS
 WORKDIR = ARTIFACTS / "download"
@@ -26,10 +28,7 @@ WORKDIR = ARTIFACTS / "download"
 
 @pytest.fixture(scope="module")
 def images():
-    images = images_of_the_site()
-    # The file of another version under this address.
-    images["site"]["v1.3.0"] = images["site"]["v1.2.0"]
-    return images
+    return images_of_the_site()
 
 
 @pytest.fixture(scope="module")
@@ -44,11 +43,15 @@ def site(unit, images):
         yield site
 
 
-def test_scenario_another_version_in_the_file(unit, site):
-    """The file has the version v1.2.0 where v1.3.0 was asked for: 422 `invalid_image`, reason `version`, after one
-    range, with nothing erased."""
+@pytest.mark.parametrize("asked, sent", [
+    ("v1.3.0", "v1.2.0"), ("v1.3.0-beta.2", "v1.3.0"), ("v1.3.0", "v1.3.0-beta.2"),
+], ids=["another", "stable_for_its_beta", "beta_for_its_stable"])
+def test_scenario_another_version_in_the_file(unit, site, images, asked, sent):
+    """The file has another version than the one asked for, the whole of which may begin it or the other way round: 422
+    `invalid_image`, reason `version`, after one range, with nothing erased."""
     free, erases, otadata = free_heap(unit), _erases(unit), _otadata(unit, WORKDIR)
-    status, doc = download(unit, "v1.3.0")
+    site.images = {asked: published(images["site"]["v1.2.0"], sent)}
+    status, doc = download(unit, asked)
     failed({"status": status, "doc": doc}, 422, "invalid_image", "version")
     assert site.ranges == [(0, 1)]
     assert _erases(unit) == erases and _otadata(unit, WORKDIR) == otadata
@@ -142,3 +145,28 @@ def test_scenario_a_cut_is_resumed(unit, site, images):
     assert site.ranges == [(first, 1) for first in range(0, again + 1, SECTOR)] \
         + [(first, 2) for first in range(again, size, SECTOR)]
     given_back(unit, free)
+
+
+def _settings(unit) -> dict:
+    """What an update must keep, as a page with a session reads it. The state of the connection is not a setting."""
+    session = _auth(unit)
+    docs = {}
+    for path in (MQTT, MEASUREMENTS, "/api/v1/installer/limits", "/api/v1/installer/host-names", "/api/v1/schedule"):
+        status, _, doc = http_request(unit.port, "GET", path, headers=session, timeout=20)
+        assert status == 200, (path, status, doc)
+        docs[path] = {name: value for name, value in doc.items() if name not in ("status", "mqtt_state", "readings")}
+    return {**docs, "mode": state_doc(unit)["mode"]}
+
+
+def test_scenario_beta_then_development_then_an_older_version(unit, site, images):
+    """`v1.3.0-beta.2`, the development version `1a2b3c4`, which has no number, then `v1.2.0`, lower than the beta: each
+    is downloaded, starts and is kept, with the settings of the unit. Nova compares no number (design D1c)."""
+    assert post_json(unit, "/api/v1/commands/mode", {"mode": "off"})[0] == 200
+    kept = _settings(unit)
+    assert kept["mode"] == "off" and kept[MQTT]["enabled"] is True, kept
+    for version in ("v1.3.0-beta.2", "1a2b3c4", "v1.2.0"):
+        boots = _log(unit).count(BANNER)
+        status, doc = download(unit, version)
+        _installed(unit, images, version, boots, status, doc)
+        assert _settings(unit) == kept
+        accepts_an_update(unit, site)  # the address of the test site is lost at each restart

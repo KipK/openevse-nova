@@ -23,7 +23,7 @@
 //!   is written;
 //! - the job does not end with the client: a download goes on without it.
 
-use evse_core::language::{PackCode, PACKS_KEPT, PACK_MAX_BYTES};
+use evse_core::language::{PackCode, PACK_MAX_BYTES};
 use heapless::String;
 
 use crate::error::ApiError;
@@ -161,8 +161,8 @@ pub struct Unit<'a, 'v> {
     /// The languages kept: `None` until the start has read them ([`packs_read`]). A unit without a
     /// pack area has read them: none.
     pub kept: Option<&'v [PackCode]>,
-    /// The data partition can hold packs.
-    pub storage: bool,
+    /// How many languages the data partition has room for; 0 when it can hold none.
+    pub capacity: usize,
     pub clock_set: bool,
     /// The running image is confirmed.
     pub confirmed: bool,
@@ -192,7 +192,8 @@ pub fn admit_add<'a>(
     now_ms: u64,
 ) -> Result<LanguageJob<'a>, ApiError> {
     let kept = packs_read(unit.kept)?;
-    if kept.len() >= PACKS_KEPT && !kept.contains(&code) {
+    let full = kept.len() >= unit.capacity && !kept.contains(&code);
+    if full && unit.capacity > 0 {
         return Err(ApiError::LanguagesFull);
     }
     if !unit.clock_set {
@@ -206,7 +207,7 @@ pub fn admit_add<'a>(
     if unit.access_point || !unit.memory.allows() {
         return Err(ApiError::Busy);
     }
-    if !unit.storage {
+    if unit.capacity == 0 {
         return Err(ApiError::StorageError);
     }
     limit.admit(now_ms)?;

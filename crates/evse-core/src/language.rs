@@ -3,8 +3,9 @@
 
 /// A pack is the locale file of the page, compressed, and no larger than this.
 pub const PACK_MAX_BYTES: u32 = 28_608;
-/// How many Nova keeps.
-pub const PACKS_KEPT: usize = 3;
+/// The most that Nova keeps: all of them. How many a unit keeps comes from its partition table
+/// (`nvs_map::Packs::capacity`).
+pub const PACKS_KEPT_MAX: usize = PackCode::ALL.len();
 
 /// In the order of the number that a pack has on the flash: append only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,10 +20,11 @@ pub enum PackCode {
     Zh,
     Ja,
     Ko,
+    Hu,
 }
 
 impl PackCode {
-    pub const ALL: [PackCode; 10] = [
+    pub const ALL: [PackCode; 11] = [
         PackCode::Fr,
         PackCode::Es,
         PackCode::De,
@@ -33,12 +35,14 @@ impl PackCode {
         PackCode::Zh,
         PackCode::Ja,
         PackCode::Ko,
+        PackCode::Hu,
     ];
 
     pub fn code(self) -> &'static str {
         // Not a `match`: the ESP32 linker script would keep its table in RAM.
-        static CODES: [&str; PackCode::ALL.len()] =
-            ["fr", "es", "de", "cs", "nl", "it", "pt", "zh", "ja", "ko"];
+        static CODES: [&str; PackCode::ALL.len()] = [
+            "fr", "es", "de", "cs", "nl", "it", "pt", "zh", "ja", "ko", "hu",
+        ];
         CODES[self as usize]
     }
 
@@ -62,8 +66,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ten_codes_keep_their_numbers() {
-        let codes = ["fr", "es", "de", "cs", "nl", "it", "pt", "zh", "ja", "ko"];
+    fn the_codes_keep_their_numbers() {
+        let codes = [
+            "fr", "es", "de", "cs", "nl", "it", "pt", "zh", "ja", "ko", "hu",
+        ];
         for (number, code) in (0..).zip(codes) {
             let pack = PackCode::parse(code.as_bytes()).unwrap();
             assert_eq!((pack.number(), pack.code()), (number, code));
@@ -72,6 +78,6 @@ mod tests {
         for other in [&b"en"[..], b"xx", b"", b"FR"] {
             assert_eq!(PackCode::parse(other), None);
         }
-        assert_eq!(PackCode::from_number(10), None);
+        assert_eq!(PackCode::from_number(11), None);
     }
 }

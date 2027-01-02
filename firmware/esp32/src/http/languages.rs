@@ -136,7 +136,8 @@ fn asked(
 #[inline(never)]
 fn open(api: Api, code: PackCode, known: Option<&[u8]>) -> Result<Done, ApiError> {
     let packs = api.shared.packs;
-    let (pack, described) = packs_read(packs.kept(|at, pack| (at, *pack)))?
+    let list = packs.list();
+    let (pack, described) = packs_read(packs.each(&list, |at, pack| (at, pack)))?
         .into_iter()
         .find(|(_, pack)| pack.code == code)
         .ok_or(ApiError::NotFound)?;
@@ -257,7 +258,7 @@ fn admit(packs: &'static Place, code: PackCode) -> Result<LanguageJob<'static>, 
     let snapshot = latest();
     let unit = Unit {
         kept: kept.as_deref(),
-        storage: packs.storage,
+        capacity: packs.capacity(),
         clock_set: sntp::unix_s().is_some(),
         confirmed: ota::published().is_some_and(|image| image.state().confirmed),
         mqtt_enabled: mqtt_enabled(),

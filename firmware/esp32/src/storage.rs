@@ -59,7 +59,7 @@ pub struct Storage {
     /// The sector of the broker certificate; `None` without a map or a place for it, and then a
     /// certificate is refused.
     pub certificate: Option<CertificateArea>,
-    /// The sectors of the language packs; `None` without a map or a place for them.
+    /// The places of the language packs; `None` without a map or a place for them.
     pub packs: Option<PackArea>,
     /// Built in its static (`config_task::load`), not yet in its slot (`config_task::install`).
     pub config: &'static mut ConfigManager,

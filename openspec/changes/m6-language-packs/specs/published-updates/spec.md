@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: The site holds the languages
-Each time the site is made, it SHALL hold the ten packs of every version tag, each made from the files of that tag at an address made of the version and the code, and those of `main` at an address of their own. The packs of a tag SHALL stay when its release is withdrawn. The file that names the versions SHALL hold nothing else than one version for each channel. A language file that cannot be read SHALL leave the site as it is.
+Each time the site is made, it SHALL hold the packs of every version tag, one for each language that the tag has, each made from the files of that tag at an address made of the version and the code, and those of `main` at an address of their own. The packs of a tag SHALL stay when its release is withdrawn. The file that names the versions SHALL hold nothing else than one version for each channel. A language file that cannot be read SHALL leave the site as it is.
 
 #### Scenario: New version
 - **WHEN** the site names `v1.2.0` as the latest version
-- **THEN** the ten packs of `v1.2.0` can be read on it
+- **THEN** the packs of `v1.2.0` can be read on it
 
 #### Scenario: Charger on an old version
 - **WHEN** five versions were published after `v1.0.0`

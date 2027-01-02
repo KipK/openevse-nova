@@ -1,8 +1,9 @@
-//! The language packs in sectors 2 to 29 of the data partition (change `m6-language-packs`, design
+//! The language packs in the data partition (change `m6-language-packs`, design
 //! D2, D7; spec `language-packs`).
 //!
-//! Four places of seven sectors. The pack is at the start of its place, and the last 64 B of the
-//! place describe it: the mark (Nova's and the number of the format), the code, the source, the
+//! Places of seven sectors, 4 to 12 of them, as many as the partition has room for: four in sectors 2
+//! to 29, the others from sector 32, after the broker's certificate. The pack is at the start of its
+//! place, and the last 64 B of the place describe it: the mark (Nova's and the number of the format), the code, the source, the
 //! length (`u16` LE), the CRC-32 of the pack, the version of the image that stored it (48 B,
 //! padded with zeros), and the CRC-32 of the 60 bytes before. A place without a description that
 //! holds, or whose pack is not the one described, is free.
@@ -11,8 +12,8 @@
 //! written once the whole pack was read back. So a cut at any point leaves the former pack or the
 //! new one.
 //!
-//! At most [`PACKS_KEPT`] packs are listed. A fourth place may hold a description: of an addition
-//! left after it, or of a pack whose description could not be read at a start. It counts as free
+//! At most [`Packs::capacity`] packs are listed, one less than the places. The spare one may hold a
+//! description: of an addition left after it, or of a pack whose description could not be read at a start. It counts as free
 //! and is dropped by the next addition.
 //!
 //! [`Packs`] is the list, and [`Packs::perform`] the one way to the flash: **one [`PackOp`] is one
@@ -25,18 +26,25 @@ use core::ops::Range;
 
 use config::{crc32, crc32_update};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
-use evse_core::language::{PackCode, PACKS_KEPT, PACK_MAX_BYTES};
+use evse_core::language::{PackCode, PACKS_KEPT_MAX, PACK_MAX_BYTES};
 
-use crate::{FLASH_SECTOR, FLASH_WORD};
+use crate::{CERTIFICATE_SECTOR, FLASH_SECTOR, FLASH_WORD};
 
 /// The first sector of the packs, counted from 0 in the data partition.
-pub(crate) const PACKS_FIRST_SECTOR: u32 = 2;
-pub const PACK_PLACES: u8 = 4;
+const FIRST_SECTOR: u32 = 2;
+/// The places before the certificate, which every usable partition has.
+pub(crate) const PACK_PLACES_MIN: u8 = 4;
+/// One for each language, and a spare one.
+pub const PACK_PLACES_MAX: u8 = PACKS_KEPT_MAX as u8 + 1;
+/// The first sector of the further places: the one between is the last of the smallest partition.
+const FURTHER_SECTOR: u32 = CERTIFICATE_SECTOR + 2;
 const PLACE_SECTORS: u8 = 7;
 const PLACE_BYTES: u32 = PLACE_SECTORS as u32 * FLASH_SECTOR as u32;
 const DESCRIPTION: usize = 64;
 const DESCRIPTION_AT: u32 = PLACE_BYTES - DESCRIPTION as u32;
 const _: () = assert!(DESCRIPTION_AT == PACK_MAX_BYTES);
+const _: () =
+    assert!(FIRST_SECTOR + PACK_PLACES_MIN as u32 * PLACE_SECTORS as u32 == CERTIFICATE_SECTOR);
 /// The sector of the description: erased first, and alone by a removal.
 const LAST_SECTOR: u8 = PLACE_SECTORS - 1;
 const MARK: [u8; 4] = *b"NvL\x01";
@@ -45,13 +53,29 @@ const VERSION_MAX: usize = 48;
 pub const PACK_WRITE: usize = 1024;
 pub const PACK_READ: usize = 2048;
 
-/// The 28 sectors, from [`find_pack_area`](crate::find_pack_area) only.
+/// The places, from [`find_pack_area`](crate::find_pack_area) only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PackArea(pub(crate) u32);
+pub struct PackArea {
+    /// The flash address of the first sector of the packs.
+    pub(crate) start: u32,
+    /// [`PACK_PLACES_MIN`] to [`PACK_PLACES_MAX`].
+    pub(crate) places: u8,
+}
 
 impl PackArea {
-    pub fn range(&self) -> Range<u32> {
-        self.0..self.0 + u32::from(PACK_PLACES) * PLACE_BYTES
+    /// The first sector of a place in the data partition.
+    const fn sector(place: u8) -> u32 {
+        let (first, nth) = match place.checked_sub(PACK_PLACES_MIN) {
+            None => (FIRST_SECTOR, place),
+            Some(nth) => (FURTHER_SECTOR, nth),
+        };
+        first + nth as u32 * PLACE_SECTORS as u32
+    }
+
+    /// From the first sector of `places` places to the one after the last.
+    pub(crate) fn sectors(places: u8) -> Range<u32> {
+        let last = Self::sector(places.saturating_sub(1));
+        FIRST_SECTOR..last + u32::from(PLACE_SECTORS)
     }
 
     /// The flash address of `len` bytes at `at` of `place`, if they lie whole inside it: asked
@@ -60,8 +84,8 @@ impl PackArea {
         let end = u32::try_from(len)
             .ok()
             .and_then(|len| at.checked_add(len))?;
-        (place < PACK_PLACES && end <= PLACE_BYTES)
-            .then(|| self.0 + u32::from(place) * PLACE_BYTES + at)
+        (place < self.places && end <= PLACE_BYTES)
+            .then(|| self.start + (Self::sector(place) - FIRST_SECTOR) * FLASH_SECTOR as u32 + at)
     }
 }
 
@@ -157,7 +181,7 @@ const DROP_FAILURES: u8 = 2;
 /// Places of the area, at most all of them, in the order in which to [`PackOp::Drop`] them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Places {
-    list: [u8; PACK_PLACES as usize],
+    list: [u8; PACK_PLACES_MAX as usize],
     len: u8,
     next: u8,
 }
@@ -228,27 +252,45 @@ pub enum PackOp {
     },
 }
 
-/// The list of the packs.
+/// The list of the packs. It is on the heap, as long as the area has places.
 #[derive(Clone, Debug)]
 pub struct Packs {
     area: PackArea,
-    places: [Place; PACK_PLACES as usize],
+    /// One per place of `area`.
+    places: Vec<Place>,
     /// The drops that failed, per place.
-    failed: [u8; PACK_PLACES as usize],
+    failed: [u8; PACK_PLACES_MAX as usize],
     /// The last place written: the next one is taken after it, in turn.
     last: u8,
     serial: u32,
 }
 
 impl Packs {
-    fn empty(area: PackArea) -> Packs {
-        Packs {
+    /// `None` without memory for the list.
+    fn empty(area: PackArea) -> Option<Packs> {
+        let count = usize::from(area.places);
+        let mut places = Vec::new();
+        places.try_reserve_exact(count).ok()?;
+        places.resize(count, Place::Free);
+        Some(Packs {
             area,
-            places: [Place::Free; PACK_PLACES as usize],
-            failed: [0; PACK_PLACES as usize],
-            last: PACK_PLACES - 1,
+            places,
+            failed: [0; PACK_PLACES_MAX as usize],
+            last: area.places.saturating_sub(1),
             serial: 0,
-        }
+        })
+    }
+
+    /// How many languages can be kept: one place stays spare, for the pack that replaces another one.
+    pub fn capacity(&self) -> usize {
+        self.places.len().saturating_sub(1)
+    }
+
+    /// Becomes `other`, the same list later: nothing is allocated.
+    pub fn follow(&mut self, other: &Packs) {
+        self.places.clone_from(&other.places);
+        (self.area, self.failed) = (other.area, other.failed);
+        (self.last, self.serial) = (other.last, other.serial);
     }
 
     /// The listed packs, in the order of their places.
@@ -274,7 +316,7 @@ impl Packs {
     }
 
     /// The addition of a pack of `len` bytes, stored by the image of `version`: `None` when the
-    /// length is none of a pack, or [`PACKS_KEPT`] other languages are kept. Nothing is written
+    /// length is none of a pack, or [`capacity`](Self::capacity) other languages are kept. Nothing is written
     /// before its first call.
     pub fn addition(
         &self,
@@ -283,12 +325,13 @@ impl Packs {
         source: PackSource,
         len: u32,
     ) -> Option<Addition> {
-        let full = self.find(code).is_none() && self.kept().count() >= PACKS_KEPT;
+        let full = self.find(code).is_none() && self.kept().count() >= self.capacity();
         if full || !(1..=PACK_MAX_BYTES).contains(&len) {
             return None;
         }
-        let place = (1..=PACK_PLACES)
-            .map(|i| (self.last + i) % PACK_PLACES)
+        let places = self.area.places;
+        let place = (1..=places)
+            .map(|i| (self.last + i) % places)
             .filter(|&place| !self.listed(place))
             // The first of them, or else the first that is given up, which fails at its drop.
             .min_by_key(|&place| self.given_up(place))?;
@@ -661,7 +704,7 @@ impl Addition {
         };
         match self.step {
             // Another language that stays described does not stop this one: a start lists at most
-            // `PACKS_KEPT`.
+            // `Packs::capacity`.
             Step::Clear(at) => {
                 self.step = if ok { Step::Clear(at + 1) } else { Step::Drop };
                 return Ok(());
@@ -723,12 +766,13 @@ pub struct PackScan {
 }
 
 impl PackScan {
-    pub fn new(area: PackArea) -> PackScan {
-        PackScan {
-            packs: Packs::empty(area),
+    /// `None` without memory for the list.
+    pub fn new(area: PackArea) -> Option<PackScan> {
+        Some(PackScan {
+            packs: Packs::empty(area)?,
             place: 0,
             checking: None,
-        }
+        })
     }
 
     /// One read into `block`, the caller's buffer of one sector, refused when smaller and never
@@ -741,7 +785,7 @@ impl PackScan {
         if block.capacity() < FLASH_SECTOR {
             return Err(PackFailed);
         }
-        if self.place >= PACK_PLACES {
+        if self.place >= self.packs.area.places {
             return Ok(false);
         }
         block.resize(FLASH_SECTOR, 0xFF);
@@ -772,11 +816,11 @@ impl PackScan {
         if self.checking.is_none() {
             self.place += 1;
         }
-        Ok(self.place < PACK_PLACES)
+        Ok(self.place < self.packs.area.places)
     }
 
     /// The list, for the image of `version`: of two packs of one language, the one of this version
-    /// is kept, else the first; of more than [`PACKS_KEPT`] languages, the first places.
+    /// is kept, else the first; of more languages than [`Packs::capacity`], the first places.
     pub fn finish(self, version: &str) -> Packs {
         let mut packs = self.packs;
         let version = Pack::padded(version);
@@ -797,10 +841,10 @@ impl PackScan {
                 }
             }
         }
-        let mut kept = 0;
+        let (mut kept, capacity) = (0, packs.capacity());
         for held in &mut packs.places {
             if let Place::Kept { pack, .. } = *held {
-                if kept == PACKS_KEPT {
+                if kept == capacity {
                     *held = Place::Stale(pack.code);
                 } else {
                     kept += 1;

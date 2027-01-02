@@ -119,12 +119,19 @@ development_image() {
   carries "${sha:0:7}" "$1"
 }
 
+whole_flash() { # <file> <MB>
+  [ -s "$1" ] || fail "$1 is missing"
+  [ "$(stat -c %s "$1")" = $(($2 * 1048576)) ] || fail "$1 is not a whole flash of $2 MB"
+}
+
 # A draft, completed then published: publishing makes the tag, so it comes last and a refusal leaves none.
 publish() {
-  local version=$1 commit=$2 app="$3/nova-esp32-$1.bin" usb="$3/nova-esp32-$1-usb.bin" refs releases
+  local version=$1 commit=$2 app="$3/nova-esp32-$1.bin" usb="$3/nova-esp32-$1-usb" refs releases
   local mark=() latest=--latest
   carries "$version" "$app"
-  [ -s "$usb" ] || fail "$usb is missing"
+  # Each is the whole flash of its board: one in the place of the other shows by its length.
+  whole_flash "$usb-4mb.bin" 4
+  whole_flash "$usb-16mb.bin" 16
   # Again, right before writing: a tag may have been pushed, or the beta withdrawn, during the build.
   refs=$(api git/matching-refs/tags/v --jq '.[].ref')
   higher "$version" <<<"${refs//refs\/tags\//}"
@@ -132,9 +139,12 @@ publish() {
   ! grep -Fxq -- "$version" <<<"$releases" \
     || fail "a release or a draft $version exists already. Delete a leftover draft, then run again"
   if [[ $version =~ $beta ]]; then mark=(--prerelease) latest=--latest=false; else tried "$version" "$commit"; fi
-  gh release create "$version" "$app" "$usb" --repo "$GITHUB_REPOSITORY" --target "$commit" --draft "${mark[@]}" \
-    --title "$version" --notes "- \`nova-esp32-$version.bin\`: update file, for the Firmware page of Nova.
-- \`nova-esp32-$version-usb.bin\`: USB file, for the first installation."
+  gh release create "$version" "$app" "$usb-4mb.bin" "$usb-16mb.bin" --repo "$GITHUB_REPOSITORY" --target "$commit" --draft "${mark[@]}" \
+    --title "$version" --notes "- \`nova-esp32-$version.bin\`: update file, for the Firmware page, whatever the board.
+- \`nova-esp32-$version-usb-4mb.bin\`: first installation by USB, board with 4 MB.
+- \`nova-esp32-$version-usb-16mb.bin\`: first installation by USB, board with 16 MB.
+
+An installation by USB erases every setting. Which board you have: see [Switch to Nova](https://github.com/$GITHUB_REPOSITORY/blob/$version/docs/en/switch-to-nova.md#install-nova-by-usb)."
   gh release edit "$version" --repo "$GITHUB_REPOSITORY" --draft=false "$latest"
 }
 

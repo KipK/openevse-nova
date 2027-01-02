@@ -80,16 +80,16 @@ test.describe('a browser in French', () => {
   });
 });
 
-test('Settings names the eleven languages, each in its own', async ({ page }) => {
+test('Settings names the languages, each in its own', async ({ page }) => {
   await charger(page, []);
   await page.goto('/#settings');
   await expect(page.getByRole('combobox', { name: 'Language' }).locator('option')).toHaveText(
-    ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어']);
+    ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어', 'Magyar']);
   await fits(page);
 });
 
 // The preview server has French only: the other packs are the files.
-for (const code of ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko']) {
+for (const code of ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko', 'hu']) {
   test(`no page scrolls sideways at 320 px, ${code}`, async ({ page }) => {
     await page.addInitScript(lang => localStorage.setItem('nova.lang', lang), code);
     await charger(page, [code]);

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::{env, fs};
 
 /// In the order of `screen::Language`.
-const LANGUAGES: [&str; 8] = ["en", "fr", "es", "de", "cs", "nl", "it", "pt"];
+const LANGUAGES: [&str; 9] = ["en", "fr", "es", "de", "cs", "nl", "it", "pt", "hu"];
 
 /// The keys and their columns, in the order of the rows that `screen.rs` reads: its states, its
 /// prompts, then the labels of the second line. A figure follows a word of less than 16 columns.

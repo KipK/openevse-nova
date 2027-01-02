@@ -16,7 +16,7 @@
 //! Reboot: the list is read again once the control loop runs, one read per turn of the `config` task.
 //! Until then nothing is published, which is not "none".
 
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, Ref, RefCell};
 use core::sync::atomic::Ordering;
 
 use alloc::boxed::Box;
@@ -27,7 +27,7 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::semaphore::{FairSemaphore, Semaphore};
 use embassy_sync::signal::Signal;
-use evse_core::language::{PACKS_KEPT, PackCode};
+use evse_core::language::{PACKS_KEPT_MAX, PackCode};
 use log::{info, warn};
 use nvs_map::{
     Addition, FLASH_SECTOR, Pack, PackArea, PackOp, PackPlaces, PackRef, PackScan, PackSource,
@@ -52,6 +52,9 @@ pub struct Place {
     call: Channel<NoopRawMutex, (u32, PackOp), 1>,
     answer: Signal<NoopRawMutex, (u32, PackOp, bool)>,
 }
+
+/// What the requests see of the list, `None` until it was read.
+pub type Listed<'a> = Ref<'a, Option<Packs>>;
 
 /// The side of the `config` task.
 pub struct Keeper {
@@ -92,17 +95,35 @@ impl Place {
     pub fn kept<T>(
         &self,
         each: impl Fn(PackRef, &Pack) -> T,
-    ) -> Option<heapless::Vec<T, PACKS_KEPT>> {
-        let listed = self.listed.borrow();
-        if self.storage && listed.is_none() {
+    ) -> Option<heapless::Vec<T, PACKS_KEPT_MAX>> {
+        self.each(&self.list(), each)
+    }
+
+    /// The list, for [`each`](Self::each). Not to be held across an `.await`: the `config` task changes it.
+    pub fn list(&self) -> Listed<'_> {
+        self.listed.borrow()
+    }
+
+    /// [`kept`](Self::kept), of a list that the results borrow from.
+    pub fn each<'l, T>(
+        &self,
+        list: &'l Listed<'_>,
+        each: impl Fn(PackRef, &'l Pack) -> T,
+    ) -> Option<heapless::Vec<T, PACKS_KEPT_MAX>> {
+        if self.storage && list.is_none() {
             return None;
         }
         let mut kept = heapless::Vec::new();
-        for (at, pack) in listed.iter().flat_map(Packs::kept) {
+        for (at, pack) in list.iter().flat_map(Packs::kept) {
             // Cannot fail: no more are listed.
             let _ = kept.push(each(at, pack));
         }
         Some(kept)
+    }
+
+    /// How many languages there is room for: 0 without a place for them, or while they are not read.
+    pub fn capacity(&self) -> usize {
+        self.listed.borrow().as_ref().map_or(0, Packs::capacity)
     }
 
     /// See [`Packs::addition`].
@@ -164,7 +185,9 @@ impl Keeper {
             if changes {
                 OP_IN_FLIGHT.store(false, Ordering::Release);
                 // Before the answer: a pack said to be stored can be read.
-                self.place.listed.replace(Some(packs.clone()));
+                if let Some(listed) = self.place.listed.borrow_mut().as_mut() {
+                    listed.follow(packs);
+                }
                 if !ok {
                     warn!("languages: a flash call failed");
                 }
@@ -192,10 +215,11 @@ impl Keeper {
                     return false;
                 };
                 // Without memory: again at the next turn.
-                let Some(block) = try_buffer(FLASH_SECTOR) else {
+                let (Some(scan), Some(block)) = (PackScan::new(area), try_buffer(FLASH_SECTOR))
+                else {
                     return false;
                 };
-                self.state = State::Reading(PackScan::new(area), block);
+                self.state = State::Reading(scan, block);
             }
             State::Reading(scan, block) => {
                 if block_on(scan.step(&mut map.outside(), block)) != Ok(true) {
@@ -215,6 +239,7 @@ impl Keeper {
         };
         let packs = scan.finish(build());
         info!("languages: {} kept", packs.kept().count());
+        // The one copy, far smaller than the block given back just above, in the same step.
         self.place.listed.replace(Some(packs.clone()));
         self.state = State::Kept(packs);
     }

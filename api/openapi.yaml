@@ -372,7 +372,7 @@ paths:
         description: A language that Nova can keep. Any other one is 404 `not_found`.
         schema:
           type: string
-          enum: [fr, es, de, cs, nl, it, pt, zh, ja, ko]
+          enum: [fr, es, de, cs, nl, it, pt, zh, ja, ko, hu]
     get:
       tags: [state]
       operationId: getLanguage
@@ -9834,10 +9834,11 @@ components:
           enum: [1, 3, null]
         languages:
           description: |
-            The language packs that Nova keeps, an empty list when there is none. Absent while
+            The language packs that Nova keeps, an empty list when there is none: up to three on a
+            4 MB board, all of them on a 16 MB one. Absent while
             Nova has not read them yet, just after a start. A change sends a new `info` message.
           type: array
-          maxItems: 3
+          maxItems: 11
           items:
             $ref: "#/components/schemas/Language"
     Language:
@@ -9847,7 +9848,7 @@ components:
       properties:
         code:
           type: string
-          enum: [fr, es, de, cs, nl, it, pt, zh, ja, ko]
+          enum: [fr, es, de, cs, nl, it, pt, zh, ja, ko, hu]
         version:
           type: string
           maxLength: 48
@@ -10385,7 +10386,7 @@ components:
       properties:
         display_text:
           type: string
-          enum: [controller, en, fr, es, de, cs, nl, it, pt]
+          enum: [controller, en, fr, es, de, cs, nl, it, pt, hu]
         off_at_rest:
           type: boolean
     InstallerDisplayTextUpdate:
@@ -12291,7 +12292,8 @@ components:
             code:
               const: name_taken
     ErrorLanguagesFull:
-      description: 409. Three languages are kept and another one is asked for.
+      description: |
+        409. There is no room for one more language: three are kept on a 4 MB board.
       type: object
       additionalProperties: false
       required: [error]

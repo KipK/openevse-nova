@@ -6,8 +6,8 @@ Languages of the web page that are not in the firmware: how they are published, 
 
 ## ADDED Requirements
 
-### Requirement: English is built in and ten languages can be added
-The firmware image SHALL hold the English texts of the page and no other language of the page. Nova SHALL accept packs for exactly these codes: `fr`, `es`, `de`, `cs`, `nl`, `it`, `pt`, `zh`, `ja` and `ko`.
+### Requirement: English is built in and other languages can be added
+The firmware image SHALL hold the English texts of the page and no other language of the page. Nova SHALL accept packs for exactly these codes: `fr`, `es`, `de`, `cs`, `nl`, `it`, `pt`, `zh`, `ja`, `ko` and `hu`.
 
 #### Scenario: New charger
 - **WHEN** Nova starts for the first time after a USB installation
@@ -52,28 +52,43 @@ On a request that names a code, Nova SHALL download the pack of that language fr
 - **WHEN** the site changes the file, keeping its size, between two ranges
 - **THEN** the response is 502 `download_failed` with the reason `http`, and the languages kept do not change
 
-### Requirement: Three languages are kept
-Nova SHALL keep up to 3 packs of at most 28,608 B each, over restarts and updates. A further language SHALL be refused with 409 `languages_full` until one is removed. Replacing a language SHALL be possible with 3 kept. Nova SHALL never list more than 3, whatever an interrupted addition left. While the start has not read the packs, a request on a language SHALL be answered 503 `busy`, and never as if none were kept.
+### Requirement: As many languages are kept as the board has room for
+Nova SHALL keep packs of at most 28,608 B each, over restarts and updates. With one firmware, it SHALL keep up to 3 on the 128 KB data partition of a 4 MB board, and all the languages on that of a 16 MB board: the number comes from the partition table of the unit. A further language SHALL be refused with 409 `languages_full` until one is removed. Replacing one SHALL always be possible. Nova SHALL never list more than that number, whatever an interrupted addition left.
 
 #### Scenario: Fourth language
-- **WHEN** `fr`, `de` and `it` are kept and a user asks for `es`
+- **WHEN** on a 4 MB board `fr`, `de` and `it` are kept and a user asks for `es`
 - **THEN** the response is 409 `languages_full`, no connection is opened, and the three stay
 
+#### Scenario: All the languages on a 16 MB board
+- **WHEN** on a 16 MB board all the languages but one are kept, the last one is added, then one of them again
+- **THEN** both are stored, all the languages are listed, and they are all there after a restart
+
+#### Scenario: Packs stored by a former version
+- **WHEN** a 16 MB board with three languages is updated from a version that kept three at most
+- **THEN** the three are listed, and all the others can be added
+
 #### Scenario: Language replaced with three kept
-- **WHEN** `fr`, `de` and `it` are kept and `de` is asked for again
+- **WHEN** on a 4 MB board `fr`, `de` and `it` are kept and `de` is asked for again
 - **THEN** `de` is replaced and the three are listed
 
-#### Scenario: Asked just after a start
-- **WHEN** a kept language is asked for, added or removed before the packs are read
-- **THEN** each response is 503 `busy`
-
 #### Scenario: Fourth pack left on the flash
-- **WHEN** with `fr` and `de` kept, an addition of `es` is cut after its description is written, then `it` is added and Nova restarts
+- **WHEN** on a 4 MB board with `fr` and `de` kept, an addition of `es` is cut after its description is written, then `it` is added and Nova restarts
 - **THEN** `fr`, `de` and `it` are listed
 
 #### Scenario: Restart
 - **WHEN** Nova restarts with two languages kept
 - **THEN** both are listed and served, and no sector was erased at boot
+
+### Requirement: Only what Nova stored is listed as a language
+Nova SHALL NOT take for a pack what another firmware left in the partition. While the start has not read the packs, a request on a language SHALL be answered 503 `busy`, and never as if none were kept.
+
+#### Scenario: Files of the original firmware
+- **WHEN** Nova starts for the first time on a partition full of files of the original firmware
+- **THEN** no language is listed, and each one can be added
+
+#### Scenario: Asked just after a start
+- **WHEN** a kept language is asked for, added or removed before the packs are read
+- **THEN** each response is 503 `busy`
 
 ### Requirement: A language is replaced whole or not at all
 A pack SHALL be listed and served only once it is complete and its checksum is right, which SHALL be verified after it is written and at each start. The former pack of the same language SHALL stay until then. Additions SHALL use the free places in turn.
@@ -182,7 +197,7 @@ Nova SHALL admit at most 10 requests to add a language per hour, all clients tog
 - **THEN** the eleventh within the hour gets 409 `too_soon` without a lookup
 
 ### Requirement: Packs stay in their own sectors
-Packs SHALL use only sectors 2 to 29 of the data partition, counted from 0. When the partition is missing, too small or overlaps another one, Nova SHALL answer 503 `storage_error` and work in English.
+Packs SHALL use only the places that the size of the data partition gives them, and SHALL never write the sectors of the session history, that of the broker's certificate, nor the last sector of the partition. When the partition is missing, too small or overlaps another one, Nova SHALL answer 503 `storage_error` and work in English.
 
 #### Scenario: History, certificate and languages
 - **WHEN** languages are added and removed until each place was used

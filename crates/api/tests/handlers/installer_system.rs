@@ -347,6 +347,7 @@ fn scenario_display_text_stored_and_applied() {
         ("nl", DisplayText::Nl, true),
         ("it", DisplayText::It, true),
         ("pt", DisplayText::Pt, true),
+        ("hu", DisplayText::Hu, true),
     ] {
         let body = format!(r#"{{"display_text":"{name}","off_at_rest":{off_at_rest}}}"#);
         let ex = put_display_text(&mut rig, &body, true);

@@ -23,6 +23,7 @@ use config::clock::ClockStatus;
 use config::{PinStatus, Warnings};
 use evse_core::charger::Rejected;
 use evse_core::constraints::{Gate, Gates};
+use evse_core::language::PackCode;
 use evse_core::measurement::RangeUnit;
 
 use crate::commands::{charging, post};
@@ -434,11 +435,11 @@ fn scenario_response_matches_the_contract_for_every_route() {
         )
     });
     done("GET", "/api/v1/info", "Info", "route_info", &ex);
-    // With three languages of the longest version, as the page reads them.
+    // With every language, of the longest version, as the page reads them.
     let build = "v99999.99999.99999-beta.99-99999-g1a2b3c4-dirty";
-    let languages = ["fr", "de", "ja"].map(|code| api::state::LanguageDoc {
-        code,
-        version: heapless::String::try_from(build).unwrap(),
+    let languages = PackCode::ALL.map(|pack| api::state::LanguageDoc {
+        code: pack.code(),
+        version: build,
     });
     let ex = exchange(|b| {
         let doc = info_doc(

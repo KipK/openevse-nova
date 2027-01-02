@@ -60,7 +60,7 @@ One host, one certificate profile, no redirection, no address to keep. A publish
 
 ### D1b. Two workflows: the release, then the site
 
-**Release**, started by hand on `main` with two inputs, the version and the commit. Nobody pushes a tag: one that would be refused afterwards would stay for ever (B20). A first job checks, then builds with read access only and without a cache, the tag being set in its own copy of the repository. A second job, alone allowed to write, creates the release page with the update and USB files, marked as a prerelease for a beta. **The tag is created by this last step**, so a refusal leaves nothing behind. One release runs at a time. It is refused when:
+**Release**, started by hand on `main` with two inputs, the version and the commit. Nobody pushes a tag: one that would be refused afterwards would stay for ever (B20). A first job checks, then builds with read access only and without a cache, the tag being set in its own copy of the repository. A second job, alone allowed to write, creates the release page with the update file and two USB files (D1e), marked as a prerelease for a beta. **The tag is created by this last step**, so a refusal leaves nothing behind. One release runs at a time. It is refused when:
 
 | Refused | Why |
 |---|---|
@@ -124,6 +124,29 @@ A pull request, a fork or another branch fails at least one of these conditions,
 **Before the first publication**: the night run is red nine times out of ten (B27). Each of these failures is explained first. The rule is not softened for it: a wrong test is corrected, not skipped.
 
 The repository never gets a custom domain, nor does a user site `kipk.github.io`: the redirection it brings would stop every charger. A fork that runs these workflows fills its own site, which no charger reads.
+
+### D1e. One update file, two USB files
+
+`build.sh release esp32` makes three files from one ELF:
+
+| File | For |
+|---|---|
+| `nova-esp32-<version>.bin` | Every update, on both boards: an update never touches the bootloader nor the partition table |
+| `nova-esp32-<version>-usb-4mb.bin` | First installation by USB, 4 MB board (`partitions/min_spiffs.csv`) |
+| `nova-esp32-<version>-usb-16mb.bin` | The same, 16 MB board (`partitions/openevse_16mb.csv`) |
+
+A USB file is the whole flash: bootloader, partition table, Nova, and blank bytes up to the end, so nothing of the former firmware stays. The flash size is in the header of the bootloader, and Nova trusts it: a 16 MB table under a header of 4 MB would leave the data partition unused. So the build reads both back from each file, and fails if they are not those of the board.
+
+**An update by USB that keeps everything** (2027-01-02). `erase-region 0xe000 0x2000`, then `write-flash 0x10000 nova-esp32-<version>.bin`: both tables have `otadata` and `ota_0` there. **It works, whichever slot the former version ran from.** With `otadata` blank and no factory image, the bootloader starts `ota_0` and writes an entry for it, state valid, so Nova finds a confirmed image: no trial of 30 s, no way back to the former one, and the next update goes to `ota_1`. The settings (0x9000), the certificate, the languages and the history are outside the two ranges. Tried in the emulator, 4 MB table, with settings, mode Off, a certificate and two languages: from `ota_1`, from `ota_0`, with a power cut 40 s later, then an update from the page. Everything was kept [L2, `test esp32s3`; the bootloader is the one in our USB files, a board that still has another one is not tried].
+
+| Case | Result |
+|---|---|
+| The former version ran from `ota_1`, and `otadata` is not erased | The former version goes on, without a word. So the erase is never optional |
+| Cable out during the write, `ota_1` holds a version | That version starts, confirmed, with its settings. Do both commands again |
+| The same, and `ota_1` is empty (never updated from the page) | Nothing starts until the file is written. The settings are kept |
+| The USB file (`-usb-`) is written at 0 instead | First installation: everything is erased |
+
+**The wrong file.** A 16 MB board with the 4 MB file works as a 4 MB one, and only USB changes that. A 4 MB board with the 16 MB file cannot be written whole: `esptool` refuses a file larger than the flash (read in the code of 4.8.1 and 5.7.0). The guide gives the command that tells the size.
 
 ### D2. The page asks, the charger fetches
 
@@ -276,9 +299,20 @@ The admission adds `Memory` to what an update needs. The box of the handshake, 1
 
 ### D5b. Stack
 
-`m6-tls-client` D5 gives 23,616 B of 24,576 B, with its test route in the place of the update. Added up again with the real download (2026-12-31): **23,408 B in the release image, 23,536 B in the test image**. The board read 544 B more than the sum with the test route (24,160 B), so about 23,950 B are expected from a release, to be read on the board in 6.1. A version may now have 26 bytes instead of 18, and a request 142 instead of 134: some tens of bytes, to be added up again (tasks 3.5). To keep it: one function opens every connection, the first one and the next ones; the headers and the request are handled by plain functions, never inlined. If it passes the limit: one intermediate certificate for this use instead of two, which is enough for GitHub (22,128 B).
+`m6-tls-client` D5 gives 23,616 B of 24,576 B, with its test route in the place of the update. Added up again with the real download (2026-12-31): **23,408 B in the release image, 23,536 B in the test image**. The board read 544 B more than the sum with the test route (24,160 B), so about 23,950 B are expected from a release, to be read on the board in 6.1. To keep it: one function opens every connection, the first one and the next ones; the headers and the request are handled by plain functions, never inlined. If it passes the limit: one intermediate certificate for this use instead of two, which is enough for GitHub (22,128 B).
 
 Read on the 4 MB board during whole downloads from a local P-384 site, two event streams open (2027-01-01): main stack 23,280 B, lowest heap 49,824 B, RAPI gap 1,096 ms, a collecting Off stored in 900 ms. 1,595,184 B in 96 s on one connection, restart 96 s after the hold began, new image kept.
+
+**With the longer version and request** (26 bytes instead of 18, 142 instead of 134), 2027-01-02, with the languages and encrypted MQTT in the image: **21,712 B for an update, 20,576 B for a language**. Three builds of one tree differ by nothing but the version:
+
+| | `74c98e0` | `v1.0.0-beta.1` | `v99999.99999.99999-beta.99`, the longest |
+|---|---:|---:|---:|
+| Image, `release esp32` (1,671,168 B at most) | 1,590,960 | 1,590,960 | 1,590,976 |
+| Main stack, `release esp32` (32,768 B at least) | 32,848 | 32,848 | 32,816 |
+| Image, `test esp32` | 1,641,648 | 1,641,648 | not linked |
+| Main stack, `test esp32` | 32,784 | 32,784 | 32,752 |
+
+No function takes more stack with a longer version, and the static RAM, where the futures of the requests are, is the same with a real beta. A version string of exactly 32 bytes, which only the longest name gives, goes to RAM: a constant of that size is placed there by the linker script of `esp-hal`. The release links with it. The test image, 16 B from its floor, does not: accepted, no test image ever has such a name.
 
 ### D6. What makes an image trusted
 

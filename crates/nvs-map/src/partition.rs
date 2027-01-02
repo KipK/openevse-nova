@@ -10,7 +10,7 @@
 
 use core::ops::Range;
 
-use crate::packs::PACKS_FIRST_SECTOR;
+use crate::packs::{PACK_PLACES_MAX, PACK_PLACES_MIN};
 use crate::{CertificateArea, PackArea, CERTIFICATE_SECTOR, FLASH_SECTOR};
 
 /// Flash offset of the partition table.
@@ -185,7 +185,7 @@ fn find_in_spiffs(
     table: &[u8],
     flash_size: u32,
     min_sectors: u32,
-    ours: fn(u32, u32) -> Range<u32>,
+    ours: &dyn Fn(u32, u32) -> Range<u32>,
 ) -> Option<u32> {
     let sector = FLASH_SECTOR as u32;
     let entries = table.as_chunks::<ENTRY_LEN>().0;
@@ -245,7 +245,7 @@ impl HistoryArea {
 /// at least, so that its last one (the flash-churn hook's) is never one of them. Checks:
 /// `find_in_spiffs`.
 pub fn find_history_sectors(table: &[u8], flash_size: u32) -> Option<HistoryArea> {
-    find_in_spiffs(table, flash_size, 3, |start, _| {
+    find_in_spiffs(table, flash_size, 3, &|start, _| {
         start..start + HistoryArea::LEN
     })
     .map(HistoryArea)
@@ -254,29 +254,35 @@ pub fn find_history_sectors(table: &[u8], flash_size: u32) -> Option<HistoryArea
 /// The sector of the broker certificate: sector 30 of the `spiffs` partition, which has one sector
 /// after it at least, so that it is never the flash-churn hook's. Checks: `find_in_spiffs`.
 pub fn find_certificate_sector(table: &[u8], flash_size: u32) -> Option<CertificateArea> {
-    find_in_spiffs(table, flash_size, CERTIFICATE_SECTOR + 2, |start, _| {
+    find_in_spiffs(table, flash_size, CERTIFICATE_SECTOR + 2, &|start, _| {
         let at = start + CERTIFICATE_SECTOR * FLASH_SECTOR as u32;
         at..at + FLASH_SECTOR as u32
     })
     .map(CertificateArea)
 }
 
-/// The sectors of the language packs: 2 to 29 of the `spiffs` partition, between the history and
-/// the certificate. The partition has one sector after the certificate's at least, or the last
-/// place would hold the flash-churn hook's. Checks: `find_in_spiffs`.
+/// The places of the language packs in the `spiffs` partition, as many as there is room for: four
+/// between the history and the certificate, the others after it. One sector at least follows them, or
+/// the last place would hold the flash-churn hook's. Checks: `find_in_spiffs`; another entry over the
+/// further places leaves those before it.
 pub fn find_pack_area(table: &[u8], flash_size: u32) -> Option<PackArea> {
-    find_in_spiffs(table, flash_size, CERTIFICATE_SECTOR + 1, |start, _| {
-        let sector = FLASH_SECTOR as u32;
-        start + PACKS_FIRST_SECTOR * sector..start + CERTIFICATE_SECTOR * sector
-    })
-    .map(PackArea)
+    (PACK_PLACES_MIN..=PACK_PLACES_MAX)
+        .rev()
+        .find_map(|places| {
+            let sectors = PackArea::sectors(places);
+            find_in_spiffs(table, flash_size, sectors.end + 1, &|start, _| {
+                let at = |sector| start + sector * FLASH_SECTOR as u32;
+                at(sectors.start)..at(sectors.end)
+            })
+            .map(|start| PackArea { start, places })
+        })
 }
 
 /// Test images only (flash-churn hook, change `m1-firmware-integration` task 5.2): the flash offset
 /// of the last sector of the `spiffs` partition. Checks: `find_in_spiffs`.
 #[cfg(feature = "test-util")]
 pub fn find_scratch_sector(table: &[u8], flash_size: u32) -> Option<u32> {
-    find_in_spiffs(table, flash_size, 1, |_, end| {
+    find_in_spiffs(table, flash_size, 1, &|_, end| {
         end - FLASH_SECTOR as u32..end
     })
 }

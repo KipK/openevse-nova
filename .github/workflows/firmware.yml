@@ -130,7 +130,8 @@ jobs:
           mkdir -p ci-images/update ci-images/usb
           name=nova-${{ matrix.chip }}-${GITHUB_SHA::8}
           cp firmware/esp32/dist/nova-release-${{ matrix.chip }}.bin "ci-images/update/$name.bin"
-          cp firmware/esp32/dist/nova-release-${{ matrix.chip }}.merged.bin "ci-images/usb/$name-usb.bin"
+          cp firmware/esp32/dist/nova-release-${{ matrix.chip }}.merged.bin "ci-images/usb/$name-usb-4mb.bin"
+          cp firmware/esp32/dist/nova-release-${{ matrix.chip }}.merged-16mb.bin "ci-images/usb/$name-usb-16mb.bin"
 
       - name: Upload the update image (Firmware page of Nova)
         if: matrix.kind == 'release'
@@ -141,7 +142,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Upload the USB image (first install)
+      - name: Upload the USB images (first install), one per size of flash
         if: matrix.kind == 'release'
         uses: actions/upload-artifact@v5
         with:

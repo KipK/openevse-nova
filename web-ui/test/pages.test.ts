@@ -614,7 +614,7 @@ const sentScreen = () => fake.http.sent('PUT', root + 'display-text').map(reques
 it('scenario_nothing_chosen_yet, scenario_turned_on, without the typed light settings', async () => {
   await openLight();
   expect(writer().value).toBe('controller');
-  expect([...writer().options].map(option => option.text)).toEqual(['The charger itself', 'English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português']);
+  expect([...writer().options].map(option => option.text)).toEqual(['The charger itself', 'English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', 'Magyar']);
   expect(text('Takes a two-line screen and a controller of version 8.2 or later.')).toBe(true);
   expect(text('The same time applies to a screen written by Nova.')).toBe(true);
   await press('Increase: Light brightness');
@@ -636,7 +636,7 @@ it.each([['de', 'Deutsch', false], ['ja', 'English', true]] as const)(
     const select = () => document.getElementById('display-text') as HTMLSelectElement;
     const options = () => [...select().options];
     expect(options()[1]!.text).toBe(proposed);
-    expect(options().map(option => option.value).slice(1).sort()).toEqual(['cs', 'de', 'en', 'es', 'fr', 'it', 'nl', 'pt']);
+    expect(options().map(option => option.value).slice(1).sort()).toEqual(['cs', 'de', 'en', 'es', 'fr', 'hu', 'it', 'nl', 'pt']);
     // Only once Nova is to write.
     expect(text(de['installer.screen_no_cjk'])).toBe(false);
     expect(text(ja['installer.screen_no_cjk'])).toBe(false);

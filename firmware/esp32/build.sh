@@ -14,14 +14,18 @@
 #            so the entry stays bootable and the boots loop (m1-ota design D5/D7 residual, task 3.6).
 # Needs:  source ~/.cargo/env && . ~/export-esp.sh
 # Output: dist/nova-<kind>-<chip>.bin (app image) and .merged.bin (bootloader + partition table
-#         [+ nvs image] + app, for esp-emu), plus the size report. Fails when the app image is larger
-#         than its gate: 1,671,168 B for `release esp32` (85 % of the 1,966,080 B OTA slot; spec firmware-runtime),
+#         [+ nvs image, never in a release] + app, for esp-emu), plus the size report.
+#         `release esp32` also makes .merged-16mb.bin from the same ELF. The two are the USB files of a 4 MB and of a
+#         16 MB board; the build fails when check-usb.sh does not read back their table and flash size.
+#         Fails when the app image is larger than its gate: 1,671,168 B for `release esp32` (85 % of the 1,966,080 B
+#         OTA slot; spec firmware-runtime),
 #         1,769,472 B (90 %) for the images that never ship: `test`, `emu` and `release esp32s3`, which only runs
 #         in the emulator (`m6-tls-client` design D10).
 #         NOVA_SIZE_GATE overrides the gate of any kind
 #         (to lower it, for the "Oversized image" check). build.rs also fails when the embedded UI exceeds
 #         134,656 B gzipped.
-# A `release` build ends with `help: vX.Y.Z` (the commit has this version tag and the tree is clean) or `help: main`.
+# A `release` build ends with `help: vX.Y.Z` or `help: vX.Y.Z-beta.N` (the commit has this version tag and the tree
+#         is clean), else `help: main`.
 # Every build also checks the hand-over note's address (`.rtc_slow.persistent` = the note alone, 16 B, at
 #         `_rtc_slow_persistent_start`; needs `xtensa-esp32-elf-nm`, or NOVA_NM).
 # NOVA_SIZE_REPORT=<file> appends one line per build (kind, chip, size, gate, headroom, extra cargo args) to <file>.
@@ -54,6 +58,10 @@ esac
 # Both are test-image knobs (build.rs refuses them elsewhere; the check here gives the shorter message).
 if [ -n "$suffix$fail_boot$early" ] && [ "$kind" != test ]; then
   echo "--version-suffix, --fail-boot and --fail-boot-early are for the test image kind only" >&2; exit 2
+fi
+# Its merged files are those of a first installation: they hold no settings.
+if [ -n "$nvs" ] && [ "$kind" = release ]; then
+  echo "--nvs is for the test and emu image kinds only" >&2; exit 2
 fi
 tag=
 if [ -n "$fail_boot" ]; then
@@ -187,12 +195,20 @@ if [ -n "$nvs" ]; then
   echo "nvs image $nvs ($nvs_size B) written at $off"
 fi
 ls -l "$app" "$merged"
+if [ "$kind-$chip" = release-esp32 ]; then
+  merged16=${merged%.bin}-16mb.bin
+  espflash save-image --chip esp32 --merge --flash-size 16mb --partition-table ../../partitions/openevse_16mb.csv "$elf" "$merged16"
+  ./check-usb.sh "$merged" 4mb
+  ./check-usb.sh "$merged16" 16mb
+fi
 # The online help that this image reads (`m2-online-help` D4), taken from the image itself (app descriptor:
 # version, 32 bytes at offset 48) and not asked to git again, so that a stale build shows. Same rule as the
-# UI (`helpRef`): `vX.Y.Z` alone is that tag, anything else is `main`. Publish only an image that names its tag.
+# UI (`helpRef`): a published version alone, a beta or not, is that tag, anything else is `main`. Publish only an
+# image that names its tag.
 if [ "$kind" = release ]; then
   revision=$(dd if="$app" bs=1 skip=48 count=32 status=none | tr -d '\0')
   revision=${revision#*+}
-  [[ $revision =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || revision=main
+  n='(0|[1-9][0-9]{0,4})'
+  [[ $revision =~ ^v$n\.$n\.$n(-beta\.[1-9][0-9]?)?$ ]] || revision=main
   echo "help: $revision"
 fi

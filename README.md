@@ -58,7 +58,7 @@ No account and no cloud, as before.
   out of sight.
 - **The lowest limit wins.** The original firmware ranks its features by priority, and the first one decides. Nova
   applies every limit at once: circuit, cable, house, sun, your own choice. None can raise the current above another.
-- **[Your language](docs/en/user-guide.md#choose-your-language)**: the page speaks English, and ten more languages are one press away.
+- **[Your language](docs/en/user-guide.md#choose-your-language)**: the page speaks English, and eleven more languages are one press away.
 - **[Load shedding](docs/en/load-shedding.md) phase by phase**, when your meter gives the current of each one. Nova also
   takes the [limit exceeded](docs/en/home-meter.md#send-the-limit-exceeded-signal) signal of the meters that have one.
 - **[Solar charging with a home battery](docs/en/solar-charging.md#home-battery)**: you choose whether the battery or the
@@ -283,7 +283,7 @@ driver is mature enough, Nova can drop the blobs. That is a direction, not a dat
 | `crates/api/` | HTTP API v1 handlers, installer authentication, sessions, over-the-air update steps, web UI asset table |
 | `crates/badge-reader/` | `no_std`, allocation-free badge reader interface, PN532 I2C driver and held-badge filter |
 | `api/` | [HTTP and WebSocket reference](api/README.md), [OpenAPI contract](api/openapi.yaml), checks and [MQTT topics](api/mqtt.md) |
-| `web-ui/` | The web UI (Svelte 5), embedded in the firmware with its English texts; ten other languages are downloaded on demand. Has its own [README](web-ui/README.md) |
+| `web-ui/` | The web UI (Svelte 5), embedded in the firmware with its English texts; the other languages are downloaded on demand. Has its own [README](web-ui/README.md) |
 | `ui/` | Early web UI mockups |
 | `docs/` | User documentation in [English](docs/en/README.md) (`docs/en/`) and [French](docs/fr/README.md) (`docs/fr/`), its pictures (`docs/images/`), and `docs/help/`, the short texts behind the "?" of the web UI |
 | `tools/nova-rapi-relay/` | Python test relay between the emulated ESP32 UART and the controller simulator, with fault injection and real-controller framing |

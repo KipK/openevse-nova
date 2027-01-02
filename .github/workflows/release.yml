@@ -1,7 +1,7 @@
 # A beta or a stable version (change m6-github-update, design D1b), started by hand on main with the version and
 # the commit. A first job checks, then builds the release image of the classic ESP32; a second one creates the
-# release page with its update and USB files, and site.yml then copies the update file to GitHub Pages, where the
-# chargers read it. Every rule is in tools/release.sh.
+# release page with its update file and its two USB files, and site.yml then copies the update file to GitHub Pages,
+# where the chargers read it. Every rule is in tools/release.sh.
 # `build` can only read and restores no cache: what is published comes from the commit and the pinned tools.
 # `publish` alone may write; it builds nothing. The tag is created by its last step: a refusal leaves none.
 name: release # site.yml starts on this name
@@ -97,7 +97,8 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/files"
           cp firmware/esp32/dist/nova-release-esp32.bin "$RUNNER_TEMP/files/nova-esp32-$VERSION.bin"
-          cp firmware/esp32/dist/nova-release-esp32.merged.bin "$RUNNER_TEMP/files/nova-esp32-$VERSION-usb.bin"
+          cp firmware/esp32/dist/nova-release-esp32.merged.bin "$RUNNER_TEMP/files/nova-esp32-$VERSION-usb-4mb.bin"
+          cp firmware/esp32/dist/nova-release-esp32.merged-16mb.bin "$RUNNER_TEMP/files/nova-esp32-$VERSION-usb-16mb.bin"
 
       - uses: actions/upload-artifact@v5
         with:

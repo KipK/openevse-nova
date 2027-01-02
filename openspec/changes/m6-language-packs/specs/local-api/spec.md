@@ -40,7 +40,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Display text resource
-`GET` and `PUT /api/v1/installer/display-text` SHALL read and store `display_text`: `controller`, `en`, `fr`, `es`, `de`, `cs`, `nl`, `it` or `pt`, and `off_at_rest`, whether the display that Nova writes goes off at rest, on the page Light and screen: without an open page they SHALL need an installer session. A `PUT` SHALL answer 200 with the stored document once it is stored, and apply without a restart. Another value SHALL answer 422 `invalid_field` with the field's name and change nothing.
+`GET` and `PUT /api/v1/installer/display-text` SHALL read and store `display_text`: `controller`, `en`, `fr`, `es`, `de`, `cs`, `nl`, `it`, `pt` or `hu`, and `off_at_rest`, whether Nova's display goes off at rest, on the page Light and screen: without an open page they SHALL need an installer session. A `PUT` SHALL answer 200 with the stored document once it is stored, and apply without a restart. Another value SHALL answer 422 `invalid_field` with the field's name and change nothing.
 
 #### Scenario: Stored and applied
 - **WHEN** an installer session puts `fr` with `off_at_rest` true

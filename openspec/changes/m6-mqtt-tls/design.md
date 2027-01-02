@@ -9,7 +9,7 @@ The connection itself is `m6-tls-client`; its facts A1 to A34 and D1b, D5 and D7
 | # | Fact | Evidence |
 |---|---|---|
 | C1 | A record holds at most 560 B, and the MQTT record can be near it. A certificate does not fit | `config/src/codec.rs`, `MAX_RECORD_LEN` |
-| C2 | The data partition has 32 sectors on the 4 MB table, 864 on the 16 MB one. Used: 0 and 1 by the history, 2 to 29 by the language packs (`m6-language-packs`), the last one by the flash test of the test images. Sector 30 is free on both | `partitions/*.csv`; `nvs-map/src/partition.rs` |
+| C2 | The data partition has 32 sectors on the 4 MB table, 864 on the 16 MB one. Used: 0 and 1 by the history, 2 to 29 by the language packs, and 32 to 87 on the 16 MB table (`m6-language-packs` D2), the last one by the flash test of the test images. Sector 30 is free on both | `partitions/*.csv`; `nvs-map/src/partition.rs` |
 | C3 | The session runs `poll()` in a `select` and drops it when a publish is due | `firmware/esp32/src/mqtt.rs`, `session` |
 | C4 | `poll()` also writes and flushes: the PINGREQ and what is left to send. It can be dropped only if the read, the write and the flush under it can. Since `m6-tls-client` 1.8 they can. Tried with both versions of MQTT, one byte at a time, each wait dropped: no message lost or repeated (0.1) | `minimq` 0.13.6, `session/drive.rs`; `tls-client/tests/mqtt.rs`, `dropped_calls.rs` |
 | C5 | `minimq` costs 28,896 B; built twice, for a clear and an encrypted connection, it could cost that twice | `firmware/esp32/Cargo.toml` |

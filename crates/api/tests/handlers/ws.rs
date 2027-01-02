@@ -14,8 +14,8 @@ use api::render;
 use api::render::BufferFull;
 use api::state::{
     info_doc, state_doc, AccessPointLink, ControllerVersion, FlashErases, InfoDoc, JoinReason,
-    JoinView, NetworkView, ScheduleView, SettingsView, Snapshot, StateContext, StationLink,
-    VehicleView,
+    JoinView, LanguageDoc, NetworkView, ScheduleView, SettingsView, Snapshot, StateContext,
+    StationLink, VehicleView,
 };
 use api::ws::{
     client_frame, render_event, Client, ClientAction, Hub, Interface, Session, FRAME_BUF,
@@ -32,6 +32,7 @@ use evse_core::charger::{ChargerState, ControllerHealth, TemporarySetting};
 use evse_core::charger::{LimitValue, SessionLimit, SessionLimitView, VehicleValue, VehicleWake};
 use evse_core::constraints::{CapSource, ControllerTarget, Gate, Gates};
 use evse_core::grid::{EffectiveVoltage, VoltageSource};
+use evse_core::language::PackCode;
 use evse_core::measurement::{Quantity, RangeUnit};
 use proptest::prelude::*;
 use rapi::link::{CheckState, SafetyCheck};
@@ -1415,6 +1416,10 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
     let quotes = "\"".repeat(32);
     let ctrl = "\u{1}".repeat(24);
     let (version, build, host) = ("v".repeat(32), "b".repeat(48), "h".repeat(32));
+    let languages = PackCode::ALL.map(|pack| LanguageDoc {
+        code: pack.code(),
+        version: &build,
+    });
     let info = || {
         info_doc(
             &version,
@@ -1452,6 +1457,7 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
                 }),
             },
         )
+        .with_languages(Some(&languages))
     };
     let mut s = Session::new();
     let mut buf = [0u8; FRAME_BUF];
@@ -1464,8 +1470,9 @@ fn the_worst_case_info_frame_fits_the_frame_buffer() {
         .expect("an info");
     // Control characters are `\u0001` (6 B) in the controller strings: far inside the buffer. The worst join outcome (number 4294967295,
     // `wrong_password`) adds 70 B: 844 B before `m1-setup-network` 1.6, 914 B with it, 1,166 B with
-    // the controller health (`m3-controller-health`), 1,284 B with every open page and the phases.
-    assert!(len <= 1300, "{len} bytes");
+    // the controller health (`m3-controller-health`), 1,284 B with every open page and the phases,
+    // 2,133 B with every language (`m6-language-packs` D2).
+    assert!(len <= 2150, "{len} bytes");
     assert!(len <= FRAME_BUF);
     println!("worst info frame: {len} bytes");
 }

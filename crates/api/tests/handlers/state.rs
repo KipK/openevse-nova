@@ -1681,7 +1681,7 @@ fn a_change_of_languages_sends_a_new_info_message() {
     let ctx = context();
     let one = [LanguageDoc {
         code: "de",
-        version: heapless::String::try_from("v1.2.0").unwrap(),
+        version: "v1.2.0",
     }];
     let mut session = api::ws::Session::new();
     let mut buf = [0; FRAME_BUF];

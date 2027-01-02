@@ -76,7 +76,7 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 ## 8. Hardware, owner
 
 - [ ] 8.1 [L3] 4 MB dev board, from the development version of today with its French page: update from the Firmware page, offer of French, one press. Then a factory reset and a setup from an Android phone; then French removed, a second reset and a setup again. Check: French back after one press; the first setup in French; the second one in English, with French offered on the first page of the home address
-- [ ] 8.2 [L3] Test charger, controller connected, MQTT connected, no car: a language added. Check: RAPI errors, timeouts and missed heartbeats the same before and after the whole download; MQTT back by itself, time of the cut noted here. At the next real charge, a language asked for: refused with the text that says to try again after the charge
+- [ ] 8.2 [L3] Test charger, controller connected, MQTT connected, no car: a language added. Check: RAPI errors, timeouts and missed heartbeats the same before and after the whole download; MQTT back by itself, time of the cut noted here. At the next real charge, a language asked for: refused with the text that says to try again after the charge. On the 16 MB dev board, with every language and an encrypted MQTT session: free heap at rest, and time from the start to `languages: 11 kept`, noted in D7
 
 ## 9. Two-line screen, in the first beta
 
@@ -90,6 +90,15 @@ Groups 1 to 7 and 9 make the first beta possible, 9 being the two-line screen. G
 - [ ] 10.1 [L1] Installer route that takes a pack, its source in the description, its removal at the start of a unit without a password (D10). Check: scenarios of "An installer can send a pack", "An installer route takes a pack" and "A factory reset removes the packs of an installer"; [L2] sent during a charge, body cut, power cut in the middle of a reset
 - [ ] 10.2 [L1] The browser as the way out. Check: its scenarios
 - [ ] 10.3 Code and safety review, both guides, `tools/check.sh`. Check: no open finding, every job passes
+
+## 12. All languages on a 16 MB board (owner, 2027-01-02)
+
+- [x] 12.1 The number of places and of languages from the partition table (D2): `evse-core`, `nvs-map`, `api`, `firmware/esp32`, `openapi.yaml`. Check: [L1] both tables and one in between, limits 3 and 11, the twelfth place as spare, a power cut in a further place, history, certificate and last sector untouched, a partition full of other files, packs of the former rule still listed Done 2027-01-02
+- [x] 12.2 Memory. Check: static RAM, main stack, heap and image before and after on `release esp32` and `test esp32`, no floor lowered; time until the list is ready with every pack; figures in D7 Done 2027-01-02, figures in D7; on a board: 8.2
+- [x] 12.3 [L2] One test on a 16 MB image: every language, one replaced, restart Done 2027-01-02: `test_scenario_every_language_on_16_mb`
+- [x] 12.4 Both guides and the "?" of the language: three on a 4 MB board, all on a 16 MB one. Check: help and link checks Done 2027-01-02; the texts then moved to the branch of the translated guides
+- [x] 12.5 Hungarian (`hu`, owner 2027-01-02): last in `PackCode` and on the screen, in the lists of the page, `openapi.yaml`, both guides and `locales.mjs`. Check: [L1] numbers of the other languages unchanged, words of the screen, `locales.mjs`; image with and without it. The texts are completed and reviewed on their own Done 2027-01-02: +512 B, `hu.json` complete
+- [x] 12.6 Code review and safety review. Check: no open finding Done 2027-01-02: no high finding, no defect in the code; five corrections in the texts, a test and `build.sh`
 
 ## 11. End
 

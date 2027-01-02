@@ -545,7 +545,7 @@ fn scenario_turned_off() {
 
 /// `m6-language-packs` D11: one value per language of the screen, and its number in the record.
 #[test]
-fn scenario_eight_languages_of_the_screen() {
+fn scenario_languages_of_the_screen() {
     use DisplayText as T;
     use Language as L;
     let choices = [
@@ -557,6 +557,7 @@ fn scenario_eight_languages_of_the_screen() {
         (T::Nl, "nl", L::Nl),
         (T::It, "it", L::It),
         (T::Pt, "pt", L::Pt),
+        (T::Hu, "hu", L::Hu),
     ];
     assert_eq!(T::from_number(0), T::Controller);
     assert_eq!(T::parse("controller"), Some(T::Controller));
@@ -568,7 +569,7 @@ fn scenario_eight_languages_of_the_screen() {
         assert_eq!(T::parse(name), Some(text));
         assert_eq!(T::from_number(number), text);
     }
-    for unknown in [9, u8::MAX] {
+    for unknown in [10, u8::MAX] {
         assert_eq!(T::from_number(unknown), T::Controller);
     }
     for absent in ["ja", "zh", "ko", "", "DE"] {
@@ -1139,10 +1140,10 @@ fn scenario_badge_at_night_lights_the_display() {
     assert_eq!(rig.turn(160_250, &i).0, Screen::Nova(dark));
 }
 
-// ---- the eight languages (change `m6-language-packs`, design D11) ----------------------
+// ---- the languages (change `m6-language-packs`, design D11) ----------------------
 
 /// With the code of their translation file.
-const LANGUAGES: [(Language, &str); 8] = [
+const LANGUAGES: [(Language, &str); 9] = [
     (Language::En, "en"),
     (Language::Fr, "fr"),
     (Language::Es, "es"),
@@ -1151,6 +1152,7 @@ const LANGUAGES: [(Language, &str); 8] = [
     (Language::Nl, "nl"),
     (Language::It, "it"),
     (Language::Pt, "pt"),
+    (Language::Hu, "hu"),
 ];
 
 /// A word of the screen, as the translation file of the page has it.

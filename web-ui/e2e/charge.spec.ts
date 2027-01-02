@@ -220,7 +220,7 @@ for (const [width, height] of screens) for (const locale of languages) for (cons
 }
 
 // The words differ in length from one language to the other: every situation, with every warning, in each.
-for (const code of ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko']) {
+for (const code of ['en', 'fr', 'es', 'de', 'cs', 'nl', 'it', 'pt', 'zh', 'ja', 'ko', 'hu']) {
   test(`Longest texts: Charge fits 360×640 with every warning, ${code}`, async ({ page }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 360, height: 640 });

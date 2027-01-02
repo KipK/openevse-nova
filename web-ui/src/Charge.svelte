@@ -540,7 +540,7 @@
     border: 1px solid var(--linestrong);
     border-radius: var(--radius);
   }
-  .modes button { border: 0; border-radius: calc(var(--radius) - 3px); }
+  .modes button { min-width: var(--target); border: 0; border-radius: calc(var(--radius) - 3px); }
   button, .stopping {
     box-sizing: border-box;
     min-height: var(--target);

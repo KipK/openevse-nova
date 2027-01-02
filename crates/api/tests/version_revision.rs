@@ -104,3 +104,28 @@ fn a_pre_release_tag_does_not_hide_the_version_tag() {
     repo.run(&["tag", "v0.1.0"]);
     assert_eq!(repo.revision(), "v0.1.0");
 }
+
+/// `m6-github-update` 1.5. The last part is "Stable tag on the commit of a beta".
+#[test]
+fn scenario_beta_tag() {
+    for annotated in [false, true] {
+        let repo = Repo::new(if annotated { "beta-a" } else { "beta-l" });
+        repo.run(&["tag", "-a", "-m", "candidate", "v1.3.0-rc1"]);
+        if annotated {
+            repo.run(&["tag", "-a", "-m", "beta", "v1.3.0-beta.10"]);
+        } else {
+            repo.run(&["tag", "v1.3.0-beta.10"]);
+        }
+        assert_eq!(repo.revision(), "v1.3.0-beta.10");
+        repo.write("two");
+        assert_eq!(repo.revision(), "v1.3.0-beta.10-dirty");
+        repo.write("one");
+        // The stable version is its beta that did well, on the same commit.
+        repo.run(&["tag", "v1.3.0"]);
+        assert_eq!(repo.revision(), "v1.3.0");
+        repo.write("two");
+        assert_eq!(repo.revision(), "v1.3.0-dirty");
+        repo.run(&["commit", "-qam", "two"]);
+        assert_eq!(repo.revision(), repo.hash());
+    }
+}

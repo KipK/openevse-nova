@@ -25,8 +25,8 @@ SECONDS = {
     "test_rfid_admin": 300, "test_rfid_remote": 250, "test_rfid_faults": 700, "test_rfid_load": 300, "test_rfid_ota": 250,
     "test_tls_client": 390, "test_tls_timing": 490, "test_tls_series": 220,  # measured on a developer host, 2026-12-31
     # measured on a developer host, 2027-01-01
-    "test_download": 300, "test_download_restart": 360, "test_download_hold": 440, "test_download_site": 435,
-    "test_download_network": 600, "test_download_timing": 720, "test_languages": 450, "test_languages_off": 260,  # measured on a developer host, 2027-01-02
+    "test_download": 610, "test_download_restart": 360, "test_download_hold": 440, "test_download_site": 435,
+    "test_download_network": 600, "test_download_timing": 720, "test_languages": 540, "test_languages_off": 260,  # measured on a developer host, 2027-01-02
     "test_restart_without_button": 250,  # measured on a developer host, 2026-12-27
     # measured on a developer host, 2026-12-27: restarts 60 s apart and the 30 s minimum off time count in real time
     "test_controller_faults": 370, "test_controller_restart": 200, "test_controller_settings": 160,

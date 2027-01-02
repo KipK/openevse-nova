@@ -464,22 +464,23 @@ A published version that the charger fetches and installs by itself. The images 
 
 | File | What | Minutes |
 |---|---|---:|
-| `test_download.py` | The version is installed, a cut is resumed, an Off, no memory for another connection | 5 |
+| `test_download.py` | The version is installed, a cut is resumed, an Off, no memory for another connection; a beta, a development version and an older one, with the settings kept | 10 |
 | `test_download_restart.py` | Restart, factory reset, power cut at three moments, the empty record that restarts the unit | 6 |
 | `test_download_hold.py` | With a simulated vehicle: charge in progress, user pause, load shedding without its readings, slot, badge, plug-in, two event streams, client gone, upload at the same time | 7 |
 | `test_download_site.py` | Every answer that is not the one expected, on the first range, later and at the end; low heap, a setting that is not stored. "Without Internet" needs `NOVA_L2_TLS_STALL=1`: other resolvers than those of the host, in a mount namespace | 7 |
 | `test_download_network.py` | Wi-Fi lost for 40 s, and for 70 s with and without a phone on the access point; the restart after a setup waits | 10 |
 | `test_download_timing.py` | Figures on two cores and one: Off, RAPI gap, heap, stack, age of the hold (`artifacts/download-timing/figures.json`) | 12 |
 
-`test_languages.py` (change `m6-language-packs`, 4 min) has the language packs: one added, read, removed, lost in the
+`test_languages.py` (change `m6-language-packs`, 9 min) has the language packs: one added, read, removed, lost in the
 middle of a download, kept across a restart. Then each end of a download: an allocation refused
 (`POST /debug/heap-refuse`), the access point, a restart, a factory reset, and a charge, on a unit of its own with a
-simulated vehicle. Same unit otherwise, same site with other files.
+simulated vehicle. Same unit otherwise, same site with other files. All the languages are on a 16 MB board, which the
+test makes from the same image: another table and flash size, blank up to the end.
 
 `download_support.py` has:
 
-- `published`, the tool that writes `0.0.0+vX.Y.Z` in the descriptor of a test image and seals it again: a build has a
-  commit there, never a tag;
+- `published`, the tool that writes `0.0.0+<version>` (stable, beta or development) in the descriptor of a test image and
+  seals it again: a build has a commit there, never a tag;
 - `UpdateSite`, the site on the host, with a certificate under a test authority (RSA, or P-384). It can cut, refuse,
   slow down or give another answer;
 - `use_site`: `POST /debug/update-site {"address","port","authority"}` of a test image sends the next downloads there.
@@ -520,7 +521,7 @@ share the build cache key `fw-<os>-<kind>-<chip>-<hash>`. **Artifacts**, uploade
 
 | Artifact | Workflow | Content |
 |---|---|---|
-| `nova-esp32-update`, `nova-esp32-usb-first-install` (90 days) | `firmware.yml` | the release image named after its commit: the one for the Firmware page of Nova (OTA), and the full flash image for a first install by USB. Only when the build passed |
+| `nova-esp32-update`, `nova-esp32-usb-first-install` (90 days) | `firmware.yml` | the release image named after its commit: the one for the Firmware page of Nova (OTA), and the two full flash images for a first install by USB, 4 MB and 16 MB board. Only when the build passed |
 | `reports-release-esp32`, `reports-test-esp32s3`, `reports-emu-esp32` (30 days) | `firmware.yml` | `ci-out/size-report.txt` (one line per build from `build.sh` via `NOVA_SIZE_REPORT`, then `ls -l dist/`), and for the two smoke jobs `tests/l2/artifacts/` |
 | `nightly-test-esp32s3-<i>-8`, `nightly-emu-esp32-1-1` (14 days) | `nightly.yml` | the same per shard, plus `junit.xml` (duration of each test); the whole of `tests/l2/artifacts/` |
 | `nightly-build-<kind>-<chip>` (14 days) | `nightly.yml` | `build.log` and the size report |

@@ -15,9 +15,11 @@ use crate::partition::{ENTRY_LEN, ENTRY_MAGIC};
 use crate::{find_certificate_sector, find_history_sectors, find_pack_area, RamFlash};
 
 const S: u32 = FLASH_SECTOR as u32;
-/// A data partition of 32 sectors at the start of a small flash, as on 4 MB.
 const BASE: u32 = 0x10000;
-const FLASH: usize = (BASE + 32 * S) as usize;
+/// Sectors of a data partition at the start of a small flash: as on 4 MB, and just enough for all the
+/// places of 16 MB.
+const SMALL: u32 = 32;
+const LARGE: u32 = 89;
 const V1: &str = "v1.1.0";
 const V2: &str = "v1.2.0";
 
@@ -48,13 +50,26 @@ fn table(entries: &[(u8, u8, u32, u32)]) -> Vec<u8> {
     out
 }
 
-fn area() -> PackArea {
-    find_pack_area(&table(&[(1, 0x82, BASE, 32 * S)]), FLASH as u32).unwrap()
+/// The places of a flash whose data partition goes from `BASE` to its end.
+fn area(flash: &Flash) -> PackArea {
+    let size = flash.bytes().len() as u32;
+    find_pack_area(&table(&[(1, 0x82, BASE, size - BASE)]), size).unwrap()
 }
 
 /// A flash full of other data, as the original firmware's file system leaves it.
+fn flash_of(sectors: u32) -> Flash {
+    let len = BASE + sectors * S;
+    RamFlash::new((0..len).map(|i| (i % 251) as u8).collect())
+}
+
 fn flash() -> Flash {
-    RamFlash::new((0..FLASH).map(|i| (i % 251) as u8).collect())
+    flash_of(SMALL)
+}
+
+/// The sectors of a place, in the data partition.
+fn sectors(area: PackArea, place: u8) -> Range<u32> {
+    let at = (area.address(place, 0, PLACE_BYTES as usize).unwrap() - area.start) / S + 2;
+    at..at + 7
 }
 
 fn pack_bytes(seed: u8, len: usize) -> Vec<u8> {
@@ -71,7 +86,11 @@ fn buffer(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn scan(flash: &mut Flash, version: &str) -> Packs {
-    let mut scan = PackScan::new(area());
+    scan_of(area(flash), flash, version)
+}
+
+fn scan_of(area: PackArea, flash: &mut Flash, version: &str) -> Packs {
+    let mut scan = PackScan::new(area).unwrap();
     let mut block = buffer(&[]);
     while block_on(scan.step(flash, &mut block)).unwrap() {}
     scan.finish(version)
@@ -151,26 +170,188 @@ fn codes(packs: &Packs) -> Vec<PackCode> {
     packs.kept().map(|(_, pack)| pack.code).collect()
 }
 
-/// The history (0, 1), the certificate and the churn sector (30, 31), and what is below.
+/// Everything but the places: the history (0, 1), the certificate, the sector after it, the last one,
+/// and what is below the partition.
 fn assert_others_untouched(written: &Flash) {
-    let blank = flash();
-    let packs = area().range();
-    let (from, to) = (packs.start as usize, packs.end as usize);
-    assert_eq!(written.bytes()[..from], blank.bytes()[..from]);
-    assert_eq!(written.bytes()[to..], blank.bytes()[to..]);
+    let area = area(written);
+    let blank = flash_of((written.bytes().len() as u32 - BASE) / S);
+    let (written, blank) = (written.bytes(), blank.bytes());
+    for (i, (now, before)) in (0..).zip(written.chunks(S as usize).zip(blank.chunks(S as usize))) {
+        let of_a_place = (i * S).checked_sub(BASE).is_some_and(|at| {
+            (0..area.places).any(|place| sectors(area, place).contains(&(at / S)))
+        });
+        assert!(of_a_place || now == before, "flash sector {i}");
+    }
 }
 
+/// As many places as there is room for, and the same first four everywhere.
 #[test]
-fn the_packs_are_in_sectors_2_to_29_between_the_history_and_the_certificate() {
-    for (size, flash_size) in [(32 * S, 0x40_0000), (864 * S, 0x100_0000)] {
-        let table = table(&[(1, 0x82, BASE, size)]);
-        let packs = find_pack_area(&table, flash_size).unwrap().range();
-        assert_eq!(packs, BASE + 2 * S..BASE + 30 * S);
-        let history = find_history_sectors(&table, flash_size).unwrap().range();
-        let certificate = find_certificate_sector(&table, flash_size).unwrap();
-        assert_eq!(history.end, packs.start);
-        assert_eq!(certificate.range().start, packs.end);
+fn the_places_follow_the_size_of_the_partition() {
+    for (size, flash_size, places) in [
+        (31, 0x40_0000, 4),
+        (32, 0x40_0000, 4),
+        (39, 0x40_0000, 4),
+        (40, 0x40_0000, 5),
+        (46, 0x40_0000, 5),
+        (47, 0x40_0000, 6),
+        (81, 0x100_0000, 10),
+        (82, 0x100_0000, 11),
+        (88, 0x100_0000, 11),
+        (89, 0x100_0000, 12),
+        (864, 0x100_0000, 12),
+    ] {
+        let table = table(&[(1, 0x82, BASE, size * S)]);
+        let area = find_pack_area(&table, flash_size).unwrap();
+        assert_eq!((area.start, area.places), (BASE + 2 * S, places), "{size}");
+        assert_eq!(
+            Packs::empty(area).unwrap().capacity(),
+            usize::from(places) - 1
+        );
+        let used: Vec<u32> = (0..places).flat_map(|place| sectors(area, place)).collect();
+        let expected = (2..30).chain(32..32 + 7 * (u32::from(places) - 4));
+        assert_eq!(used, expected.collect::<Vec<_>>());
+        assert!(*used.last().unwrap() < size - 1, "the last sector is free");
+        assert_eq!(area.address(places, 0, 4), None);
+        if size > 31 {
+            let history = find_history_sectors(&table, flash_size).unwrap().range();
+            let certificate = find_certificate_sector(&table, flash_size).unwrap();
+            assert_eq!(history.end, area.start);
+            assert_eq!(certificate.range(), BASE + 30 * S..BASE + 31 * S);
+        }
     }
+    // Another entry of the table over the further places.
+    for (at, places) in [(60, 8), (38, 4), (31, 4), (30, 4)] {
+        let table = table(&[(1, 0x82, BASE, 864 * S), (1, 0x02, BASE + at * S, S)]);
+        assert_eq!(find_pack_area(&table, 0x100_0000).unwrap().places, places);
+    }
+}
+
+/// Scenarios "All the languages on a 16 MB board" and "Files of the original firmware".
+#[test]
+fn scenario_all_the_languages_on_a_16_mb_board() {
+    let mut flash = flash_of(LARGE);
+    let mut packs = scan(&mut flash, V1);
+    assert_eq!((codes(&packs).len(), packs.capacity()), (0, 11));
+    for (seed, code) in (0..).zip(PackCode::ALL) {
+        add(&mut packs, &mut flash, code, V1, &pack_bytes(seed, 28_608)).unwrap();
+    }
+    assert_eq!(codes(&packs), PackCode::ALL);
+    // One place is spare: each can be replaced, twice round all the places.
+    for (seed, code) in (100..).zip(PackCode::ALL.into_iter().cycle().take(24)) {
+        let new = pack_bytes(seed, 5000);
+        add(&mut packs, &mut flash, code, V2, &new).unwrap();
+        assert_eq!(read(&mut packs, &mut flash, code), Some(new));
+        assert_eq!(packs.kept().count(), 11);
+    }
+    let mut again = scan(&mut flash, V2);
+    for code in PackCode::ALL {
+        let pack = read(&mut again, &mut flash, code);
+        assert!(pack.is_some() && pack == read(&mut packs, &mut flash, code));
+    }
+    assert_others_untouched(&flash);
+}
+
+/// The reads of a start with every pack as large as those of the site.
+#[test]
+fn a_start_with_every_pack_reads_133_times() {
+    let mut flash = flash_of(LARGE);
+    let mut packs = scan(&mut flash, V1);
+    for code in PackCode::ALL {
+        add(&mut packs, &mut flash, code, V1, &pack_bytes(1, 21_134)).unwrap();
+    }
+    let before = flash.stats().reads;
+    scan(&mut flash, V1);
+    assert_eq!(flash.stats().reads - before, 12 + 11 * 11);
+}
+
+/// Scenario "Packs stored by a former version", and the way back: an older image knows four places.
+#[test]
+fn scenario_packs_of_the_first_four_places_are_kept() {
+    let mut flash = flash_of(LARGE);
+    let area = area(&flash);
+    let four = PackArea { places: 4, ..area };
+    let mut packs = scan_of(four, &mut flash, V1);
+    let former = [PackCode::Fr, PackCode::De, PackCode::It];
+    for (seed, code) in (0..).zip(former) {
+        add(&mut packs, &mut flash, code, V1, &pack_bytes(seed, 5000)).unwrap();
+    }
+    let mut packs = scan(&mut flash, V2);
+    assert_eq!(codes(&packs), former);
+    for code in PackCode::ALL {
+        if !former.contains(&code) {
+            add(&mut packs, &mut flash, code, V2, &pack_bytes(50, 5000)).unwrap();
+        }
+    }
+    assert_eq!(scan(&mut flash, V2).kept().count(), 11);
+    let mut older = scan_of(four, &mut flash, V1);
+    assert!(older.kept().count() <= 3);
+    add(
+        &mut older,
+        &mut flash,
+        PackCode::Fr,
+        V1,
+        &pack_bytes(60, 5000),
+    )
+    .unwrap();
+    // The older one cleared the fourth place, as it does, and touched no further one.
+    let mut newer = scan(&mut flash, V1);
+    assert_eq!(newer.kept().count(), 10);
+    assert_eq!(
+        read(&mut newer, &mut flash, PackCode::Fr),
+        Some(pack_bytes(60, 5000))
+    );
+    assert_others_untouched(&flash);
+}
+
+/// "Power cut at any point", into a place after the certificate.
+#[test]
+fn a_power_cut_in_a_further_place_keeps_every_language() {
+    let mut start = flash_of(LARGE);
+    let mut packs = scan(&mut start, V1);
+    let old = pack_bytes(1, 3000);
+    for code in PackCode::ALL.into_iter().take(5) {
+        add(&mut packs, &mut start, code, V1, &old).unwrap();
+    }
+    let new = pack_bytes(2, 9001);
+    let (mut kept_old, mut kept_new) = (0, 0);
+    for cut in (0..).step_by(16 * FLASH_WORD) {
+        let mut flash = copy(&start);
+        let mut packs = scan(&mut flash, V2);
+        packs.last = 4;
+        flash.cut_after = Some(cut);
+        let done = add(&mut packs, &mut flash, PackCode::Nl, V2, &new).is_ok()
+            && flash.cut_after != Some(0);
+        flash.cut_after = None;
+        let mut again = scan(&mut flash, V2);
+        assert_eq!(again.kept().count(), 5, "cut at {cut}");
+        for (_, pack) in again.clone().kept() {
+            let bytes = read(&mut again, &mut flash, pack.code).unwrap();
+            let replaced = pack.code == PackCode::Nl && bytes == new;
+            assert!(replaced || bytes == old, "cut at {cut}");
+            kept_new += usize::from(replaced);
+            kept_old += usize::from(pack.code == PackCode::Nl && !replaced);
+        }
+        assert_others_untouched(&flash);
+        if done {
+            assert_eq!(packs.find(PackCode::Nl).unwrap().0.place, 5);
+            break;
+        }
+    }
+    assert!(kept_old > 100 && kept_new > 10, "{kept_old} {kept_new}");
+}
+
+/// A copy that follows the list allocates nothing and says the same.
+#[test]
+fn a_copy_follows_the_list() {
+    let mut flash = flash_of(LARGE);
+    let mut packs = scan(&mut flash, V1);
+    let mut shown = packs.clone();
+    let at = shown.places.as_ptr();
+    add(&mut packs, &mut flash, PackCode::Ko, V1, &[1, 2, 3]).unwrap();
+    shown.follow(&packs);
+    assert_eq!(shown.find(PackCode::Ko), packs.find(PackCode::Ko));
+    assert!(shown.find(PackCode::Ko).is_some());
+    assert_eq!((shown.places.as_ptr(), shown.last), (at, packs.last));
 }
 
 #[test]
@@ -410,7 +591,7 @@ fn a_dropped_write_is_not_listed() {
 fn scenario_damaged_pack() {
     let (start, _, other, _) = before_a_replacement();
     // A byte of the pack of `fr` (place 0), its first, its last, and each part of its description.
-    let first = area().range().start as usize;
+    let first = area(&start).start as usize;
     let description = first + DESCRIPTION_AT as usize;
     for at in [
         first,
@@ -433,10 +614,10 @@ fn scenario_damaged_pack() {
 #[test]
 fn an_unknown_source_code_or_format_reads_as_free() {
     let (start, ..) = before_a_replacement();
-    let description = area().range().start as usize + DESCRIPTION_AT as usize;
+    let description = area(&start).start as usize + DESCRIPTION_AT as usize;
     for (at, value) in [
         (3, 2),
-        (4, 10),
+        (4, PackCode::ALL.len() as u8),
         (5, 0),
         (5, 2), // an installer's, until 10.1
         (5, 3),
@@ -633,7 +814,7 @@ fn no_more_than_three_are_listed_after_a_start() {
     let mut packs = scan(&mut flash, V1);
     add(&mut packs, &mut flash, PackCode::It, V1, &new).unwrap();
     // The description of `fr`, in the first place, is not read.
-    let mut scanned = PackScan::new(area());
+    let mut scanned = PackScan::new(area(&flash)).unwrap();
     let mut block = buffer(&[]);
     let s = flash.stats();
     flash.fail_call = Some(s.reads + s.writes + s.erases);
@@ -645,7 +826,7 @@ fn no_more_than_three_are_listed_after_a_start() {
     packs.last = 2;
     add(&mut packs, &mut flash, PackCode::Es, V1, &new).unwrap();
     let mut again = scan(&mut flash, V1);
-    assert_eq!(again.kept().count(), PACKS_KEPT);
+    assert_eq!(again.kept().count(), 3);
     let all = [PackCode::Fr, PackCode::De, PackCode::It, PackCode::Es];
     let left: Vec<PackCode> = all
         .into_iter()
@@ -696,7 +877,7 @@ fn a_range_that_is_short_is_refused_and_nothing_of_the_former_sector_is_used() {
 #[test]
 fn a_buffer_smaller_than_a_sector_is_refused_and_not_grown() {
     let (mut flash, _, _, new) = before_a_replacement();
-    let mut scanned = PackScan::new(area());
+    let mut scanned = PackScan::new(area(&flash)).unwrap();
     let mut small = Vec::with_capacity(FLASH_SECTOR - 1);
     assert_eq!(
         block_on(scanned.step(&mut flash, &mut small)),
@@ -853,7 +1034,7 @@ fn a_power_cut_with_a_stale_duplicate_already_there() {
 }
 
 fn any_op(packs: Vec<PackRef>) -> impl Strategy<Value = PackOp> {
-    let place = 0..6u8;
+    let place = 0..14u8;
     let at = prop_oneof![0..40_000u32, any::<u32>()];
     let block = prop::collection::vec(any::<u8>(), 0..5000);
     let len = prop_oneof![0..5000usize, any::<usize>()];
@@ -864,7 +1045,7 @@ fn any_op(packs: Vec<PackRef>) -> impl Strategy<Value = PackOp> {
         crc: 0,
         version: Pack::padded(V2),
     });
-    let reader = (prop::sample::select(packs), any::<bool>(), 0..6u8, 0..4u32).prop_map(
+    let reader = (prop::sample::select(packs), any::<bool>(), 0..14u8, 0..4u32).prop_map(
         |(mut pack, alter, place, serial)| {
             if alter {
                 pack = PackRef { place, serial };
@@ -910,17 +1091,21 @@ fn any_op(packs: Vec<PackRef>) -> impl Strategy<Value = PackOp> {
 }
 
 proptest! {
-    /// "No flash call for a pack leaves sectors 2 to 29", and none but a drop changes a listed one.
+    /// "No flash call for a pack leaves its places", and none but a drop changes a listed one.
     #[test]
     fn no_call_leaves_the_area_nor_changes_a_listed_pack(
+        large in any::<bool>(),
         ops in {
             let (mut flash, ..) = before_a_replacement();
             let refs: Vec<PackRef> = scan(&mut flash, V1).kept().map(|(at, _)| at).collect();
             prop::collection::vec(any_op(refs), 1..60)
         }
     ) {
-        let (mut flash, old, other, _) = before_a_replacement();
+        let mut flash = flash_of(if large { LARGE } else { SMALL });
         let mut packs = scan(&mut flash, V1);
+        let (fr, de) = (pack_bytes(1, 6000), pack_bytes(2, 3000));
+        add(&mut packs, &mut flash, PackCode::Fr, V1, &fr).unwrap();
+        add(&mut packs, &mut flash, PackCode::De, V1, &de).unwrap();
         for mut op in ops {
             if let PackOp::Drop { .. } = op {
                 // A drop is a removal: left to the tests of it.
@@ -929,7 +1114,7 @@ proptest! {
             block_on(packs.perform(&mut flash, &mut op));
         }
         assert_others_untouched(&flash);
-        prop_assert_eq!(read(&mut packs, &mut flash, PackCode::Fr), Some(old));
-        prop_assert_eq!(read(&mut packs, &mut flash, PackCode::De), Some(other));
+        prop_assert_eq!(read(&mut packs, &mut flash, PackCode::Fr), Some(fr));
+        prop_assert_eq!(read(&mut packs, &mut flash, PackCode::De), Some(de));
     }
 }

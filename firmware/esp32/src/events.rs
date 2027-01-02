@@ -307,13 +307,14 @@ fn render_next(client: &Client<'_>, shared: &'static Shared, out: &mut [u8]) -> 
     let now_ms = Instant::now().as_millis();
     // Built by the session only when it renders its `info` (the first, then one per 5 s); the
     // controller strings and the stored SSID are read into `scratch` then, and only then.
+    let listed = shared.languages();
     let mut scratch = InfoScratch::default();
     let len = client
         .poll_with_console(
             now_ms,
             &snapshot,
             &ctx,
-            || shared.info(&mut scratch),
+            || shared.info(&listed, &mut scratch),
             &crate::console_path::Source,
             out,
         )

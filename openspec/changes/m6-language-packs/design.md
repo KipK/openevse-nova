@@ -2,7 +2,7 @@
 
 ## Context
 
-Direction of the owner since 2026-12-15: English in the image, other languages as packs in the data partition. On 2026-12-31: the ten languages, English at the start, three kept at a time, European Portuguese and simplified Chinese, the download by the charger once TLS is there, and the two-line screen translated too. Reviewed on 2027-01-01 against `main` with the TLS client, the download of updates and the three channels: what this review changed is in the last section, with the safety review and the answers of the owner of the same day.
+Direction of the owner since 2026-12-15: English in the image, other languages as packs in the data partition. On 2026-12-31: the ten languages, English at the start, three kept at a time, European Portuguese and simplified Chinese, the download by the charger once TLS is there, and the two-line screen translated too. On 2027-01-02: all of them on a 16 MB board, with the same firmware (D2), and **Hungarian** as the eleventh one, on the page and on the screen. Figures and notes older than that day count ten languages, eight on the screen. Reviewed on 2027-01-01 against `main` with the TLS client, the download of updates and the three channels: what this review changed is in the last section, with the safety review and the answers of the owner of the same day.
 
 Crates touched: `api` (codes, routes, admission, address, tested on the host), `nvs-map` (area and format of a place), `firmware/esp32` (download, flash, serving), web UI, publication; `evse-core` and `config` for the two-line screen.
 
@@ -12,7 +12,7 @@ Crates touched: `api` (codes, routes, admission, address, tested on the host), `
 |---|---|---|
 | L1 | The page has 1,056 texts, 30 of them for the two-line screen, which the page leaves out | `en.json`, 2027-01-01; `vite.config.ts`, `pageTexts` |
 | L2 | Without the French texts the page is about 13,100 B smaller (134,038 to 120,907 B on the prototype with the TLS texts). It has 1,546 B left today under 134,656 B, and `m6-mqtt-tls` needs about 1,575 | `m6-github-update` tasks 0.3, 5.7; `m6-mqtt-tls` C10 |
-| L3 | The data partition has 32 sectors of 4 KiB on the 4 MB table, 864 on the 16 MB one. Used: 0 and 1 by the history, 30 by the broker's certificate, the last one by the flash churn of the test images. 2 to 29 are free | `partitions/`; `crates/nvs-map/src/partition.rs`; `certificate.rs`, `CERTIFICATE_SECTOR` |
+| L3 | The data partition has 32 sectors of 4 KiB on the 4 MB table, 864 on the 16 MB one. Used: 0 and 1 by the history, 30 by the broker's certificate, the last one by the flash churn of the test images. 2 to 29 are free, and on the 16 MB table 31 to 862 too | `partitions/`; `crates/nvs-map/src/partition.rs`; `certificate.rs`, `CERTIFICATE_SECTOR` |
 | L4 | Texts are looked up by key: the language, then English, then the key. Plural forms already follow `Intl.PluralRules`. `pt` there means Brazil (0 is singular), `pt-PT` Portugal | `web-ui/src/lib/i18n.svelte.ts`; Node, 2027-01-01 |
 | L5 | No text is ever inserted as HTML | no `{@html}` in `web-ui/src` |
 | L6 | The language is a choice of each browser, in its own storage, and is stored only when the user picks one in Settings. A French browser that never did has nothing stored | `web-ui/src/lib/prefs.ts`; `i18n.svelte.ts`, `setLang` |
@@ -44,7 +44,7 @@ Crates touched: `api` (codes, routes, admission, address, tested on the host), `
 
 ### D1. A pack is the locale file, compressed
 
-`web-ui/src/locales/<code>.json` without the keys `lcd.*`, made compact, then gzip. Codes: `fr`, `es`, `de`, `cs`, `nl`, `it`, `pt`, `zh`, `ja`, `ko`. The charger stores it and serves it as it is, with `Content-Encoding: gzip`: it never unpacks it. The browser does, and takes only texts whose key exists in English.
+`web-ui/src/locales/<code>.json` without the keys `lcd.*`, made compact, then gzip. Codes: `fr`, `es`, `de`, `cs`, `nl`, `it`, `pt`, `zh`, `ja`, `ko`, `hu`. The charger stores it and serves it as it is, with `Content-Encoding: gzip`: it never unpacks it. The browser does, and takes only texts whose key exists in English.
 
 A plural form that English lacks (`.few` in Czech) is taken when English has `.other`, and a pack with no known text counts as failed.
 
@@ -52,15 +52,27 @@ Portuguese is the one of Portugal and Chinese is simplified, until someone asks 
 
 *Rejected*: the texts without their keys (5.8 KB less in French), which ties a pack to one exact build: an update without Internet would lose the language.
 
-### D2. Four places, three languages
+### D2. As many places as the partition holds, one language less
 
-The four places follow the history: sectors 2 to 29, seven sectors each, 28,672 B. The last 64 B of a place describe the pack: a mark with a format number, the code, the version, **where it comes from** (the site, or an installer, D10), the length, a CRC-32 of the pack and one of the description. So a range of the download is a sector of the place. The same numbers on both flash sizes.
+A place is seven sectors, 28,672 B. **Their number comes from the partition table that the unit has**, read at each start, not from the size of its flash nor from another firmware:
+
+| Data partition | Places | Where | Languages kept |
+|---|---|---|---:|
+| 128 KB, 4 MB board | 4 | Sectors 2 to 29, after the history | 3 |
+| 3.4 MB, 16 MB board | 12 | The same four, then sectors 32 to 87, after the certificate | 11, all of them |
+| In between | 4, and one for each 28 KB more | The same | One less than the places |
+
+One place is always spare, for the pack that replaces another one. Twelve is the most that eleven languages need; the 864 sectors of a 16 MB board have room for many more. A new language gets the next number on the flash: the order never changes, and an image that does not know it takes its place for a free one. The first four places do not move: a pack stored before this rule is still there, and an older image finds its own four and sees no other. The last sector of the partition stays free, as on 128 KB. Another entry of the table over the further places leaves the four.
+
+What an older firmware left in these sectors is no pack: a description needs the mark, a known code and source, a length that fits and two right CRCs.
+
+The last 64 B of a place describe the pack: a mark with a format number, the code, the version, **where it comes from** (the site, or an installer, D10), the length, a CRC-32 of the pack and one of the description. So a range of the download is a sector of the place.
 
 To add: once the first range is accepted and starts as gzip, erase the last sector of a free place, then erase and write each sector of the pack, read the whole back against its CRC, write the description, erase that of the former pack of the same language. A power cut at any point leaves the old one or the new one. The free place taken is the next one after the last one written since the start, in turn.
 
-The `config` task reads the descriptions and the CRCs (86 KB at most) **once the control loop runs**, one read per turn: the start of the charger does not wait for them. Until then `GET`, `PUT` and `DELETE` answer 503 `busy`, without waiting, and `info` has no `languages`, so the page offers nothing: "not read" is never taken for "none kept". Nothing is erased. If two complete packs of one language are found, the one that has the version of the image wins, else the first; the other counts as a free place. So does a description whose source the image does not know, and so does an installer's until task 10.1 (D10).
+The `config` task reads the descriptions and the CRCs (86 KB at most with three languages, 315 KB with eleven) **once the control loop runs**, one read per turn: the start of the charger does not wait for them. Until then `GET`, `PUT` and `DELETE` answer 503 `busy`, without waiting, and `info` has no `languages`, so the page offers nothing: "not read" is never taken for "none kept". Nothing is erased. If two complete packs of one language are found, the one that has the version of the image wins, else the first; the other counts as a free place. So does a description whose source the image does not know, and so does an installer's until task 10.1 (D10).
 
-**At most three are listed.** A fourth place can hold a complete description: of an addition left after it was written, or of a pack whose description could not be read at a start before another addition. The start lists the first three languages in the order of the places, and the next addition erases the descriptions of the other languages that are not listed, before it writes its own. From the write of its description on, an addition is no longer given up for a time limit or a charge: its remaining calls are made, and the answer is 200 once the pack is listed. The former places of a language are erased the oldest first, and the erasing stops at the first failure, so an older pack never outlives a newer one.
+**At most one less than the places are listed.** The spare one can hold a complete description too: of an addition left after it was written, or of a pack whose description could not be read at a start before another addition. The start lists the first languages in the order of the places, up to that number, and the next addition erases the descriptions of the other languages that are not listed, before it writes its own. From the write of its description on, an addition is no longer given up for a time limit or a charge: its remaining calls are made, and the answer is 200 once the pack is listed. The former places of a language are erased the oldest first, and the erasing stops at the first failure, so an older pack never outlives a newer one.
 
 The CRC is against a bad flash, not against an attacker: TLS says where the pack comes from.
 
@@ -120,7 +132,7 @@ So the charger still contacts nobody by itself, a language that nobody reads any
 
 **Placeholders.** When a pack is read, a text whose `{placeholders}` are not those of the English one is left out, so English is shown: a value is never missing from a sentence.
 
-**Start.** The page wants the language stored by this browser, else the browser's own if it is one of the ten. If it is not English, it asks the charger for the pack behind the loading screen, 3 s at most, then starts in English.
+**Start.** The page wants the language stored by this browser, else the browser's own if it is one that Nova can keep. If it is not English, it asks the charger for the pack behind the loading screen, 3 s at most, then starts in English.
 
 **Offer.** When the wanted language is not kept, a bar above the page has two buttons, `Français` and `English`. Nothing else is written there: each name is in its own language, from the browser (L21), so there is no text to translate. `Français` has the charger add it, then the page changes. `English` stores English, and the bar never comes back. This one piece serves the first use, the update from an image that had French inside, and a language removed from another phone.
 
@@ -136,7 +148,7 @@ So the charger still contacts nobody by itself, a language that nobody reads any
 
 **Adding.** One function for the offer, Settings and D5. While the answer is `busy`, `clock_not_set` or `image_not_confirmed`, it asks again every 10 s for 60 s: these end by themselves after a start (L20). On `charge_in_progress` it says in one short text to try again after the charge. The page can be used meanwhile. Any other refusal is said at once, or not at all for D5. It does not use the queue that serves the other requests, which a download would block.
 
-**Settings.** The list that exists holds the eleven names. Picking one that is not kept adds it. Each language that is kept has a button to remove it, always shown. With three kept, the page says to remove one first. Nothing tells that a pack is of a former version: the page sees to it.
+**Settings.** The list that exists holds the names of all the languages. Picking one that is not kept adds it. Each language that is kept has a button to remove it, always shown. When the charger answers that it is full, the page says to remove one first: it knows no number of its own. Nothing tells that a pack is of a former version: the page sees to it.
 
 ### D7. Memory, flash and static RAM
 
@@ -181,6 +193,22 @@ The probe takes 16 B of static RAM. `MAIN_BYTES` is unchanged: the screen words 
 | Main stack, 32,768 B at least, `MAIN_BYTES` unchanged | 32,912 | 32,832 | 85,208 |
 | Read in the emulator, site under RSA (two signatures, not three) | | | language 18,960, 24,272 before; update 20,632, 23,056 before; 21,296 at most with event streams and an Off |
 
+**Every language on 16 MB, 2027-01-02** (12.2, 12.5). The list is as long as the area has places, and the requests borrow from it instead of copying it: no record had to be made smaller.
+
+| | Before | One place more than the languages | With Hungarian |
+|---|---:|---:|---:|
+| Image, `release esp32` (limit 1,671,168 B) | 1,589,200 | 1,590,480 | 1,590,992 |
+| Image, `test esp32` | 1,640,016 | 1,641,200 | 1,641,728 |
+| Main stack, `release esp32` (32,768 B at least) | 32,848 | 32,832 | 32,848 |
+| Main stack, `test esp32` | 32,784 | 32,784 | 32,784 |
+| Stack up to the signature check, a language (24,576 B at most); an update is unchanged | 20,576 | 20,736 | 20,576 |
+| Heap of the two lists, calculated: 4 MB board, 16 MB board | 512 | 512, 1,408 | 512, 1,536 |
+| Reads at the start, packs of 21,134 B: 4 MB board, 16 MB board | 37 | 37, 121 | 37, 133 |
+
+In the emulator (esp32s3, 16 MB image, packs of 23 KB): every language is listed 679 ms after the start, 548 ms after the first command to the controller, for 617 ms with two packs. Free heap with all of them: 86,720 B.
+
+The time on a board is not measured: the emulator does not wait for the flash. Until the list is ready the charger runs, and a request on a language is answered `busy`.
+
 **Off and memory, 2027-01-02** (6.2; esp32s3 emulator, without MQTT, during a charge; `test_languages_off.py`).
 
 | Off, from before the command to the stored record | Two cores | One core |
@@ -210,7 +238,7 @@ The files are translated from the English and the French texts, then read again 
 
 The first version of the ten files was made on 2026-12-31 by one agent per language, then read again by another one, with the sensitive texts translated back into English. Left to native speakers: in Czech, Nova declined or not; in Korean, the double particles after a value; in Italian and Spanish, `connettore` and `conector` for the plug of the cable.
 
-A missing text is a warning on `main`, where texts change every day, and refuses a beta or a stable version. So the last step before a version is to complete the ten files.
+A missing text is a warning on `main`, where texts change every day, and refuses a beta or a stable version. So the last step before a version is to complete every file.
 
 ### D9. Publication
 
@@ -237,9 +265,9 @@ Its text is the installer's, not the project's. The description says so from the
 
 ### D11. The two-line screen, in the first beta
 
-The translations are written (L27), so the screen gets its eight languages at once (owner, 2027-01-01): English, French, Spanish, German, Czech, Dutch, Italian, Portuguese. Chinese, Japanese and Korean homes read it in English: the part cannot show their characters (L23).
+The translations are written (L27), so the screen gets its languages at once (owner, 2027-01-01): English, French, Spanish, German, Czech, Dutch, Italian, Portuguese, and Hungarian since 2027-01-02. Chinese, Japanese and Korean homes read it in English: the part cannot show their characters (L23).
 
-- **One file per language**: the words are the keys `lcd.*` of the page's files. `evse-core` gets a small `build.rs`, which reads the eight files and writes the tables; `serde_json` runs on the build machine only; the lock file of the firmware, which is its own, gains it. The words leave `screen.rs`, where they are a second copy today. A word that is missing, not plain ASCII or too wide stops the build, on `main` too: a new word of the screen comes with its eight translations.
+- **One file per language**: the words are the keys `lcd.*` of the page's files. `evse-core` gets a small `build.rs`, which reads their files and writes the tables; `serde_json` runs on the build machine only; the lock file of the firmware, which is its own, gains it. The words leave `screen.rs`, where they are a second copy today. A word that is missing, not plain ASCII or too wide stops the build, on `main` too: a new word of the screen comes with all its translations.
 - **In the image, not in the packs**: the screen keeps its language without Internet, after an update, and with any three packs.
 - Plain ASCII: accents dropped, `ae`, `oe`, `ue` in German. Every language but English writes a decimal comma.
 - **The words stay in flash**: one `static` text per language, a word on each line. Never a `match` on the language, whose table would be put in RAM (L11), nor a table of words: each word of 4, 8 or 16 bytes is then a merged constant, in RAM too (440 B of `.data` measured on 2027-01-01, and neither classic image linked).
@@ -314,7 +342,7 @@ Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neit
 | Step | Event | Result |
 |---|---|---|
 | Ask | Unknown code | 404, nothing opened |
-| | Three languages kept already | 409 `languages_full`; the page shows which ones can be removed |
+| | No room for one more: three languages kept on a 4 MB board. On a 16 MB one it does not happen | 409 `languages_full`; the page shows which ones can be removed |
 | | No clock, image not confirmed | 409, MQTT stays; the page asks again by itself |
 | | Charge running, MQTT enabled | 409 `charge_in_progress`, MQTT stays; the page says to try again after the charge |
 | | State of the charger unknown or its link down | Not refused, as an update (L28): Nova can give the controller no order then, received or not |
@@ -349,6 +377,7 @@ Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neit
 | Update | From an image with French inside | First page in English with the offer on top; one press. Without Internet: English (D10) |
 | | Charge running | The old pack until the next load without a charge |
 | | New image returns to the former one | The packs are whole: nothing was downloaded before the confirmation |
+| | The same on a 16 MB board, to an image from before D2 | That image knows the first four places only. It lists three languages at most; when the four hold a pack each, its next addition erases the fourth one. It never touches the further places: a newer image lists them again |
 | Reset | Factory reset | The languages of the site stay: they hold nothing personal, and the next setup uses them. Those sent by an installer go (D10) |
 | Site | Text file broken on `main` | The run fails, the site keeps what it has |
 | Setup | Charger on the home Wi-Fi, without Internet | English, nothing held back (D6) |
@@ -357,9 +386,9 @@ Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neit
 
 | Always true | Checked in |
 |---|---|
-| No request leads to another address than the ten of its version | 2.3 |
+| No request leads to another address than those of its version | 2.3 |
 | A pack is listed only if every byte of it was read back or checked at the start | 2.2 |
-| No flash call for a pack leaves sectors 2 to 29 | 2.1, 2.2 |
+| No flash call for a pack leaves its places: never the history, the certificate nor the last sector | 2.1, 2.2, 12.2 |
 | The unit never has 13 sockets: MQTT's memory reads 0 before the socket, which is gone before MQTT's token | 3.3, 6.1 |
 | A change of the user never waits for more than one flash call of a pack: one sector erased or 1,024 B written | 3.2, 6.2 |
 | With MQTT enabled, its session never ends for a language while a charge runs | 2.3, 6.2 |
@@ -369,10 +398,21 @@ Each buffer of a sector is allocated fallibly and given to `nvs-map`, which neit
 
 ## Risks
 
-- Ten languages to keep up to date: each new text needs ten translations before a version. The warning on `main` keeps the daily work fast.
-- Quality of the translations: nobody on the project reads the eight others. The texts about safety and limits get a second reading, and the English text is one choice away.
+- Eleven languages to keep up to date: each new text needs as many translations before a version. The warning on `main` keeps the daily work fast.
+- Quality of the translations: nobody on the project reads the others. The texts about safety and limits get a second reading, and the English text is one choice away.
 - The first setup of a French user is now in English (accepted by the owner). The French guide gives the English labels beside each step.
 - The image has 8,000 to 12,000 B left after this change, before `m6-mqtt-tls` (D12).
+
+## Safety self-check of 2027-01-02 (group 12)
+
+| | |
+|---|---|
+| Check then use | The room is read and the job admitted in the same turn, without an `.await`; the list can only change through the job then held. Each flash address is asked from `PackArea`, which refuses what leaves a place |
+| Awaits | None added. The list borrowed for `info` lives only while a document is rendered |
+| Cancellation | Unchanged: a call given to the `config` task is always waited for |
+| Partial failure | Unchanged, tried again in a further place: after a cut, the former pack or the new one. Without memory for the list, the start tries again at the next turn |
+| Time and order | No time compared. The start still comes after the control loop, one read per turn: about 130 turns instead of 40 |
+| Invariants | Places inside the partition, never the history, the certificate nor the last sector: tests on each size, property test on both tables |
 
 ## What the review of 2027-01-01 changed
 

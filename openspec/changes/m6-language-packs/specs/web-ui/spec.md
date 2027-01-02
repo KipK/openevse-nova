@@ -27,7 +27,7 @@ The page SHALL show the English text in the place of a text of a pack whose plac
 - **THEN** the English text is shown, with its value
 
 ### Requirement: The page offers the language of the browser
-When the language that this browser chose, else its own, is one of the ten and Nova does not keep it, the page SHALL show two buttons above its content, the name of that language and `English`. The first one SHALL add the language and change the page to it; the second one SHALL store English, and the offer SHALL NOT come back in this browser. The rule that Charge fits without scrolling SHALL NOT count this offer.
+When the language that this browser chose, else its own, is one that Nova can keep and does not, the page SHALL show two buttons above its content, the name of that language and `English`. The first one SHALL add the language and change the page to it; the second one SHALL store English, and the offer SHALL NOT come back in this browser. The rule that Charge fits without scrolling SHALL NOT count this offer.
 
 #### Scenario: Update from an image that had French inside
 - **WHEN** Nova is updated to an image without French and a browser in French opens the page
@@ -65,14 +65,14 @@ The page SHALL make the offer of a language as soon as it is open while Nova is 
 - **THEN** the page is in English without an offer
 
 ### Requirement: Languages are added from Settings
-Settings SHALL list English and the ten languages, each named in its own language. Choosing one that is not kept SHALL say that the charger downloads it, then change the page to it without a reload. Each language kept SHALL have a button that removes it. With three kept, the page SHALL ask to remove one first. No password SHALL be asked for these actions.
+Settings SHALL list English and the languages that Nova can keep, each named in its own language. Choosing one that is not kept SHALL say that the charger downloads it, then change the page to it without a reload. Each language kept SHALL have a button that removes it. When the charger answers that it has no room, the page SHALL ask to remove one first; it SHALL NOT hold the number of languages kept itself. No password SHALL be asked for these actions.
 
 #### Scenario: German added
 - **WHEN** the user picks "Deutsch" and the charger stores it
 - **THEN** the page changes to German, and another browser in German starts in German
 
-#### Scenario: Three kept
-- **WHEN** `fr`, `de` and `it` are kept and the user picks "Español"
+#### Scenario: No room
+- **WHEN** on a 4 MB board `fr`, `de` and `it` are kept and the user picks "Español"
 - **THEN** the page says to remove one first, and Spanish can be added once one is removed
 
 #### Scenario: One language kept
@@ -92,7 +92,7 @@ Settings SHALL list English and the ten languages, each named in its own languag
 - **THEN** the page stays in its language, says why in plain words, and the language can be picked again
 
 ### Requirement: Every language fits the screens
-The Charge screen SHALL fit as required in each of the eleven languages. The other pages SHALL have no horizontal scrolling at 320 px in any of them.
+The Charge screen SHALL fit as required in each language. The other pages SHALL have no horizontal scrolling at 320 px in any of them.
 
 #### Scenario: Longest texts
 - **WHEN** the Charge screen is shown at 360×640 in German with every warning
@@ -153,7 +153,7 @@ The page SHALL load at most two assets from the firmware image, which MAY also h
 - **THEN** the UI loads completely with no request to any other host
 
 ### Requirement: Screen text setting
-The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, or Nova in one of the eight languages that this screen can show, whatever the language of the page. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, nor store what was typed for the light. When Nova writes the screen, the page SHALL offer whether it goes off at rest, on by default.
+The page Light and screen SHALL offer who writes on the charger's two-line screen: the charger itself, or Nova in one of the languages that this screen can show, whatever the language of the page. It SHALL say, whatever the charger, that this takes a two-line screen and a controller of version 8.2 or later. A save SHALL NOT ask for a restart, nor store what was typed for the light. When Nova writes the screen, the page SHALL offer whether it goes off at rest, on by default.
 
 #### Scenario: Nothing chosen yet
 - **WHEN** the installer opens the page on a unit where nothing was chosen

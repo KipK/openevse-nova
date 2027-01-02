@@ -41,7 +41,8 @@ ROUTE = "/api/v1/installer/firmware/download"
 JSON = {"Content-Type": "application/json"}
 VERSION_AT, VERSION_LEN = 48, 32  # the `version` field of `esp_app_desc_t`, in the file
 RANGE = rb" HTTP/1\.1\r\nHost: (?P<host>[^\r]+)\r\nRange: bytes=(?P<first>\d+)-(?P<last>\d+)\r\n\r\n"
-REQUEST = re.compile(rb"GET /openevse-nova/firmware/(v[\d.]+)/nova-(esp32|esp32s3)\.bin" + RANGE)
+REQUEST = re.compile(rb"GET /openevse-nova/firmware/(v[\d.]+(?:-beta\.\d+)?|[0-9a-f]{7})/nova-(esp32|esp32s3)\.bin"
+                     + RANGE)
 SNTP_PORT = int(os.environ.get("NOVA_L2_SNTP_PORT", "12123"))
 HEAP_NOISE = 512  # of `test_tls_client.py`; the smallest block of a download is over three times this
 OFF_STORED_S = 5  # `firmware-update`, "Off during a held update with a starved cache"
@@ -69,13 +70,14 @@ def build_of(image: bytes) -> str:
 
 def images_of_the_site() -> dict:
     """Image A (merged, the unit starts on it), what the site publishes, and the build of each version: compiled in, it
-    stays that of the image whatever its descriptor says."""
+    stays that of the image whatever its descriptor says. Each version is the image that the one before it is not."""
     merged = _image("NOVA_L2_OTA_A", "nova-test-esp32s3-a.merged.bin")
     b = _image("NOVA_L2_OTA_B", "nova-test-esp32s3-b.bin").read_bytes()
     a = merged.read_bytes()[OTA_0:]
     a = a[:_image_len(a)]
-    return {"a_merged": merged, "site": {"v1.2.0": published(b, "v1.2.0"), "v1.2.1": published(a, "v1.2.1")},
-            "build": {"v1.2.0": build_of(b), "v1.2.1": build_of(a)}}
+    versions = {"v1.2.0": b, "v1.2.1": a, "v1.3.0-beta.2": b, "1a2b3c4": a}
+    return {"a_merged": merged, "site": {version: published(image, version) for version, image in versions.items()},
+            "build": {version: build_of(image) for version, image in versions.items()}}
 
 
 def times(text: str, what: str) -> list[int]:
@@ -268,12 +270,17 @@ def download_unit(merged: Path, workdir: Path, name: str = "unit", secrets: dict
             unit.stop()
 
 
+def accepts_an_update(emu, site: Server, authority: int = RSA_ROOT) -> None:
+    """After a start: the image is confirmed, the time is known, and the next downloads go to `site`."""
+    wait_confirmed(emu)
+    wait_until(lambda: state_doc(emu)["clock"]["state"] == "synced", timeout_s=90, what="the time known")
+    use_site(emu, site, authority)
+
+
 @contextlib.contextmanager
 def ready_site(emu, images: dict, workdir: Path, authority: int = RSA_ROOT):
     """The site, freshly set, and a unit that knows the time and accepts an update."""
     with UpdateSite(images["site"], workdir / "certs", authority) as site:
-        wait_confirmed(emu)
-        wait_until(lambda: state_doc(emu)["clock"]["state"] == "synced", timeout_s=90, what="the time known")
-        use_site(emu, site, authority)
+        accepts_an_update(emu, site, authority)
         yield site
         assert not site.wrong, site.wrong

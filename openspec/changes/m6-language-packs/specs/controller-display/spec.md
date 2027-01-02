@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The texts of the display need no language pack
-The texts of the display in its eight languages SHALL come from the translation files of the page, SHALL be in the firmware image, and SHALL be written whether or not the page's pack of that language is kept.
+The texts of the display in its nine languages, English, French, Spanish, German, Czech, Dutch, Italian, Portuguese and Hungarian, SHALL come from the translation files of the page, SHALL be in the firmware image, and SHALL be written whether or not the page's pack of that language is kept.
 
 #### Scenario: No Internet
 - **WHEN** Nova keeps no language, has no Internet and the installer chooses Spanish for the display
@@ -18,10 +18,10 @@ The texts of the display in its eight languages SHALL come from the translation 
 ## MODIFIED Requirements
 
 ### Requirement: Texts fit the display
-Every line SHALL have at most 16 characters, all printable ASCII, in the language chosen, whatever the state and the values. The languages SHALL be English, French, Spanish, German, Czech, Dutch, Italian and Portuguese. A letter with a mark SHALL be written without it, or as the language writes it in plain letters. Times SHALL be local, on 24 hours.
+Every line SHALL have at most 16 characters, all printable ASCII, in the language chosen, whatever the state and the values. The languages SHALL be English, French, Spanish, German, Czech, Dutch, Italian, Portuguese and Hungarian. A letter with a mark SHALL be written without it, or as the language writes it in plain letters. Times SHALL be local, on 24 hours.
 
 #### Scenario: Longest texts
-- **WHEN** every state, cause and extreme value is written in each of the eight languages
+- **WHEN** every state, cause and extreme value is written in each of the nine languages
 - **THEN** no line exceeds 16 characters
 
 #### Scenario: French text

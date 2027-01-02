@@ -8,8 +8,8 @@
 //! - [`find_history_sectors`], [`HistoryScan`], [`HistoryStore`]: the rows of the session history
 //!   in two sectors of the data partition.
 //! - [`find_certificate_sector`], [`CertificateArea`]: the broker certificate in one more sector.
-//! - [`find_pack_area`], [`PackScan`], [`Packs`], [`Addition`]: the language packs in sectors 2 to
-//!   29 of the data partition.
+//! - [`find_pack_area`], [`PackScan`], [`Packs`], [`Addition`]: the language packs, in as many
+//!   places as the data partition holds.
 //! - [`RecordMap`]: a `sequential-storage` map of record envelopes (m1-config D2) with the
 //!   read-only latch of design D7.
 //! - [`OtaScan`], [`active_entry`], [`confirmed`]: the `otadata` entries and app slots, to confirm
@@ -66,7 +66,7 @@ pub use otadata::{
 };
 pub use packs::{
     Addition, Pack, PackArea, PackFailed, PackNext, PackOp, PackRef, PackScan, PackSource, Packs,
-    Places as PackPlaces, PACK_PLACES, PACK_READ, PACK_WRITE,
+    Places as PackPlaces, PACK_PLACES_MAX, PACK_READ, PACK_WRITE,
 };
 #[cfg(feature = "test-util")]
 pub use partition::find_scratch_sector;

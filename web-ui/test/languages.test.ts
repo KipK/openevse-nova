@@ -231,11 +231,11 @@ describe('Settings', () => {
     await advance();
   };
 
-  it('lists the eleven languages, each in its own', async () => {
+  it('lists the languages, each in its own', async () => {
     reads(notKept);
     await open(info([]), 'modeOff', '#settings');
     expect([...select().options].map(option => option.text)).toEqual(
-      ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어']);
+      ['English', 'Français', 'Español', 'Deutsch', 'Čeština', 'Nederlands', 'Italiano', 'Português', '中文', '日本語', '한국어', 'Magyar']);
     expect(screen.getByRole('button', { name: 'Help: Language' })).toBeTruthy();
   });
 

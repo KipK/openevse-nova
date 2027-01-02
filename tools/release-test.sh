@@ -204,7 +204,8 @@ refused "development image from the future" 'later than now' "$release" developm
 files() { # <version> [version in the image]
   rm -rf "$tmp/files"
   image "$tmp/files/nova-esp32-$1.bin" "0.0.0+${2:-$1}"
-  echo usb >"$tmp/files/nova-esp32-$1-usb.bin"
+  truncate -s 4M "$tmp/files/nova-esp32-$1-usb-4mb.bin"
+  truncate -s 16M "$tmp/files/nova-esp32-$1-usb-16mb.bin"
 }
 refs() { printf '%s\n' "$@" | jq -Rn '[inputs | select(. != "") | {ref: ("refs/tags/" + .)}]' >"$FAKE/refs.json"; }
 writes() { cat "$FAKE/writes" 2>/dev/null; rm -f "$FAKE/writes"; }
@@ -223,7 +224,7 @@ files v1.2.0
 accepted "publish" publish v1.2.0
 out=$(writes)
 expect "two writes, the draft first" "create edit" "$(awk '{ print $2 }' <<<"$out" | paste -sd' ')"
-written publish "create v1.2.0 $tmp/files/nova-esp32-v1.2.0.bin $tmp/files/nova-esp32-v1.2.0-usb.bin " \
+written publish "create v1.2.0 $tmp/files/nova-esp32-v1.2.0.bin $tmp/files/nova-esp32-v1.2.0-usb-4mb.bin $tmp/files/nova-esp32-v1.2.0-usb-16mb.bin " \
   "--target $good --draft " 'edit v1.2.0 --repo KipK/openevse-nova --draft=false --latest '
 grep -qF -- --prerelease <<<"$out" && { echo "FAIL publish: a stable version marked as a prerelease" >&2; status=1; }
 
@@ -236,9 +237,13 @@ written "publish a beta" '--draft --prerelease ' '--draft=false --latest=false'
 files v1.2.0 v1.1.0
 refused "publish another version's image" 'carries' publish v1.2.0
 files v1.2.0
-rm "$tmp/files/nova-esp32-v1.2.0-usb.bin"
-refused "publish without the USB file" 'is missing' publish v1.2.0
-files v1.2.0
+for size in 4 16; do
+  rm "$tmp/files/nova-esp32-v1.2.0-usb-${size}mb.bin"
+  refused "publish without the USB file of $size MB" "usb-${size}mb.bin is missing" publish v1.2.0
+  cp "$tmp/files/nova-esp32-v1.2.0-usb-$((20 - size))mb.bin" "$tmp/files/nova-esp32-v1.2.0-usb-${size}mb.bin"
+  refused "publish the USB file of the other board" "is not a whole flash of $size MB" publish v1.2.0
+  files v1.2.0
+done
 refs v1.1.0 v1.2.0
 refused "tag pushed during the build" 'exists already' publish v1.2.0
 refs v1.3.0

@@ -7,15 +7,15 @@ Nova's page speaks English and French, both inside the firmware. Each further la
 ## What Changes
 
 - The firmware holds English only. It is the language at the start, and the one shown wherever a translation is missing.
-- Ten languages can be added: French, Spanish, German, Czech, Dutch, Italian, Portuguese, simplified Chinese, Japanese and Korean.
-- When the browser's language is one of the ten and the charger does not have it, the page offers it at the top, by its own name, as soon as the charger is on the home network. One press is enough for the whole house. Settings has the full list.
-- The charger downloads the language from the project's site and keeps it. Three can be kept at a time.
+- Eleven languages can be added: French, Spanish, German, Czech, Dutch, Italian, Portuguese, Hungarian, simplified Chinese, Japanese and Korean.
+- When the browser's language is one of them and the charger does not have it, the page offers it at the top, by its own name, as soon as the charger is on the home network. One press is enough for the whole house. Settings has the full list.
+- The charger downloads the language from the project's site and keeps it. Three can be kept at a time on a 4 MB board, all of them on a 16 MB one, with the same firmware.
 - With MQTT enabled, a language is added between two charges, not during one.
 - No password is needed: the request names a language of the list, never an address or a text.
 - After an update of Nova, the first page opened in a kept language has it brought to the new version.
 - **BREAKING** for the units that run a development build: French is no longer in the image. Their page offers it at the first opening.
 
-- The charger's two-line screen can be written in English and in the seven of these languages that use Latin letters, without accents. Their words are in the image: no download is needed. It cannot show Chinese, Japanese or Korean, and is in English for them.
+- The charger's two-line screen can be written in English and in those of these languages that use Latin letters, without accents. Their words are in the image: no download is needed. It cannot show Chinese, Japanese or Korean, and is in English for them.
 
 After the first beta, in the same change (group 10 of the tasks): if the charger has no Internet, the browser fetches the file and hands it over, with the installer password. Until then such a charger is in English.
 

@@ -41,11 +41,11 @@ Except for a development image asked for by hand, an image SHALL be published on
 - **THEN** neither a development version nor a version is made from it
 
 ### Requirement: Each version has a release page
-On request, for a version `vX.Y.Z` or `vX.Y.Z-beta.N` and a tested commit, the project SHALL build the release image of each supported chip and publish it on a release page, marked as a prerelease for a beta. The tag SHALL be created with the page, after every check. A number not higher than every version tag, a failed build, or an image that does not read its help from that version SHALL leave neither page nor tag. Published files SHALL never be replaced.
+On request, for a version `vX.Y.Z` or `vX.Y.Z-beta.N` and a tested commit, the project SHALL build the release image of each supported chip and publish its update file and its USB files on a release page, marked as a prerelease for a beta. The tag SHALL be created with the page, after every check. A number not higher than every version tag, a failed build, or an image that does not read its help from that version SHALL leave neither page nor tag. Published files SHALL never be replaced.
 
 #### Scenario: New version
 - **WHEN** `v1.2.0` is asked for on a tested commit
-- **THEN** the release page of `v1.2.0` holds the update file and the USB file, and the tag `v1.2.0` is on that commit
+- **THEN** the release page of `v1.2.0` holds the update file, the USB file of the 4 MB board and that of the 16 MB board, and the tag `v1.2.0` is on that commit
 
 #### Scenario: Beta version
 - **WHEN** `v1.3.0-beta.1` is asked for on the commit of the development version `1a2b3c4`
@@ -66,6 +66,17 @@ On request, for a version `vX.Y.Z` or `vX.Y.Z-beta.N` and a tested commit, the p
 #### Scenario: Number of a withdrawn version
 - **WHEN** the release `v1.2.0` was deleted and `v1.2.0` is asked for again
 - **THEN** nothing is published
+
+### Requirement: A USB file prepares the whole flash of its board
+Each USB file SHALL hold the whole flash, with the partition table and the flash size of its board. The build SHALL fail when either, read back from the file, is another one. An update SHALL never change the partition table.
+
+#### Scenario: First installation on a 16 MB board
+- **WHEN** the USB file of the 16 MB board is written on it
+- **THEN** the unit starts with the partitions of 16 MB, and nothing of the former firmware is left
+
+#### Scenario: Wrong partition table
+- **WHEN** a USB file holds the partition table of the other board
+- **THEN** the build fails and nothing is published
 
 ### Requirement: The site holds a copy of the published images
 The project's GitHub Pages site SHALL hold the images of the two highest stable versions, of the two highest betas and of the last two commits that gave a development image, each at an address made of its version and chip, and a file that names the version of each channel. Each image SHALL be the very one that was published, and carry the version of its address. The site SHALL be made again from its sources after each publication, and on request.

@@ -1221,20 +1221,20 @@ pub struct InfoDoc<'a> {
     phases: Option<u8>,
     /// Absent until the packs of the flash were read (`m6-language-packs` D2).
     #[serde(skip_serializing_if = "Option::is_none")]
-    languages: Option<&'a [LanguageDoc]>,
+    languages: Option<&'a [LanguageDoc<'a>]>,
 }
 
-/// One language that Nova keeps: a copy, the list can change while the document is rendered.
+/// One language that Nova keeps.
 #[derive(Serialize)]
-pub struct LanguageDoc {
+pub struct LanguageDoc<'a> {
     pub code: &'static str,
-    /// `info.build` of the image that stored it.
-    pub version: String<48>,
+    /// `info.build` of the image that stored it, 48 bytes at most.
+    pub version: &'a str,
 }
 
 impl<'a> InfoDoc<'a> {
     /// With the languages kept; `None` while they are not read.
-    pub fn with_languages(mut self, languages: Option<&'a [LanguageDoc]>) -> Self {
+    pub fn with_languages(mut self, languages: Option<&'a [LanguageDoc<'a>]>) -> Self {
         self.languages = languages;
         self
     }

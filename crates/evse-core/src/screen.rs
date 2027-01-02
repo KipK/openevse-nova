@@ -48,9 +48,10 @@ pub enum Language {
     Nl,
     It,
     Pt,
+    Hu,
 }
 
-const LANGUAGES: usize = Language::Pt as usize + 1;
+const LANGUAGES: usize = Language::Hu as usize + 1;
 
 /// Who writes the display, as the installer chose. The number of a value is the one stored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,25 +67,36 @@ pub enum DisplayText {
     Nl,
     It,
     Pt,
+    Hu,
 }
 
 /// In the order of the numbers. Tables and no `match`, for the same reason as [`WORDS`].
 static CHOICES: [DisplayText; LANGUAGES + 1] = {
     use DisplayText::*;
-    [Controller, En, Fr, Es, De, Cs, Nl, It, Pt]
+    [Controller, En, Fr, Es, De, Cs, Nl, It, Pt, Hu]
 };
 
 /// The languages of [`CHOICES`] after the controller.
 static SPOKEN: [Language; LANGUAGES] = {
     use Language::*;
-    [En, Fr, Es, De, Cs, Nl, It, Pt]
+    [En, Fr, Es, De, Cs, Nl, It, Pt, Hu]
 };
 
 impl DisplayText {
     /// Its name in the API.
     pub fn name(self) -> &'static str {
-        static NAMES: [&str; LANGUAGES + 1] =
-            ["controller", "en", "fr", "es", "de", "cs", "nl", "it", "pt"];
+        static NAMES: [&str; LANGUAGES + 1] = [
+            "controller",
+            "en",
+            "fr",
+            "es",
+            "de",
+            "cs",
+            "nl",
+            "it",
+            "pt",
+            "hu",
+        ];
         NAMES[self as usize]
     }
 

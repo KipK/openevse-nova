@@ -114,7 +114,7 @@ use crate::{assets, auth, command_path, console_path, events, installer_path, jo
 use crate::{ota, pack_path, report_path, schedule_path, sntp, storage, token_path, wifi};
 use evse_core::charger::ControllerHealth;
 use evse_core::energy::ClosedSession;
-use evse_core::language::PACKS_KEPT;
+use evse_core::language::PACKS_KEPT_MAX;
 
 mod download;
 mod languages;
@@ -183,13 +183,13 @@ static EXTRA_NAMES: StaticCell<Vec<&'static str, { config::EXTRA_HOST_NAMES_MAX 
     StaticCell::new();
 
 /// What an `info` document borrows from: the controller's strings (copied out of the critical section
-/// that core 1 publishes them under), the stored station SSID and the languages kept, one per document
-/// being built.
+/// that core 1 publishes them under), the stored station SSID and the languages kept, whose versions stay
+/// in the list `'l`. One per document being built.
 #[derive(Default)]
-pub struct InfoScratch {
+pub struct InfoScratch<'l> {
     controller: Option<(ControllerStrings, ControllerHealth)>,
     station_ssid: String<32>,
-    languages: Option<Vec<LanguageDoc, PACKS_KEPT>>,
+    languages: Option<Vec<LanguageDoc<'l>, PACKS_KEPT_MAX>>,
 }
 
 /// The stored network's name (empty when none or when the configuration is not readable).
@@ -218,6 +218,11 @@ impl Shared {
         self.hub
     }
 
+    /// The languages kept, for [`Shared::info`]. Not to be held across an `.await`.
+    pub fn languages(&self) -> pack_path::Listed<'static> {
+        self.packs.list()
+    }
+
     /// The host name in force: a stored one applies at the next restart.
     pub fn hostname(&self) -> &'static str {
         self.hostname
@@ -225,8 +230,13 @@ impl Shared {
 
     /// `GET /api/v1/info` and the stream's `info` message (`m1-web-ui` A5, A6). `scratch` is the
     /// caller's scratch for what the document borrows (the controller's version strings, the stored
-    /// station SSID and the languages); the document borrows from it.
-    pub fn info<'i>(&'static self, scratch: &'i mut InfoScratch) -> InfoDoc<'i> {
+    /// station SSID and the languages); the document borrows from it, and from `listed`, the list of
+    /// [`Shared::languages`].
+    pub fn info<'i, 'l: 'i>(
+        &'static self,
+        listed: &'l pack_path::Listed<'_>,
+        scratch: &'i mut InfoScratch<'l>,
+    ) -> InfoDoc<'i> {
         let (version, build) = split_version(crate::NOVA_VERSION);
         let InfoScratch {
             controller,
@@ -235,9 +245,9 @@ impl Shared {
         } = scratch;
         *controller = controller_info::read();
         *station_ssid = stored_station_ssid();
-        *languages = self.packs.kept(|_, pack| LanguageDoc {
+        *languages = self.packs.each(listed, |_, pack| LanguageDoc {
             code: pack.code.code(),
-            version: String::try_from(pack.version()).unwrap_or_default(),
+            version: pack.version(),
         });
         // Each under its own lock, one after the other, never nested (design D3). The open pages
         // are those in force, empty while that state is not there, never the stored record. A
@@ -1027,8 +1037,9 @@ impl Api {
     }
 
     fn info(&self, buf: &mut [u8]) -> Result<Reply, ApiError> {
+        let listed = self.shared.languages();
         let mut scratch = InfoScratch::default();
-        render::json(200, &self.shared.info(&mut scratch), buf).map_err(|_| ApiError::Busy)
+        render::json(200, &self.shared.info(&listed, &mut scratch), buf).map_err(|_| ApiError::Busy)
     }
 }
 

@@ -170,7 +170,7 @@ pub enum ApiError {
     /// 409: settings that an input report depends on were stored since the request began
     /// (`m3-http-inputs`).
     InputsChanged,
-    /// 409: three languages are kept and another one is asked for (`m6-language-packs`).
+    /// 409: as many languages are kept as there is room for, and another one is asked for (`m6-language-packs`).
     LanguagesFull,
 }
 

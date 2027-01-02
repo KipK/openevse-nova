@@ -101,7 +101,7 @@ const MEMORY: Memory = Memory {
 fn unit<'a, 'v>(slots: &'a Slots) -> Unit<'a, 'v> {
     Unit {
         kept: Some(&[]),
-        storage: true,
+        capacity: 3,
         clock_set: true,
         confirmed: true,
         mqtt_enabled: true,
@@ -132,7 +132,6 @@ fn the_refusals_come_in_the_order_of_the_design() {
     u.confirmed = false;
     u.charger = Some(view(&charging, 0));
     u.access_point = true;
-    u.storage = false;
     let upload = slots.begin_upload();
     let refused = |u: &Unit<'_, '_>| verdict(u, &mut limit.clone(), 1000);
     assert_eq!(refused(&u), Err(ApiError::LanguagesFull));
@@ -147,8 +146,9 @@ fn the_refusals_come_in_the_order_of_the_design() {
     drop(upload);
     assert_eq!(refused(&u), Err(ApiError::Busy));
     u.access_point = false;
+    u.capacity = 0;
     assert_eq!(refused(&u), Err(ApiError::StorageError));
-    u.storage = true;
+    u.capacity = 3;
     assert_eq!(
         refused(&u),
         Err(ApiError::TooSoon {
@@ -164,6 +164,31 @@ fn scenario_language_replaced_with_three_kept() {
     let mut u = unit(&slots);
     u.kept = Some(&[PackCode::Fr, PackCode::Es, PackCode::It]);
     assert_eq!(verdict(&u, &mut HourLimit::new(), 0), Ok(()));
+}
+
+/// Scenario "All the languages on a 16 MB board": the room comes from the unit.
+#[test]
+fn a_unit_with_more_room_keeps_more() {
+    let slots = Slots::new();
+    let mut u = unit(&slots);
+    let kept: Vec<PackCode> = PackCode::ALL
+        .into_iter()
+        .filter(|&code| code != PackCode::Es)
+        .collect();
+    u.kept = Some(&kept);
+    let full = Err(ApiError::LanguagesFull);
+    for (capacity, expected) in [
+        (3, full),
+        (PackCode::ALL.len() - 1, full),
+        (PackCode::ALL.len(), Ok(())),
+    ] {
+        u.capacity = capacity;
+        assert_eq!(
+            verdict(&u, &mut HourLimit::new(), 0),
+            expected,
+            "{capacity}"
+        );
+    }
 }
 
 #[test]
@@ -433,7 +458,7 @@ proptest! {
         }
     }
 
-    /// No request leads to another address than the ten of its version.
+    /// No request leads to another address than those of its version.
     #[test]
     fn no_build_gets_another_address(build in "\\PC{0,60}|v[0-9]{1,6}\\.[0-9]\\.[0-9](-beta\\.[0-9]{1,3})?(-dirty)?", n in 0..10u8) {
         let code = PackCode::from_number(n).unwrap();

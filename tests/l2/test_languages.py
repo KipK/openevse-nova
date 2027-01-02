@@ -5,14 +5,15 @@ reset, a charge. The site is that of `download_support`, the unit that of `test_
 with MQTT connected; the charge has a unit of its own on the chain of `test_reset.chain_unit`.
 
 The tests run in order on one unit, and each leaves what the next one starts from: 10 additions at most are admitted
-between two restarts. One update, to image B of test_ota.py. The last three are on a unit of their own, on the chain
-with a vehicle. What a host test proves (`api::languages`, `nvs-map` packs) is not tried again here.
+between two restarts. One update, to image B of test_ota.py. Then a board with 16 MB, and the last three on a unit of their
+own, on the chain with a vehicle. What a host test proves (`api::languages`, `nvs-map` packs) is not tried again here.
 
 L2 evidence only. Switched on by NOVA_L2_HTTP=1, NOVA_L2_MQTT=1 and NOVA_L2_SNTP=1; the charge needs NOVA_L2_CONTROL=1
 and NOVA_L2_AUGMENT=1 too. Logs in `artifacts/languages/`.
 """
 import contextlib
 import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -21,6 +22,7 @@ import re
 import socket
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -28,14 +30,14 @@ from download_support import (OPENS, RANGE, RUNS, SNTP_PORT, UpdateSite, after_m
                               given_back, times, use_site)
 from mqtt_support import (BASE, CLIENT_ID, STACK_BOUND, Broker, main_stack_high_water, nvs_args, put, readings_of, settings,
                           wait_state)
-from nvs_support import SECTOR
+from nvs_support import REPO, SECTOR, place, write_table
 from ota_chain import (ARTIFACTS, BANNER, ChainEmu, after_last_banner, banners, post_json, sim_post, state_doc, stats, uptime_ms,
                        wait_confirmed, wait_confirmed_boot, wait_log, wait_status)
 from shedding_support import SIGNAL, Pace, Plant, Pub, Relay, put_shedding
 from sntp_server import SntpServer
 from test_http import STATION, http_request, wait_until
 from test_network import CUSTOM_AP_PSK
-from test_ota import _auth, _image, _log, _login, curl_upload
+from test_ota import _auth, _image, _image_len, _log, _login, curl_upload
 from test_reset import CONFIRMED, FRESH, RESET, chain_unit
 from tls_support import GATEWAY
 
@@ -80,8 +82,8 @@ def beside_packs(emu) -> bytes:
 
 
 @contextlib.contextmanager
-def packs_of(emu):
-    with PackSite(PACKS, WORKDIR / "certs") as site:
+def packs_of(emu, packs: dict[str, bytes] = PACKS):
+    with PackSite(packs, WORKDIR / "certs") as site:
         wait_confirmed(emu)
         wait_until(lambda: state_doc(emu)["clock"]["state"] == "synced", timeout_s=90, what="the time known")
         use_site(emu, site)
@@ -140,10 +142,10 @@ def read(emu, code: str, known: str | None = None, midway=None) -> tuple[int, di
         connection.close()
 
 
-def has(emu, code: str) -> dict:
+def has(emu, code: str, packs: dict[str, bytes] = PACKS) -> dict:
     """The pack is read whole, byte for byte. Its headers."""
     status, headers, body = read(emu, code)
-    assert status == 200 and body == PACKS[code], (status, len(body))
+    assert status == 200 and body == packs[code], (status, len(body))
     return headers
 
 
@@ -457,6 +459,82 @@ def test_scenario_factory_reset_during_a_download(unit, site):
     """The same; the settings are erased and the languages stay. The unit has no network after it: the console."""
     _stops(unit, site, RESET, CONFIRMED)
     assert FRESH in after_last_banner(unit)
+
+
+def board_of_16_mb(merged: Path, workdir: Path) -> tuple[Path, int, int]:
+    """The same image as the USB file of a 16 MB board: its table, its flash size in the header of the bootloader (at 0
+    on esp32s3), blank up to the end. The data partition: its offset and its length."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    flash = bytearray(merged.read_bytes().ljust(0x100_0000, b"\xff"))
+    flash[3] = 4 << 4 | flash[3] & 0xF
+    hashed = _image_len(flash) - 32
+    flash[hashed:hashed + 32] = hashlib.sha256(flash[:hashed]).digest()
+    path = workdir / "16mb.bin"
+    path.write_bytes(flash)
+    kinds = {"app": 0, "data": 1, "nvs": 2, "ota": 0, "ota_0": 0x10, "ota_1": 0x11, "spiffs": 0x82, "coredump": 3}
+    lines = [line for line in (REPO / "partitions/openevse_16mb.csv").read_text().splitlines()
+             if line.strip() and not line.startswith("#")]
+    rows = [(kinds[kind], kinds[sub], int(offset, 0), int(size, 0), name.encode(), 0)
+            for name, kind, sub, offset, size in ([cell.strip() for cell in line.split(",")[:5]] for line in lines)]
+    write_table(path, rows)
+    data = next(row for row in rows if row[4] == b"spiffs")
+    return path, data[2], data[3]
+
+
+def test_scenario_every_language_on_16_mb():
+    """The same firmware on a 16 MB board: every language is added and none is refused, with a restart after ten, the
+    most in an hour. All are there after another restart, listed once the charger runs, and one is then replaced. The
+    history and the certificate keep their sectors, and nothing is written after the last place."""
+    workdir = WORKDIR / "16mb"
+    codes = ("fr", "es", "de", "cs", "nl", "it", "pt", "zh", "ja", "ko", "hu")
+    packs = {code: pack(20 + n, 21_000) for n, code in enumerate(codes)}
+    image, start, length = board_of_16_mb(image_a(), workdir)
+    with download_unit(image, workdir) as unit:
+        def beside(name: str) -> tuple[bytes, bytes, bytes]:
+            data = unit.read_region(start, length, workdir / name)
+            return data[:2 * SECTOR], data[30 * SECTOR:32 * SECTOR], data[88 * SECTOR:]
+
+        def restarted() -> None:
+            boot = banners(unit)
+            assert post_json(unit, "/api/v1/installer/restart", {}, headers=_auth(unit))[0] == 202
+            wait_until(lambda: banners(unit) > boot, timeout_s=60, what="the restart")
+            wait_until(lambda: kept(unit) is not None, timeout_s=60, step_s=0.2, what="the packs read")
+
+        def add(code: str) -> None:
+            wait_state({"port": unit.port, "auth": {}}, "connected", 90)
+            wait_until(lambda: state_doc(unit)["clock"]["state"] == "synced", timeout_s=90, what="the time known")
+            added(ask(unit, "PUT", code))
+
+        with packs_of(unit, packs) as site:
+            wait_until(lambda: kept(unit) == [], timeout_s=30, what="the packs read, none kept")
+            before = beside("before.bin")
+            assert not before[2].strip(b"\xff")
+            for code in codes[:10]:
+                add(code)
+            restarted()
+            use_site(unit, site)
+            add(codes[10])
+            assert kept(unit) == sorted(codes)
+            print(f"free heap with every language: {free_heap(unit)} B")
+            assert beside("after.bin") == before
+
+            restarted()
+            assert kept(unit) == sorted(codes)
+            text = after_last_banner(unit)
+            first, listed = int(re.search(r"rapi: (\d+) TX", text)[1]), times(text, "languages: 11 kept")[0]
+            print(f"first command to the controller at {first} ms, every pack read at {listed} ms")
+            assert first < listed
+            for code in codes:
+                has(unit, code, packs)
+
+            # The spare place: the former pack stays until the new one is whole.
+            packs["ko"] = pack(40, 24_000)
+            use_site(unit, site)
+            add("ko")
+            assert kept(unit) == sorted(codes)
+            for code in codes:
+                has(unit, code, packs)
+            assert beside("end.bin") == before
 
 
 def test_scenario_name_not_found_keeps_mqtt():
