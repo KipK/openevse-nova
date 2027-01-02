@@ -122,7 +122,7 @@ Er wordt niets gewist, en de wachtwoorden blijven hetzelfde. Gedurende deze 5 mi
 
 ### Alles wissen
 
-Dit wist voorgoed elke instelling, elk wachtwoord, elke badge, het energietotaal en de geschiedenis. De laadpaal heeft hiervoor zijn wachtwoord niet nodig.
+Dit wist voorgoed elke instelling, elk wachtwoord, elke badge, het energietotaal en de geschiedenis. De laadpaal heeft hiervoor zijn wachtwoord niet nodig. Het werkt ook bij een board dat uit de laadpaal is gehaald en zonder de controller stroom krijgt.
 
 1. Maak de auto los.
 2. Houd de knop ongeveer 12 seconden ingedrukt, tot het lampje elke 2 seconden **twee flitsen** geeft, en laat los. Er is nog niets gewist.

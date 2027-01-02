@@ -346,6 +346,8 @@ pub struct StatusReading {
     pub max_age_ms: u64,
     /// The last [`STATUS_REQ`] number whose `$GS` this reading's link has a reply to (0: none).
     pub answered: u32,
+    /// `rapi::link::Snapshot::heard`.
+    pub heard: bool,
 }
 
 impl StatusReading {
@@ -359,6 +361,7 @@ impl StatusReading {
             state: self.state,
             vflags: self.vflags,
             status_sent_at_ms: self.status_sent_at_ms,
+            heard: self.heard,
             ..LinkSnapshot::default()
         }
     }
@@ -373,6 +376,7 @@ pub fn status_reading() -> StatusReading {
         health: Health::Down,
         max_age_ms: 0,
         answered: 0,
+        heard: true, // not known yet
     })
 }
 

@@ -122,7 +122,7 @@ Non si cancella nulla, e le password restano le stesse. In questi 5 minuti, chiu
 
 ### Cancellare tutto
 
-Questo cancella ogni impostazione, password, badge, totale di energia e lo storico, in modo definitivo. La wallbox non chiede la sua password per questo.
+Questo cancella ogni impostazione, password, badge, totale di energia e lo storico, in modo definitivo. La wallbox non chiede la sua password per questo. Funziona anche su una scheda tolta dalla wallbox, alimentata senza il suo controller.
 
 1. Scollega l’auto.
 2. Tieni premuto il pulsante per circa 12 secondi, finché la spia dà **due lampeggi** ogni 2 secondi, poi rilascialo. Ancora non si cancella nulla.

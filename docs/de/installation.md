@@ -122,7 +122,7 @@ Nichts wird gelöscht, und die Passwörter bleiben gleich. Während dieser 5 Min
 
 ### Alles löschen
 
-Dies löscht jede Einstellung, jedes Passwort, jedes Badge, die Energiesumme und den Verlauf, endgültig. Dafür braucht die Wallbox ihr Passwort nicht.
+Dies löscht jede Einstellung, jedes Passwort, jedes Badge, die Energiesumme und den Verlauf, endgültig. Dafür braucht die Wallbox ihr Passwort nicht. Das geht auch bei einer ausgebauten Platine, die ohne den Controller mit Strom versorgt wird.
 
 1. Stecken Sie das Auto ab.
 2. Halten Sie den Knopf etwa 12 Sekunden lang gedrückt, bis das Licht alle 2 Sekunden **zweimal** blinkt, und lassen Sie ihn los. Noch wird nichts gelöscht.

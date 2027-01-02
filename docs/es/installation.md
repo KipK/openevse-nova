@@ -122,7 +122,7 @@ No se borra nada, y las contraseñas siguen iguales. Durante estos 5 minutos, cu
 
 ### Borrar todo
 
-Esto borra para siempre todos los ajustes, contraseñas y tarjetas, el total de energía y el historial. El cargador no necesita su contraseña para esto.
+Esto borra para siempre todos los ajustes, contraseñas y tarjetas, el total de energía y el historial. El cargador no necesita su contraseña para esto. También funciona con una placa sacada del cargador, alimentada sin su controlador.
 
 1. Desenchufa el coche.
 2. Mantén pulsado el botón unos 12 segundos, hasta que la luz dé **dos parpadeos** cada 2 segundos, y suéltalo. Todavía no se borra nada.

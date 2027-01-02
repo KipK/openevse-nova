@@ -122,7 +122,7 @@ Nada é apagado, e as palavras-passe mantêm-se. Durante estes 5 minutos, qualqu
 
 ### Apagar tudo
 
-Isto apaga todas as definições, palavras-passe, cartões, total de energia e o histórico, de forma definitiva. Para isto, o carregador não precisa da sua palavra-passe.
+Isto apaga todas as definições, palavras-passe, cartões, total de energia e o histórico, de forma definitiva. Para isto, o carregador não precisa da sua palavra-passe. Também funciona numa placa retirada do carregador, alimentada sem o seu controlador.
 
 1. Desconecte o carro.
 2. Mantenha o botão premido durante cerca de 12 segundos, até a luz dar **dois piscos** a cada 2 segundos, e solte-o. Ainda não se apaga nada.

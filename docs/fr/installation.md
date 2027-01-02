@@ -122,7 +122,7 @@ Rien n’est effacé et les mots de passe restent les mêmes. Pendant ces 5 minu
 
 ### Tout effacer
 
-Cela efface définitivement tous les réglages, mots de passe, badges, totaux d’énergie et l’historique. La borne ne demande pas son mot de passe.
+Cela efface définitivement tous les réglages, mots de passe, badges, totaux d’énergie et l’historique. La borne ne demande pas son mot de passe. Cela marche aussi sur une carte sortie de la borne, alimentée sans son contrôleur.
 
 1. Débranchez la voiture.
 2. Tenez le bouton environ 12 secondes, jusqu’à ce que le voyant fasse **deux éclats** toutes les 2 secondes, puis relâchez-le. Rien n’est encore effacé.

@@ -500,6 +500,7 @@ impl Turn {
             health: link.health(),
             max_age_ms,
             answered: self.status_answered,
+            heard: snapshot.heard,
         };
         STATUS_READING.lock(|r| r.set(Some(reading)));
     }

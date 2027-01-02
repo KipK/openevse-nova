@@ -23,6 +23,9 @@ pub struct Observed<T> {
 /// or the controller reboots: consumers judge freshness themselves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    /// A whole line came from a controller since Nova started, whatever it said: one that only answers
+    /// `$NK` is there too (change `m6-reset-without-controller`, D1). Never false again.
+    pub heard: bool,
     /// Incremented by every completed resync. Targets must carry it.
     pub sync_generation: u32,
     /// Heartbeat verified (`<interval> 6` echoed) in the current controller boot.

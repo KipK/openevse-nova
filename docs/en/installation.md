@@ -122,7 +122,7 @@ Nothing is erased, and the passwords stay the same. During these 5 minutes, anyo
 
 ### Erase everything
 
-This erases every setting, password, badge, energy total and the history, for good. The charger does not need its password for this.
+This erases every setting, password, badge, energy total and the history, for good. The charger does not need its password for this. It also works on a board taken out of the charger, powered without its controller.
 
 1. Unplug the car.
 2. Hold the button for about 12 seconds, until the light gives **two flashes** every 2 seconds, and release it. Nothing is erased yet.

@@ -122,7 +122,7 @@ Nic se nesmaže a hesla zůstanou stejná. Během těchto 5 minut může každý
 
 ### Smazání všeho
 
-Tím se natrvalo smaže každé nastavení, heslo, karta, součet energie a historie. Nabíjecí stanice k tomu heslo nepotřebuje.
+Tím se natrvalo smaže každé nastavení, heslo, karta, součet energie a historie. Nabíjecí stanice k tomu heslo nepotřebuje. Funguje to i na desce vyjmuté z nabíjecí stanice, napájené bez řídicí jednotky.
 
 1. Odpojte auto.
 2. Držte tlačítko asi 12 sekund, dokud kontrolka nedá **dvě bliknutí** každé 2 sekundy, a pusťte ho. Zatím se nic nesmazalo.

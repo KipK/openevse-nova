@@ -405,6 +405,7 @@ impl Link {
                 Some(line) => crate::decode::decode(line),
                 None => continue,
             };
+            self.snapshot.heard = true;
             self.handle_inbound(decoded);
         }
         self.check_timers();

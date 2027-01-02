@@ -122,7 +122,7 @@ Semmi nem törlődik, a jelszavak ugyanazok maradnak. Ez alatt az 5 perc alatt b
 
 ### Minden törlése
 
-Ez minden beállítást, jelszót, kártyát, energiaösszeget és az előzményeket véglegesen törli. Ehhez a töltőnek nincs szüksége a jelszavára.
+Ez minden beállítást, jelszót, kártyát, energiaösszeget és az előzményeket véglegesen törli. Ehhez a töltőnek nincs szüksége a jelszavára. A töltőből kivett, a vezérlője nélkül táplált panelen is működik.
 
 1. Húzza ki az autót.
 2. Tartsa nyomva a gombot körülbelül 12 másodpercig, amíg a jelzőfény 2 másodpercenként **két villanást** nem ad, majd engedje el. Még semmi nem törlődik.

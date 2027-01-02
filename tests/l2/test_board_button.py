@@ -47,6 +47,9 @@ STATION_ONLY = "wifi: station only"
 ADDRESS = "net: station address 10.0.2."
 # The address is logged when it changes only: a reconnection after a radio change shows as this.
 CONNECTED = "wifi: station connected"
+RESET_STARTED = "button: factory reset started"
+RESET_REFUSED = "button: factory reset refused"
+RESET_ACCEPTED = "button: factory reset accepted, erase ordered"
 FIGURES: dict = {}
 
 
@@ -105,6 +108,25 @@ class Unit:
 
     def window(self, seconds: int) -> None:
         self.post("/debug/ap-window", s=seconds)
+
+    def reset_gesture(self) -> None:
+        """12 s, then 3 s once the prompt to confirm shows; over when the unit has said what it does of it. Made again
+        once when it says nothing: a host that stalls the emulator for over 500 ms cancels a gesture, by design."""
+        def verdicts() -> int:
+            return len(self.times(RESET_STARTED)) + len(self.times(RESET_REFUSED))
+        before = verdicts()
+        for last in (False, True):
+            confirms, idles = (len(self.times(f"button: stage {s}")) for s in ("Some(Confirm)", "None"))
+            self.press(12_000)
+            try:
+                self.seen("button: stage Some(Confirm)", confirms + 1, timeout_s=30)
+                self.press(3_000)
+                self.seen("button: stage None", idles + 1, timeout_s=30)
+                wait_until(lambda: verdicts() > before, timeout_s=5, what="a verdict on the reset gesture", step_s=0.2)
+                return
+            except AssertionError:
+                if last:
+                    raise
 
     def min_free_heap(self) -> int:
         status, _, doc = self.request("GET", "/debug/stats")
@@ -363,13 +385,27 @@ def test_scenario_end_during_an_upload_waits(image, chip, workdir):
         _no_restart(unit)
 
 
+# --- the reset of a board alone (m6-reset-without-controller) ---------------------------------------------------------
+
+def test_scenario_board_without_a_controller(image, chip, workdir):
+    """No relay and no simulator: no controller ever answers. The gesture erases everything, and the unit restarts as
+    a new one, on its own access point with the default password, which esp-emu's station then joins."""
+    with booted(chip, image, workdir, "alone", emu_station_psk=DEFAULT_AP_PSK) as unit:
+        unit.seen("Link(Down)")
+        unit.reset_gesture()
+        unit.seen(RESET_ACCEPTED, timeout_s=15)
+        unit.seen("config: factory reset complete")
+        unit.seen(BANNER, 2)
+        unit.seen(AP_UP)
+        status, _, doc = unit.request("POST", "/api/v1/auth/login", body=json.dumps({"pin": TEST_PIN}).encode(),
+                                      auth=False)
+        assert status == 409 and doc["error"]["code"] == "pin_not_set", (status, doc)
+
+
 # --- group 3: the reset ---------------------------------------------------------------------------------------------
 
 chain = pytest.mark.skipif(os.environ.get("NOVA_L2_HTTP") != "1" or os.environ.get("NOVA_L2_CONTROL") != "1",
                            reason="NOVA_L2_HTTP or NOVA_L2_CONTROL not set")
-RESET_STARTED = "button: factory reset started"
-RESET_REFUSED = "button: factory reset refused"
-RESET_ACCEPTED = "button: factory reset accepted, erase ordered"
 MEASUREMENTS = "/api/v1/inputs/measurements"
 INPUT_TOKEN = "/api/v1/installer/input-token"
 RFID = "/api/v1/installer/rfid"
@@ -423,25 +459,6 @@ class ChainUnit(Unit):
 
     def relay_len(self) -> int:
         return len(self.chain["relay_log"].read_text(errors="replace"))
-
-    def reset_gesture(self) -> None:
-        """12 s, then 3 s once the prompt to confirm shows; over when the unit has said what it does of it. Made again
-        once when it says nothing: a host that stalls the emulator for over 500 ms cancels a gesture, by design."""
-        def verdicts() -> int:
-            return len(self.times(RESET_STARTED)) + len(self.times(RESET_REFUSED))
-        before = verdicts()
-        for last in (False, True):
-            confirms, idles = (len(self.times(f"button: stage {s}")) for s in ("Some(Confirm)", "None"))
-            self.press(12_000)
-            try:
-                self.seen("button: stage Some(Confirm)", confirms + 1, timeout_s=30)
-                self.press(3_000)
-                self.seen("button: stage None", idles + 1, timeout_s=30)
-                wait_until(lambda: verdicts() > before, timeout_s=5, what="a verdict on the reset gesture", step_s=0.2)
-                return
-            except AssertionError:
-                if last:
-                    raise
 
     def refuses_the_reset(self, reason: str) -> None:
         """The gesture is made in full, and refused at once for `reason`."""

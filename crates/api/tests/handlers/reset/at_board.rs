@@ -11,6 +11,7 @@ use proptest::prelude::*;
 use rapi::link::{Health, Observed, Snapshot as LinkSnapshot};
 
 use super::*;
+use crate::charger_support;
 
 /// The gesture itself, from the only thing that makes one: 12 s down, then 3 s.
 pub fn gesture() -> ResetGesture {
@@ -310,6 +311,67 @@ fn a_controller_found_asleep_is_reset_too() {
     let flow = unit.begun();
     assert_eq!(unit.run(flow), Ok(()));
     assert_eq!(slots.latch(), Latch::Erasing);
+}
+
+/// A board on a desk: nothing ever answered.
+fn no_controller(slots: &Slots) -> Unit<'_> {
+    let mut ctl = FakeController::idle_v9();
+    ctl.mute = true;
+    let mut h = ChargerHarness::new(
+        charger_support::config(),
+        charger_support::normal(16_000),
+        ctl,
+    );
+    h.start();
+    Unit::on(h, slots)
+}
+
+/// Refused while Nova still looks for a controller, taken once the link is down.
+#[test]
+fn scenario_board_without_a_controller() {
+    let slots = Slots::new();
+    let mut unit = no_controller(&slots);
+    assert_eq!(unit.h.health(), Health::Syncing);
+    assert_eq!(unit.begin().unwrap_err(), Refusal::LinkNotUp);
+    unit.h.advance_until(10_000, |h| h.health() == Health::Down);
+    let flow = unit.begun();
+    assert_eq!(unit.run(flow), Ok(()));
+    assert!(slots.erase_ordered());
+}
+
+/// A controller that speaks before the erase is judged like any other. First with one line, and the
+/// link still down; then with its answers, which show a vehicle.
+#[test]
+fn scenario_a_controller_appears() {
+    for (answers, refusal) in [
+        (false, Refusal::LinkNotUp),
+        (true, Refusal::NotUnpluggedAtRest),
+    ] {
+        let slots = Slots::new();
+        let mut unit = no_controller(&slots);
+        unit.h.advance_until(10_000, |h| h.health() == Health::Down);
+        let mut flow = unit.begun();
+        flow = match unit.settle(flow) {
+            Ok(Turn::Wait(flow)) => flow,
+            other => panic!("{other:?}"),
+        };
+        if answers {
+            unit.h.ctl.mute = false;
+            unit.h.ctl.awake_state = 0x02;
+            unit.h.ctl.state = 0x02;
+            unit.h.advance_until(8_000, |h| h.health() == Health::Up);
+        } else {
+            unit.h.inject(b"$NK^21\r");
+            assert_eq!(unit.h.health(), Health::Down);
+        }
+        assert_eq!(
+            unit.settle(flow).unwrap_err(),
+            refusal,
+            "answers: {answers}"
+        );
+        unit.h.ctl.mute = false;
+        unit.assert_refused(Mode::Off);
+    }
 }
 
 // ---- refused at the gesture ----------------------------------------------------------------------
@@ -617,6 +679,14 @@ fn proven() -> (u64, Judged) {
 }
 
 impl Judged {
+    /// The same turn on a board alone.
+    fn no_controller(&mut self) {
+        self.link = LinkSnapshot::default();
+        self.health = Health::Down;
+        self.answered = 0;
+        self.snapshot.state.link = LinkStatus::Down;
+    }
+
     /// The time and every reading, `ms` later.
     fn later(&mut self, ms: u64) {
         self.now_ms += ms;
@@ -780,6 +850,39 @@ fn each_condition_of_the_proof_is_needed() {
             Err(LinkNotUp),
             edit(|j| j.health = Health::Syncing),
         ),
+        ("no controller", Ok(Accepted), edit(Judged::no_controller)),
+        (
+            "no controller, mode not Off",
+            Ok(Waits),
+            edit(|j| {
+                j.no_controller();
+                j.snapshot.state.settings.mode = Mode::Normal;
+            }),
+        ),
+        (
+            "a controller that fell silent",
+            Err(LinkNotUp),
+            edit(|j| {
+                j.no_controller();
+                j.link.heard = true;
+            }),
+        ),
+        (
+            "a controller that starts to answer",
+            Err(LinkNotUp),
+            edit(|j| {
+                j.no_controller();
+                j.health = Health::Syncing;
+            }),
+        ),
+        (
+            "a controller that refuses",
+            Err(LinkNotUp),
+            edit(|j| {
+                j.no_controller();
+                j.health = Health::Unsupported;
+            }),
+        ),
         // A late turn, its readings as fresh as ever.
         (
             "last turn in time",
@@ -854,7 +957,7 @@ fn vflags() -> impl Strategy<Value = u16> {
 fn health() -> impl Strategy<Value = Health> {
     prop_oneof![
         12 => Just(Health::Up),
-        1 => Just(Health::Down),
+        6 => Just(Health::Down),
         1 => Just(Health::Syncing),
         1 => Just(Health::Unsupported),
     ]
@@ -862,11 +965,12 @@ fn health() -> impl Strategy<Value = Health> {
 
 proptest! {
     /// I3: the erase is ordered exactly when a link that is up shows, in the answer to the latest
-    /// request made after Off, no vehicle, no fault and an open relay.
+    /// request made after Off, no vehicle, no fault and an open relay; or when Off is applied and no
+    /// controller was ever heard.
     #[test]
     fn an_erase_needs_every_proof(
         (state, vflags, health) in (state(), vflags(), health()),
-        link_down in prop::bool::weighted(0.1),
+        (link_down, heard) in (prop::bool::weighted(0.3), prop::bool::weighted(0.6)),
         answered in prop_oneof![8 => Just(REQUEST), 1 => 0..REQUEST, 1 => any::<u32>()],
         off in prop::bool::weighted(0.95),
         (after_ms, age_ms) in (0u64..12_000, 0u64..2_600),
@@ -880,6 +984,7 @@ proptest! {
         judged.vflags(vflags);
         judged.health = health;
         judged.answered = answered;
+        judged.link.heard = heard;
         let shown = &mut judged.snapshot;
         shown.read_at_ms = judged.now_ms - published_ago_ms;
         shown.state.pause_confirmed_at_ms = Some(observed_ms);
@@ -889,16 +994,18 @@ proptest! {
         if link_down {
             shown.state.link = LinkStatus::Down;
         }
-        let proven = after_ms < 10_000
-            && health == Health::Up
+        let at_rest = health == Health::Up
             && !link_down
-            && off
             && answered == REQUEST
             && matches!(state, 0x01 | 0xFE)
             && vflags & 0x4142 == 0
             && age_ms <= 2_000
-            && age_ms <= after_ms
-            && published_ago_ms <= 1_000.min(after_ms);
+            && age_ms <= after_ms;
+        let alone = health == Health::Down && link_down && !heard;
+        let proven = after_ms < 10_000
+            && off
+            && published_ago_ms <= 1_000.min(after_ms)
+            && (at_rest || alone);
         prop_assert_eq!(judged.turn(since_ms) == Ok(Judgement::Accepted), proven);
     }
 }

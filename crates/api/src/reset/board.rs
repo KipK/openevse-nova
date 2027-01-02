@@ -2,7 +2,8 @@
 //! sans-IO state machine beside [`super::ResetFlow`]. It asks for no PIN and makes no session: its
 //! key is the [`ResetGesture`], which only the button's own state machine builds, so no route can
 //! start it. In exchange it refuses everything but a charger that is proven unplugged and at rest,
-//! before Off and again after it.
+//! before Off and again after it. A board alone, which has heard no controller since Nova started
+//! (change `m6-reset-without-controller`), has nothing to prove but Off.
 //!
 //! 1. [`BoardReset::begin`] checks the unit and the last reading, then takes the factory-reset latch
 //!    and queues `SetMode(Off)` in one critical section ([`Slots`]). It never waits for what is under
@@ -62,8 +63,15 @@ pub struct Reading<'a> {
 }
 
 impl Reading<'_> {
+    /// The board is alone. A controller that was heard once and is silent now may be charging.
+    fn no_controller(&self) -> bool {
+        self.health == Health::Down && !self.link.heard
+    }
+
     fn check(&self, now_ms: u64, max_age_ms: u64) -> Result<(), Refusal> {
-        if self.health != Health::Up {
+        if self.no_controller() {
+            Ok(())
+        } else if self.health != Health::Up {
             Err(Refusal::LinkNotUp)
         } else if !unplugged_at_rest(self.link, self.health, now_ms, max_age_ms) {
             Err(Refusal::NotUnpluggedAtRest)
@@ -79,7 +87,8 @@ impl Reading<'_> {
 pub enum Turn<'a> {
     /// Settle again after [`SETTLE_EVERY_MS`].
     Wait(BoardReset<'a>),
-    /// Off is applied and the charger proven unplugged after it: see the module's glue obligations.
+    /// Off is applied and the charger proven unplugged after it, or the board alone: see the
+    /// module's glue obligations.
     Accepted(EraseOrder<'a>),
 }
 
@@ -175,13 +184,19 @@ impl<'a> BoardReset<'a> {
         }
         // Before `stopped`, which takes a link that is down for a pause. The snapshot may be older
         // than the reading.
-        if snapshot.state.link != LinkStatus::Up {
+        let alone = reading.no_controller();
+        let expected = if alone {
+            LinkStatus::Down
+        } else {
+            LinkStatus::Up
+        };
+        if snapshot.state.link != expected {
             return Err(Refusal::LinkNotUp);
         }
         // Whatever its age, the last reading must not disprove the rest: it did not at `begin`.
         reading.check(now_ms, u64::MAX)?;
         let proven = stopped(snapshot, since_ms, now_ms)
-            && reading.answered == request
+            && (alone || reading.answered == request)
             && reading.check(now_ms, PROOF_MAX_AGE_MS).is_ok();
         if proven {
             return Ok(Turn::Accepted(hold.accept_erase()));
