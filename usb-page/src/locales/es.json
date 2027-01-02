@@ -48,7 +48,7 @@
   "progress.app": "Escribiendo y comprobando el programa, unos dos minutos…",
   "progress.head": "Escribiendo y comprobando los archivos de arranque…",
   "progress.start": "Indicando a la placa que lo arranque…",
-  "done.title": "Listo",
+  "done.title": "Hecho",
   "done.unplug": "Desconecta el adaptador y la alimentación.",
   "done.board": "Con el interruptor automático todavía apagado, el electricista vuelve a colocar la placa, cierra el cargador y después conecta la corriente.",
   "done.setup": "Primera configuración (guía)",

@@ -31,6 +31,12 @@ Si l’ordinateur n’obtient pas de réponse, refaites l’étape 2. Elle peut 
 
 Le plus simple, sans rien installer : ouvrez la **[page d’installation de Nova](https://kipk.github.io/openevse-nova/install/)** dans Chrome, Edge ou Opera, sur un ordinateur. Elle reconnaît la mémoire de la carte, prend les bons fichiers et propose les deux façons d’installer.
 
+1. Cochez la case de sécurité, puis appuyez sur **Choisir le port et se connecter** et prenez le port de votre adaptateur.
+2. Choisissez **Mettre à jour en gardant mes réglages** ou **Nouvelle installation**.
+3. Attendez **Terminé** sans rien débrancher : environ quatre minutes au plus.
+
+Pour vous reconnecter, remettez d’abord la carte en mode installation.
+
 ## Avec des commandes
 
 ### 1. Installer esptool

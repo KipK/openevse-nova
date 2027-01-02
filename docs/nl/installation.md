@@ -10,6 +10,8 @@
 
 Heeft je laadpaal nog de originele firmware? Volg dan [Overstappen naar Nova](switch-to-nova.md).
 
+Een nieuw board, of een laadpaal die niet meer antwoordt? Volg [Nova installeren via USB](install-usb.md): een pagina van de Nova-site installeert het vanuit uw browser, zonder bestand te downloaden.
+
 Je laadpaal bevat twee programma’s: Nova, en dat van de **controller**, de printplaat die de elektrische veiligheid regelt. Nova heeft een controller van **versie 8.2.3 of nieuwer** nodig. Is die van jou ouder, laat hem dan eerst bijwerken: Nova kan dat niet. Zodra Nova draait, staat de versie onder **Firmware controller** in **Instellingen** > **Status laadpaal**, met een waarschuwing als hij te oud is.
 
 Met een oudere versie kan het laden geblokkeerd blijven. Of het kan na een stroomuitval starten voordat Nova je instellingen toepast: badge, planning, stroomlimiet.
@@ -100,7 +102,7 @@ Ken je het wachtwoord, dan wist **Fabrieksinstellingen herstellen**, op de pagin
 
 Je kunt het niet lezen of wijzigen vanaf de pagina, en open pagina’s helpen niet: **Toegang** vraagt nog steeds om het wachtwoord. Je moet de laadpaal wissen met [de knop van het Wi-Fi-board](#de-knop-van-het-wi-fi-board), en daarna opnieuw [de eerste installatie](#eerste-installatie) doen. Alle instellingen zijn dan weg.
 
-Dezelfde knop helpt als Nova meldt dat de installateursgegevens onleesbaar zijn. Meldt Nova ook **Opslag is alleen-lezen**, maak de laadpaal daar dan niet voor open: de knop kan dan niets wissen. In dat geval, of als de knop niet werkt, moet het Wi-Fi-board met een USB-kabel op een computer worden aangesloten, gewist, en [Nova opnieuw geïnstalleerd](switch-to-nova.md#nova-installeren-via-usb).
+Dezelfde knop helpt als Nova meldt dat de installateursgegevens onleesbaar zijn. Meldt Nova ook **Opslag is alleen-lezen**, maak de laadpaal daar dan niet voor open: de knop kan dan niets wissen. In dat geval, of als de knop niet werkt, moet het Wi-Fi-board met een USB-kabel op een computer worden aangesloten, gewist, en [Nova opnieuw geïnstalleerd](install-usb.md).
 
 ## De knop van het Wi-Fi-board
 

@@ -10,6 +10,8 @@
 
 Má vaše nabíjecí stanice ještě původní firmware? Postupujte podle [Přechod na Novu](switch-to-nova.md).
 
+Nová deska nebo nabíjecí stanice, která už neodpovídá? Postupujte podle [Instalace Novy přes USB](install-usb.md): stránka na webu Novy ji nainstaluje z vašeho prohlížeče, bez stahování souborů.
+
 Vaše nabíjecí stanice má dva programy: Novu a program **řídicí jednotky**, desky, která řeší elektrickou bezpečnost. Nova potřebuje řídicí jednotku **verze 8.2.3 nebo novější**. Je-li vaše starší, nechte ji nejdřív aktualizovat: Nova to udělat nemůže. Jakmile Nova běží, verze je pod **Firmware řídicí jednotky** v **Nastavení** > **Stav nabíjecí stanice**, s varováním, když je příliš stará.
 
 Se starší verzí může nabíjení zůstat zablokované. Nebo může po výpadku napájení začít dřív, než Nova použije vaše nastavení: karta, plán, proudový limit.
@@ -100,7 +102,7 @@ Pokud znáte heslo, **Obnovit tovární nastavení** na stránce **Firmware** po
 
 Ze stránky ho nelze přečíst ani změnit a otevřené stránky nepomohou: **Přístup** stále žádá heslo. Musíte nabíjecí stanici smazat [tlačítkem na její Wi-Fi desce](#tlačítko-wi-fi-desky) a potom znovu provést [první nastavení](#první-nastavení). Všechna nastavení se ztratí.
 
-Stejné tlačítko pomůže, když Nova hlásí, že přihlašovací údaje instalatéra nelze přečíst. Pokud ale Nova ukazuje také **Úložiště je jen pro čtení**, kvůli tomu nabíjecí stanici neotevírejte: tlačítko nic nesmaže. V tom případě, nebo když tlačítko nefunguje, se Wi-Fi deska musí připojit k počítači přes USB, vymazat a [Nova znovu nainstalovat](switch-to-nova.md#instalace-novy-přes-usb).
+Stejné tlačítko pomůže, když Nova hlásí, že přihlašovací údaje instalatéra nelze přečíst. Pokud ale Nova ukazuje také **Úložiště je jen pro čtení**, kvůli tomu nabíjecí stanici neotevírejte: tlačítko nic nesmaže. V tom případě, nebo když tlačítko nefunguje, se Wi-Fi deska musí připojit k počítači přes USB, vymazat a [Nova znovu nainstalovat](install-usb.md).
 
 ## Tlačítko Wi-Fi desky
 

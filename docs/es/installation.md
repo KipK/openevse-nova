@@ -10,6 +10,8 @@
 
 ¿Tu cargador sigue con el firmware original? Sigue [Cambiar a Nova](switch-to-nova.md).
 
+¿Una placa nueva, o un cargador que ya no responde? Sigue [Instalar Nova por USB](install-usb.md): una página del sitio de Nova lo instala desde tu navegador, sin descargar ningún archivo.
+
 Tu cargador tiene dos programas: Nova, y el del **controlador**, la placa que se encarga de la seguridad eléctrica. Nova necesita un controlador de **versión 8.2.3 o posterior**. Si el tuyo es más antiguo, pide que lo actualicen antes: Nova no puede hacerlo. Una vez que Nova funciona, la versión aparece en **Firmware del controlador**, en **Ajustes** > **Estado del cargador**, con un aviso si es demasiado antigua.
 
 Con una versión anterior, la carga puede quedar bloqueada. O, tras un corte de corriente, puede empezar antes de que Nova aplique tus ajustes: tarjeta, programación, límite de intensidad.
@@ -100,7 +102,7 @@ Si conoces la contraseña, **Restablecer de fábrica**, en la página **Firmware
 
 No hay forma de leerla ni cambiarla desde la página, y las páginas sin contraseña no ayudan: **Acceso** sigue pidiendo la contraseña. Tienes que borrar el cargador con [el botón de su placa Wi-Fi](#el-botón-de-la-placa-wi-fi), y luego hacer [la primera configuración](#primera-configuración) de nuevo. Se pierden todos los ajustes.
 
-El mismo botón sirve si Nova dice que las credenciales de instalador son ilegibles. Pero si Nova muestra además **Almacenamiento de solo lectura**, no abras el cargador para ello: el botón no puede borrar nada. En ese caso, o si el botón no funciona, la placa Wi-Fi debe conectarse a un ordenador por USB, borrarse, y [volver a instalar Nova](switch-to-nova.md#instalar-nova-por-usb).
+El mismo botón sirve si Nova dice que las credenciales de instalador son ilegibles. Pero si Nova muestra además **Almacenamiento de solo lectura**, no abras el cargador para ello: el botón no puede borrar nada. En ese caso, o si el botón no funciona, la placa Wi-Fi debe conectarse a un ordenador por USB, borrarse, y [volver a instalar Nova](install-usb.md).
 
 ## El botón de la placa Wi-Fi
 

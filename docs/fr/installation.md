@@ -10,6 +10,8 @@
 
 Votre borne a encore le firmware d’origine ? Suivez [Passer à Nova](switch-to-nova.md).
 
+Une carte neuve, ou une borne qui ne répond plus ? Suivez [Installer Nova par USB](install-usb.md) : une page du site de Nova l’installe depuis votre navigateur, sans fichier à télécharger.
+
 Votre borne contient deux programmes : Nova, et celui du **contrôleur**, la carte qui gère la sécurité électrique. Nova a besoin d’un contrôleur en **version 8.2.3 ou plus récente**. Si le vôtre est plus ancien, faites-le d’abord mettre à jour : Nova ne peut pas le faire. Une fois Nova en marche, la version est indiquée à **Version du contrôleur** dans **Réglages** > **État de la borne**, avec un avertissement si elle est trop ancienne.
 
 Avec une version plus ancienne, la charge peut rester bloquée. Ou, après une coupure de courant, elle peut partir avant que Nova n’applique vos réglages : badge, programmation, limite de courant.
@@ -100,7 +102,7 @@ Si vous connaissez le mot de passe, **Réinitialiser la borne**, sur la page **F
 
 La page ne permet ni de le relire ni de le changer, et les pages ouvertes n’y changent rien : **Accès** demande toujours le mot de passe. Il faut effacer la borne avec [le bouton de sa carte Wi-Fi](#le-bouton-de-la-carte-wi-fi), puis refaire [la première configuration](#première-configuration). Tous les réglages sont perdus.
 
-Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. Mais si Nova affiche aussi **Stockage en lecture seule**, n’ouvrez pas la borne pour lui : il ne peut rien effacer. Dans ce cas, ou si le bouton ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis [réinstaller Nova](switch-to-nova.md#installer-nova-par-usb).
+Ce bouton sert aussi si Nova indique que les identifiants installateur sont illisibles. Mais si Nova affiche aussi **Stockage en lecture seule**, n’ouvrez pas la borne pour lui : il ne peut rien effacer. Dans ce cas, ou si le bouton ne marche pas, il faut brancher la carte Wi-Fi à un ordinateur en USB, l’effacer, puis [réinstaller Nova](install-usb.md).
 
 ## Le bouton de la carte Wi-Fi
 

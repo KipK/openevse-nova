@@ -10,6 +10,8 @@
 
 Does your charger still have the original firmware? Follow [Switch to Nova](switch-to-nova.md).
 
+A new board, or a charger that no longer answers? Follow [Install Nova by USB](install-usb.md): a page of the Nova site installs it from your browser, with no file to download.
+
 Your charger holds two programs: Nova, and the one of the **controller**, the board that handles the electrical safety. Nova needs a controller of **version 8.2.3 or later**. If yours is older, have it updated first: Nova cannot do it. Once Nova runs, the version is under **Controller firmware** in **Settings** > **Charger status**, with a warning if it is too old.
 
 With an older version, charging can stay blocked. Or, after a power cut, it can start before Nova applies your settings: badge, schedule, current limit.
@@ -100,7 +102,7 @@ If you know the password, **Factory reset**, on the **Firmware** page under **Re
 
 There is no way to read it or change it from the page, and open pages do not help: **Access** still asks for the password. You have to erase the charger with [the button of its Wi-Fi board](#the-button-of-the-wi-fi-board), then do [the first setup](#first-setup) again. All settings are lost.
 
-The same button helps if Nova says the installer credentials are unreadable. But if Nova also shows **Storage is read-only**, do not open the charger for it: the button cannot erase anything. In that case, or if the button does not work, the Wi-Fi board must be connected to a computer by USB, erased, and [Nova installed again](switch-to-nova.md#install-nova-by-usb).
+The same button helps if Nova says the installer credentials are unreadable. But if Nova also shows **Storage is read-only**, do not open the charger for it: the button cannot erase anything. In that case, or if the button does not work, the Wi-Fi board must be connected to a computer by USB, erased, and [Nova installed again](install-usb.md).
 
 ## The button of the Wi-Fi board
 

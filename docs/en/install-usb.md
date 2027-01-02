@@ -31,6 +31,12 @@ If the computer finds no answer, do step 2 again. You may need it before each co
 
 The easiest way, with nothing to install: open the **[Nova installation page](https://kipk.github.io/openevse-nova/install/)** in Chrome, Edge or Opera on a computer. It recognises the memory of the board, takes the right files and offers both ways.
 
+1. Tick the safety box, then press **Choose the port and connect** and pick the port of your adapter.
+2. Choose **Update, keep my settings** or **New installation**.
+3. Wait for **Done**, without unplugging anything: about four minutes at most.
+
+To connect again, put the board in installation mode again first.
+
 ## With commands
 
 ### 1. Install esptool

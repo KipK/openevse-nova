@@ -10,6 +10,8 @@
 
 La tua wallbox ha ancora il firmware originale? Segui [Passa a Nova](switch-to-nova.md).
 
+Una scheda nuova, o una wallbox che non risponde più? Segui [Installa Nova via USB](install-usb.md): una pagina del sito di Nova lo installa dal tuo browser, senza file da scaricare.
+
 La tua wallbox contiene due programmi: Nova, e quello del **controller**, la scheda che gestisce la sicurezza elettrica. Nova ha bisogno di un controller di **versione 8.2.3 o successiva**. Se il tuo è più vecchio, fallo aggiornare prima: Nova non può farlo. Una volta che Nova è in funzione, la versione è indicata sotto **Versione del controller** in **Impostazioni** > **Stato della wallbox**, con un avviso se è troppo vecchia.
 
 Con una versione più vecchia, la ricarica può restare bloccata. Oppure, dopo un’interruzione di corrente, può partire prima che Nova applichi le tue impostazioni: badge, programmazione, limite di corrente.
@@ -100,7 +102,7 @@ Se conosci la password, **Ripristino di fabbrica**, nella pagina **Firmware** so
 
 Non c’è modo di leggerla o cambiarla dalla pagina, e le pagine aperte non aiutano: **Accesso** chiede comunque la password. Devi cancellare la wallbox con [il pulsante della sua scheda Wi-Fi](#il-pulsante-della-scheda-wi-fi), poi rifare [la prima configurazione](#prima-configurazione). Tutte le impostazioni vanno perse.
 
-Lo stesso pulsante aiuta se Nova dice che le credenziali installatore sono illeggibili. Ma se Nova mostra anche **Memoria in sola lettura**, non aprire la wallbox per questo: il pulsante non può cancellare nulla. In quel caso, o se il pulsante non funziona, la scheda Wi-Fi va collegata a un computer via USB, cancellata, e [Nova installato di nuovo](switch-to-nova.md#installa-nova-via-usb).
+Lo stesso pulsante aiuta se Nova dice che le credenziali installatore sono illeggibili. Ma se Nova mostra anche **Memoria in sola lettura**, non aprire la wallbox per questo: il pulsante non può cancellare nulla. In quel caso, o se il pulsante non funziona, la scheda Wi-Fi va collegata a un computer via USB, cancellata, e [Nova installato di nuovo](install-usb.md).
 
 ## Il pulsante della scheda Wi-Fi
 

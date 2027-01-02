@@ -31,6 +31,12 @@ Bekommt der Computer keine Antwort, wiederholen Sie Schritt 2. Eventuell ist das
 
 Der einfachste Weg, ohne etwas zu installieren: Öffnen Sie die **[Nova-Installationsseite](https://kipk.github.io/openevse-nova/install/)** in Chrome, Edge oder Opera auf einem Computer. Sie erkennt den Speicher der Platine, wählt die richtigen Dateien aus und bietet beide Arten an.
 
+1. Setzen Sie das Häkchen zur Sicherheit, drücken Sie dann **Port wählen und verbinden** und wählen Sie den Port Ihres Adapters.
+2. Wählen Sie **Aktualisierung, Einstellungen behalten** oder **Neue Installation**.
+3. Warten Sie auf **Fertig**, ohne etwas abzuziehen: höchstens etwa vier Minuten.
+
+Um sich erneut zu verbinden, versetzen Sie die Platine zuerst wieder in den Installationsmodus.
+
 ## Mit Befehlen
 
 ### 1. esptool installieren

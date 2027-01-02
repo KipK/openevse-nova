@@ -31,6 +31,12 @@ Ha a számítógép nem kap választ, ismételje meg a 2. lépést. Előfordulha
 
 A legkönnyebb mód, telepítés nélkül: nyissa meg a **[Nova telepítési oldalát](https://kipk.github.io/openevse-nova/install/)** Chrome, Edge vagy Opera böngészőben számítógépen. Felismeri a panel memóriáját, kiválasztja a megfelelő fájlokat, és mindkét módot felkínálja.
 
+1. Jelölje be a biztonsági négyzetet, majd nyomja meg ezt: **Válassza ki a portot, és csatlakozzon**, és válassza ki az adaptere portját.
+2. Válasszon: **Frissítés, a beállításaim megtartása** vagy **Új telepítés**.
+3. Várja meg, amíg megjelenik: **Kész**. Addig ne húzzon ki semmit: ez legfeljebb körülbelül négy perc.
+
+Az újbóli csatlakozáshoz előbb tegye a panelt ismét telepítési módba.
+
 ## Parancsokkal
 
 ### 1. Az esptool telepítése

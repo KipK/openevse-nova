@@ -10,6 +10,8 @@
 
 A töltőn még az eredeti firmware van? Kövesse a [Váltás Novára](switch-to-nova.md) útmutatót.
 
+Új panel, vagy olyan töltő, amely már nem válaszol? Kövesse ezt az útmutatót: [A Nova telepítése USB-n](install-usb.md). A Nova webhelyének egyik oldala a böngészőből telepíti, fájl letöltése nélkül.
+
 A töltőn két program van: Nova, és a **vezérlőé**, a panelé, amely az elektromos biztonságot kezeli. Novának **8.2.3-as vagy újabb** verziójú vezérlő kell. Ha az Öné régebbi, előbb frissíttesse: ezt Nova nem tudja elvégezni. Amint Nova fut, a verzió a **Beállítások** > **Töltő állapota** alatt látszik, a **Vezérlő firmware** sorban, és figyelmeztetés jelzi, ha túl régi.
 
 Régebbi verziónál a töltés blokkolva maradhat. Vagy áramkimaradás után a töltés elindulhat, mielőtt Nova alkalmazná a beállításait: kártya, ütemterv, áramkorlát.
@@ -100,7 +102,7 @@ Ha ismeri a jelszót, a **Firmware** oldalon, az **Újraindítás és visszaáll
 
 A jelszót az oldalról nem lehet sem megtekinteni, sem módosítani, és a jelszó nélkül elérhető oldalak sem segítenek: a **Hozzáférés** továbbra is jelszót kér. A töltőt a [Wi-Fi-panelja gombjával](#a-wi-fi-panel-gombja) kell törölni, majd újra el kell végezni az [első beállítást](#első-beállítás). Minden beállítás elveszik.
 
-Ugyanez a gomb segít, ha Nova azt jelzi, hogy a telepítői azonosító adatok nem olvashatók. De ha Nova a **A tárhely csak olvasható** üzenetet is mutatja, ne nyissa ki emiatt a töltőt: a gomb nem tud semmit törölni. Ebben az esetben, vagy ha a gomb nem működik, a Wi-Fi-panelt USB-n számítógéphez kell csatlakoztatni, törölni kell, és [újra telepíteni Novát](switch-to-nova.md#a-nova-telepítése-usb-n).
+Ugyanez a gomb segít, ha Nova azt jelzi, hogy a telepítői azonosító adatok nem olvashatók. De ha Nova a **A tárhely csak olvasható** üzenetet is mutatja, ne nyissa ki emiatt a töltőt: a gomb nem tud semmit törölni. Ebben az esetben, vagy ha a gomb nem működik, a Wi-Fi-panelt USB-n számítógéphez kell csatlakoztatni, törölni kell, és [újra telepíteni Novát](install-usb.md).
 
 ## A Wi-Fi-panel gombja
 

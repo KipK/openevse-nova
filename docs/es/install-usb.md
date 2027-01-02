@@ -31,6 +31,12 @@ Si el ordenador no recibe respuesta, repite el paso 2. Puede que haga falta ante
 
 La forma más fácil, sin instalar nada: abre la **[página de instalación de Nova](https://kipk.github.io/openevse-nova/install/)** en Chrome, Edge u Opera, en un ordenador. Reconoce la memoria de la placa, elige los archivos correctos y te ofrece las dos formas.
 
+1. Marca la casilla de seguridad, pulsa **Elige el puerto y conecta** y elige el puerto de tu adaptador.
+2. Elige **Actualizar, conservar mis ajustes** o **Instalación nueva**.
+3. Espera a **Hecho** sin desconectar nada: unos cuatro minutos como máximo.
+
+Para conectarte de nuevo, pon antes la placa otra vez en modo de instalación.
+
 ## Con comandos
 
 ### 1. Instala esptool

@@ -10,6 +10,8 @@
 
 Hat Ihre Wallbox noch die originale Firmware? Folgen Sie [Zu Nova wechseln](switch-to-nova.md).
 
+Eine neue Platine oder eine Wallbox, die nicht mehr antwortet? Folgen Sie [Nova per USB installieren](install-usb.md): Eine Seite der Nova-Website installiert es aus Ihrem Browser, ohne dass Sie eine Datei herunterladen.
+
 Ihre Wallbox enthält zwei Programme: Nova und das des **Controllers**, der Platine, die die elektrische Sicherheit übernimmt. Nova braucht einen Controller der **Version 8.2.3 oder neuer**. Ist Ihrer älter, lassen Sie ihn zuerst aktualisieren: Nova kann das nicht. Läuft Nova, steht die Version unter **Controller-Firmware** in **Einstellungen** > **Status der Wallbox**, mit einer Warnung, wenn sie zu alt ist.
 
 Mit einer älteren Version kann das Laden blockiert bleiben. Oder es kann nach einem Stromausfall starten, bevor Nova Ihre Einstellungen anwendet: Badge, Zeitplan, Strombegrenzung.
@@ -100,7 +102,7 @@ Wenn Sie das Passwort kennen, löscht **Werkseinstellungen** auf der Seite **Fir
 
 Es gibt keinen Weg, es von der Seite aus zu lesen oder zu ändern, und offene Seiten helfen nicht: **Zugang** fragt weiterhin nach dem Passwort. Sie müssen die Wallbox mit [dem Knopf ihrer WLAN-Platine](#der-knopf-der-wlan-platine) löschen und danach [die erste Einrichtung](#erste-einrichtung) erneut durchführen. Alle Einstellungen gehen verloren.
 
-Derselbe Knopf hilft, wenn Nova meldet, dass die Installateur-Zugangsdaten nicht lesbar sind. Meldet Nova aber auch **Speicher nur lesbar**, öffnen Sie die Wallbox dafür nicht: Der Knopf kann dann nichts löschen. In diesem Fall, oder wenn der Knopf nicht funktioniert, muss die WLAN-Platine per USB an einen Computer angeschlossen, gelöscht und [Nova erneut installiert](switch-to-nova.md#nova-per-usb-installieren) werden.
+Derselbe Knopf hilft, wenn Nova meldet, dass die Installateur-Zugangsdaten nicht lesbar sind. Meldet Nova aber auch **Speicher nur lesbar**, öffnen Sie die Wallbox dafür nicht: Der Knopf kann dann nichts löschen. In diesem Fall, oder wenn der Knopf nicht funktioniert, muss die WLAN-Platine per USB an einen Computer angeschlossen, gelöscht und [Nova erneut installiert](install-usb.md) werden.
 
 ## Der Knopf der WLAN-Platine
 

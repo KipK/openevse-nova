@@ -3,7 +3,7 @@
 **An alternative firmware for the Wi-Fi board of [OpenEVSE](https://www.openevse.com/) chargers.** Nearly all the
 features you know from the original firmware, rebuilt from scratch in Rust.
 
-**[Install it](docs/en/switch-to-nova.md) · [Home Assistant card](https://github.com/KipK/openevse-nova-card) · [API](api/README.md)**
+**[Switch to Nova](docs/en/switch-to-nova.md) · [Install by USB from your browser](https://kipk.github.io/openevse-nova/install/) · [Home Assistant card](https://github.com/KipK/openevse-nova-card) · [API](api/README.md)**
 
 **Guides:** [English](docs/en/README.md) · [Français](docs/fr/README.md) · [Español](docs/es/README.md) · [Deutsch](docs/de/README.md) · [Čeština](docs/cs/README.md) · [Nederlands](docs/nl/README.md) · [Italiano](docs/it/README.md) · [Português](docs/pt/README.md) · [Magyar](docs/hu/README.md) · [简体中文](docs/zh/README.md) · [日本語](docs/ja/README.md) · [한국어](docs/ko/README.md)
 
@@ -128,7 +128,13 @@ to the original firmware from your browser.
 
 Your charger needs the standard OpenEVSE Wi-Fi board and a controller in version 8.2.3 or later.
 
-**[Switch to Nova](docs/en/switch-to-nova.md)** shows how to check your charger, install Nova and go back. For a new board, or a charger that no longer answers, [install it by USB](docs/en/install-usb.md).
+- **Your charger shows its web page:** [switch to Nova](docs/en/switch-to-nova.md) from there, with nothing to open. The
+  guide also shows how to check your charger and how to go back.
+- **A new board, or a charger that no longer answers:** the
+  **[installation page](https://kipk.github.io/openevse-nova/install/)** writes Nova by USB, straight from Chrome, Edge or
+  Opera on a computer. No file to choose: it recognises the 4 MB and 16 MB boards, and can update without erasing your
+  settings. Read [the guide](docs/en/install-usb.md) first: the board has to be out of the charger.
+
 Only install files from a trusted source: Nova checks that a file is sound, not who published it.
 
 <details>

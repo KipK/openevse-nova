@@ -10,6 +10,8 @@
 
 O seu carregador ainda tem o firmware original? Siga [Passar para o Nova](switch-to-nova.md).
 
+Uma placa nova, ou um carregador que já não responde? Siga [Instalar o Nova por USB](install-usb.md): uma página do site do Nova instala-o a partir do seu navegador, sem ficheiros para transferir.
+
 O seu carregador tem dois programas: o Nova, e o do **controlador**, a placa que trata da segurança elétrica. O Nova precisa de um controlador na **versão 8.2.3 ou mais recente**. Se o seu for mais antigo, mande atualizá-lo primeiro: o Nova não o pode fazer. Depois de o Nova estar a funcionar, a versão aparece em **Versão do controlador**, em **Definições** > **Estado do carregador**, com um aviso se for demasiado antiga.
 
 Com uma versão mais antiga, a carga pode ficar bloqueada. Ou, depois de uma falha de energia, pode arrancar antes de o Nova aplicar as suas definições: cartão, programação, limite de corrente.
@@ -100,7 +102,7 @@ Se souber a palavra-passe, a opção **Repor de fábrica**, na página **Firmwar
 
 Não há forma de a ler nem de a alterar a partir da página, e as páginas abertas não ajudam: o **Acesso** continua a pedir a palavra-passe. Tem de apagar o carregador com [o botão da sua placa Wi-Fi](#o-botão-da-placa-wi-fi), e depois fazer outra vez [a primeira configuração](#primeira-configuração). Todas as definições se perdem.
 
-O mesmo botão ajuda se o Nova disser que as credenciais do instalador são ilegíveis. Mas se o Nova também mostrar **Armazenamento só de leitura**, não abra o carregador por isso: o botão não consegue apagar nada. Nesse caso, ou se o botão não funcionar, a placa Wi-Fi tem de ser ligada a um computador por USB, apagada, e [o Nova instalado de novo](switch-to-nova.md#instalar-o-nova-por-usb).
+O mesmo botão ajuda se o Nova disser que as credenciais do instalador são ilegíveis. Mas se o Nova também mostrar **Armazenamento só de leitura**, não abra o carregador por isso: o botão não consegue apagar nada. Nesse caso, ou se o botão não funcionar, a placa Wi-Fi tem de ser ligada a um computador por USB, apagada, e [o Nova instalado de novo](install-usb.md).
 
 ## O botão da placa Wi-Fi
 

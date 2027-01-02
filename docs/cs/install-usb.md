@@ -31,6 +31,12 @@ Pokud počítač neodpoví, zopakujte krok 2. Možná to budete muset udělat p�
 
 Nejjednodušší způsob, bez instalace čehokoli: otevřete **[instalační stránku Novy](https://kipk.github.io/openevse-nova/install/)** v Chrome, Edge nebo Opeře na počítači. Rozpozná paměť desky, vybere správné soubory a nabídne oba způsoby.
 
+1. Zaškrtněte bezpečnostní políčko, potom stiskněte **Vyberte port a připojte** a vyberte port svého adaptéru.
+2. Zvolte **Aktualizace, ponechat nastavení** nebo **Nová instalace**.
+3. Počkejte na **Hotovo** a nic neodpojujte: nejvýše asi čtyři minuty.
+
+Než se připojíte znovu, uveďte desku opět do instalačního režimu.
+
 ## Pomocí příkazů
 
 ### 1. Instalace esptool
