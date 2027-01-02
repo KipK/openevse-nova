@@ -132,6 +132,21 @@ it('scenario_factory_reset', async () => {
   expect(screen.getByText('Restarting…')).toBeTruthy();
 });
 
+it('shows and hides the access-point password, and hides it again after a submit', async () => {
+  fake.http.on('PUT', ap, apiError(422, 'invalid_field', { field: 'ap_psk' }));
+  await start({ page: 'network' });
+  await open('Change access-point password');
+  await fireEvent.click(button('Show New access-point password'));
+  expect(secretField().type).toBe('text');
+  await fireEvent.click(button('Hide New access-point password'));
+  expect(secretField().type).toBe('password');
+  await fireEvent.click(button('Show New access-point password'));
+  await set(secretField(), 'private');
+  await fireEvent.click(button('Confirm password change'));
+  await advance(0);
+  expect(secretField().type).toBe('password');
+});
+
 it('requires explicit confirmation and clears the access-point password, including after a 422', async () => {
   fake.http.on('PUT', ap, apiError(422, 'invalid_field', { field: 'ap_psk' }), json(200, { restart_required: true }));
   const consoles = spies();

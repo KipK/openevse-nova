@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import Reload from './Reload.svelte';
+  import Secret from './Secret.svelte';
   import { t } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
   import type { createConnection } from './lib/connection.svelte';
@@ -12,7 +13,6 @@
   const access = $derived(connection.installer);
   const remaining = $derived(access.remaining(now));
   const disabled = $derived(!connection.health.installerActions || !!access.busy);
-  let revealed = $state('');
   const host = location.hostname.toLowerCase();
   const name = $derived(connection.info?.hostname?.toLowerCase());
   // An extra host cannot be identified from the installer-only settings before login.
@@ -27,7 +27,6 @@
     const sent = access.submit(pin.value, next?.value, repeat?.value, claim ? 'claim' : setup ? 'login' : undefined);
     if (sent) {
       form.reset();
-      revealed = '';
     } else if (access.invalidField) {
       form.querySelector<HTMLInputElement>('#pin-' + access.invalidField)?.focus();
     }
@@ -36,22 +35,13 @@
 
 {#snippet field(key: 'pin' | 'current' | 'new' | 'repeat')}
   {@const id = 'pin-' + key}
-  {@const visible = revealed === key && !disabled && !remaining}
   {@const invalid = access.invalidField === key}
   {@const label = t('auth.' + key)}
-  {@const action = t(visible ? 'auth.hide' : 'auth.show')}
   <div>
     <label for={id}>{label}</label>
-    <div class="entry">
-      <input {id} type={visible ? 'text' : 'password'} required disabled={disabled || !!remaining}
-        autocomplete={key === 'pin' || key === 'current' ? 'current-password' : 'new-password'}
-        autocapitalize="none" autocorrect="off" spellcheck="false"
-        aria-invalid={invalid} aria-describedby={invalid ? 'pin-notice' : key === 'new' ? 'pin-format' : undefined} />
-      <button type="button" disabled={disabled || !!remaining} aria-controls={id}
-        aria-label={t('auth.toggle', { action, label })} onclick={() => revealed = visible ? '' : key}>
-        {action}
-      </button>
-    </div>
+    <Secret {id} {label} required disabled={disabled || !!remaining} {invalid}
+      autocomplete={key === 'pin' || key === 'current' ? 'current-password' : 'new-password'}
+      aria-describedby={invalid ? 'pin-notice' : key === 'new' ? 'pin-format' : undefined} />
   </div>
 {/snippet}
 
@@ -108,11 +98,8 @@
   .host strong { display: block; color: var(--ink); overflow-wrap: anywhere; }
   form { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 14px; }
   label { display: block; margin-bottom: 5px; font-weight: 700; font-size: .93rem; min-width: 0; }
-  .entry { position: relative; }
-  .entry button { position: absolute; inset: 0 0 0 auto; border: 0; background: transparent; font-size: .84rem; }
-  input { padding-right: 5.5rem; }
   .primary { background: var(--lime); color: var(--limeink); }
-  button:disabled, input:disabled { background: var(--bg); color: var(--muted); cursor: default; }
+  button:disabled { background: var(--bg); color: var(--muted); cursor: default; }
   small { color: var(--muted); margin-top: -9px; }
   .notice { margin: 0; color: var(--amberink); background: var(--amber); font-variant-numeric: tabular-nums; }
   .success { color: var(--greenink); background: var(--green); }

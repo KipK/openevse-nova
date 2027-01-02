@@ -108,6 +108,19 @@ it('scenario_hostile_ssid', async () => {
   expect(ssid().value).toBe(hostile);
 });
 
+it('shows and hides the Wi-Fi password, and hides it again after a submit', async () => {
+  fake.http.on('POST', joinPath, json(202, { join: 1 }));
+  await start();
+  await fireEvent.click(button('Show Wi-Fi password'));
+  expect(password().type).toBe('text');
+  await fireEvent.click(button('Hide Wi-Fi password'));
+  expect(password().type).toBe('password');
+  await fireEvent.click(button('Show Wi-Fi password'));
+  await fireEvent.submit(password().form!);
+  await advance(0);
+  expect(password().type).toBe('password');
+});
+
 it.each(['link_down', 'stalled'])('scenario_wifi_usable_with_%s', async link => {
   fake.http.on('POST', scan, json(200, { networks: [] })).on('POST', joinPath, json(202, { join: 1 }));
   await start({ link });

@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { selfTest } from './lib/controller.svelte';
   import InstallerForm from './InstallerForm.svelte';
+  import Secret from './Secret.svelte';
   import { t } from './lib/i18n.svelte';
   import { formatDuration } from './lib/charge';
   import { installerError, installerWriteError, uncertain } from './lib/system.svelte';
@@ -147,11 +148,12 @@
         required disabled={disabled || resetBlocked} />
     {/if}
     {#if action !== 'restart' && !restarting}
-      <label for="action-secret">{t(action === 'factory-reset' ? 'auth.pin' : 'installer.ap_password')}</label>
-      <input id="action-secret" type="password" bind:this={secret} required disabled={disabled || resetBlocked}
+      {@const label = t(action === 'factory-reset' ? 'auth.pin' : 'installer.ap_password')}
+      <label for="action-secret">{label}</label>
+      <Secret id="action-secret" {label} bind:element={secret} required disabled={disabled || resetBlocked}
         oninput={event => hasSecret = !!event.currentTarget.value}
         autocomplete={action === 'factory-reset' ? 'current-password' : 'new-password'}
-        aria-invalid={invalid} aria-describedby={invalid ? 'action-error' : undefined} />
+        {invalid} aria-describedby={invalid ? 'action-error' : undefined} />
     {/if}
     {#if remaining && action === 'factory-reset'}
       <p role="timer">{t('auth.wait', { duration: formatDuration(remaining) })}</p>

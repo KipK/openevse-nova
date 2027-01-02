@@ -154,6 +154,22 @@ it('clears all credential fields immediately and locks after a successful change
   expect(posts(login)).toHaveLength(1);
 });
 
+it('shows and hides the password, and hides it again after a submit', async () => {
+  fake.http.on('POST', login, apiError(401, 'wrong_pin'));
+  await start();
+  const field = () => fields()[0]!;
+  button('Show Installer password').click();
+  await tick();
+  expect(field().type).toBe('text');
+  button('Hide Installer password').click();
+  await tick();
+  expect(field().type).toBe('password');
+  button('Show Installer password').click();
+  submit(current);
+  await advance(200);
+  expect(field().type).toBe('password');
+});
+
 it('checks new PIN format and repetition before sending, then handles a 422', async () => {
   fake.http.on('POST', change, apiError(422, 'invalid_field', { field: 'new_pin' }));
   await start();

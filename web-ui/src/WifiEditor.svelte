@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import Secret from './Secret.svelte';
   import { t, formatNumber } from './lib/i18n.svelte';
   import { createJoin } from './lib/join.svelte';
   import { createSystem, installerError } from './lib/system.svelte';
@@ -28,7 +29,7 @@
   let scanNotice = $state('');
   let askPassword = $state(false);
   let guessedOpen = $state(false);
-  let password: HTMLInputElement;
+  let password = $state<HTMLInputElement>();
 
   async function scan() {
     scanning = true;
@@ -51,16 +52,16 @@
     event.preventDefault();
     const name = ssid;
     if (disabled || !system.stored || !name) return;
-    const secret = password.value;
+    const secret = password!.value;
     const scanned = networks?.find(network => network.ssid === name);
     if (!secret && name !== stored && scanned && !scanned.open) {
       askPassword = true;
-      password.focus();
+      password!.focus();
       return;
     }
     askPassword = false;
     guessedOpen = !secret && name !== stored && !scanned;
-    password.value = '';
+    password!.value = '';
     join.start(name, secret || (name === stored ? undefined : ''));
   }
 
@@ -95,7 +96,7 @@
             onclick={() => {
               typed = network.ssid;
               askPassword = false;
-              password.value = '';
+              password!.value = '';
             }}>
             <strong>{network.ssid}</strong>
             <small>{t(network.open ? 'wifi.open' : 'wifi.secured')} · {t('status.dbm', { value: formatNumber(network.rssi_dbm) })}</small>
@@ -112,8 +113,8 @@
       aria-describedby={invalid === 'wifi_ssid' ? 'wifi-join-error' : undefined}
       oninput={event => { typed = event.currentTarget.value; }} />
     <label for="wifi-password">{t('wifi.password')}</label>
-    <input id="wifi-password" type="password" autocomplete="new-password" bind:this={password}
-      disabled={disabled || !system.stored} aria-invalid={invalid === 'wifi_psk' || askPassword}
+    <Secret id="wifi-password" label={t('wifi.password')} autocomplete="new-password" bind:element={password}
+      disabled={disabled || !system.stored} invalid={invalid === 'wifi_psk' || askPassword}
       aria-describedby={invalid === 'wifi_psk' || askPassword ? 'wifi-password-hint wifi-join-error' : 'wifi-password-hint'} />
     <small id="wifi-password-hint">{t('wifi.keep_password')}</small>
     <!-- Beside another form over this document, that one says it. -->
